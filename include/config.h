@@ -78,6 +78,16 @@
 #define MODULE_ID_VIRTUAL_BASS  0x0F
 #define MODULE_ID_SYSTEM        0xF0
 
+// ── Sub-out chain (separate from _chain[]; only active when USING_SUB_OUT is defined) ──
+// These IDs are NOT part of DSP_MODULE_COUNT / the preset enable mask; the sub chain's
+// enable state is stored separately (see SubPresetData in preset_manager.cpp).
+#define MODULE_ID_SUB_GAIN          0x10  // sub output gain/mute; enabled == sub output active
+#define MODULE_ID_SUB_DYNAMIC_BASS  0x11
+#define MODULE_ID_SUB_EQ            0x12
+#define MODULE_ID_SUB_DYNAMIC_EQ    0x13
+#define MODULE_ID_SUB_DRC           0x14
+#define MODULE_ID_SUB_VIRTUAL_BASS  0x15
+
 // ============================================================================
 // Command IDs (UART protocol)
 // ===========================================================================
