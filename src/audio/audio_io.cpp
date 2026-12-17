@@ -14,7 +14,7 @@ static const char* TAG = "AudioIO";
 int32_t AudioIO::s_rxBuf[DSP_FRAME_SAMPLES];
 int32_t AudioIO::s_txBuf[DSP_FRAME_SAMPLES];
 #ifdef USING_SUB_OUT
-int32_t AudioIO::s_txSubBuf[DSP_FRAME_SAMPLES]; // for sub out
+int32_t AudioIO::s_txSubBuf[DSP_FRAME_SIZE];    // for sub out (mono)
 #endif
 int32_t AudioIO::s_zeroBuf[DSP_FRAME_SAMPLES] = {0}; // all-zero buffer for underrun muting
 
@@ -50,7 +50,7 @@ void AudioIO::reinit(int32_t sampleRate) {
 
     i2s_channel_preload_data(_txHandle, s_zeroBuf, sizeof(s_zeroBuf), &bytesTxLoaded); // prime TX with zeros to avoid garbage on underrun
     #ifdef USING_SUB_OUT
-    i2s_channel_preload_data(_txSubHandle, s_zeroBuf, sizeof(s_zeroBuf), &bytesSubTxLoaded);
+    i2s_channel_preload_data(_txSubHandle, s_zeroBuf, DSP_FRAME_SIZE * sizeof(int32_t), &bytesSubTxLoaded);   // mono: one int32 per frame
     #endif
 
     i2s_channel_reconfig_std_clock(_rxHandle, &clk);
@@ -173,8 +173,14 @@ void AudioIO::initI2S() {
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_rxHandle, &std_cfg));
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txHandle, &std_cfg));
     #ifdef USING_SUB_OUT
-    std_cfg.slot_cfg.slot_mode = I2S_SLOT_MODE_MONO; // sub out only needs mono
-    std_cfg.gpio_cfg.dout      = (gpio_num_t)I2S_SUB_DATA_OUT_PIN; // separate DOUT pin for sub out
+    // Sub out is mono. Rebuild the slot config from the macro: changing only slot_mode would leave
+    // slot_mask at "both" (the stereo default), which is inconsistent for a mono channel.
+    std_cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+        I2S_DATA_BIT_WIDTH_32BIT,
+        I2S_SLOT_MODE_MONO
+    );
+    std_cfg.gpio_cfg.dout      = (gpio_num_t)I2S_SUB_DATA_OUT_PIN; // separate DOUT pin for sub out (-1 = not connected yet)
+    std_cfg.gpio_cfg.din       = I2S_GPIO_UNUSED;                  // TX-only channel: never claim the shared DIN pin
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txSubHandle, &std_cfg));
     #endif
 
@@ -269,9 +275,22 @@ size_t IRAM_ATTR AudioIO::writeFrame(const float* __restrict buffer, size_t numS
     const size_t totalSamples = numSamples * (size_t)_numChannels;
     if (totalSamples > DSP_FRAME_SAMPLES) return 0;
 
+    // Inline clamp: no libm call per sample, and NaN is mapped to 0.
+    // (The previous fmin(fmax()) form turned a NaN into a full-scale -1.0 sample.)
+    uint32_t clips = 0, nans = 0;
     for (size_t i = 0; i < totalSamples; i++) {
-        s_txBuf[i] = (int32_t)(fmin(fmax(buffer[i], -0.9999999f), 0.9999999f) * 2147483648.0f);
+        float v = buffer[i];
+        if (v != v) {                       // NaN
+            v = 0.0f; nans++;
+        } else if (v > 0.9999999f) {
+            v = 0.9999999f; clips++;
+        } else if (v < -0.9999999f) {
+            v = -0.9999999f; clips++;
+        }
+        s_txBuf[i] = (int32_t)(v * 2147483648.0f);
     }
+    if (clips) _clipSamples = _clipSamples + clips;
+    if (nans)  _nanSamples  = _nanSamples + nans;
 
     size_t bytesWritten = 0;
     esp_err_t err = i2s_channel_write(
@@ -291,3 +310,31 @@ size_t IRAM_ATTR AudioIO::writeFrame(const float* __restrict buffer, size_t numS
 
     return bytesWritten / (sizeof(int32_t) * (size_t)_numChannels);
 }
+
+#ifdef USING_SUB_OUT
+size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_t numSamples) {
+    if (!_txSubHandle || numSamples > DSP_FRAME_SIZE) return 0;
+
+    for (size_t i = 0; i < numSamples; i++) {
+        float v = stereoDualMono[2 * i];
+        if (v != v)               v = 0.0f;          // NaN -> silence
+        else if (v >  0.9999999f) v =  0.9999999f;
+        else if (v < -0.9999999f) v = -0.9999999f;
+        s_txSubBuf[i] = (int32_t)(v * 2147483648.0f);
+    }
+
+    size_t bytesWritten = 0;
+    esp_err_t err = i2s_channel_write(
+        _txSubHandle, s_txSubBuf,
+        numSamples * sizeof(int32_t),
+        &bytesWritten,
+        pdMS_TO_TICKS(15)
+    );
+    if (err == ESP_ERR_TIMEOUT) {
+        _subWriteTimeouts++;
+        return 0;
+    }
+    if (err != ESP_OK) return 0;
+    return bytesWritten / sizeof(int32_t);
+}
+#endif

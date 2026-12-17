@@ -71,6 +71,7 @@ void IndexSelectableFilter::reset() {
     _activeA        = 0;
     _activeB        = 0;
     _prevBlend      = 0.0f;
+    _bCold          = true;
     _prevPgLinA     = 1.0f;
     _prevPgLinB     = 1.0f;
 }
@@ -391,7 +392,25 @@ void IRAM_ATTR IndexSelectableFilter::process(
     // (nếu skip khi blend nhỏ → state đóng băng → click lần sau resume).
     // Pregain và blend được interpolate per-sample để loại bỏ bước nhảy
     // tại frame boundary.
-    const bool inTransition = (newA != newB);
+    // Bank B contributes nothing when the blend is exactly 0 at both ends of
+    // the frame (steady state at an integer index): skip it, saving ~half the
+    // filter cost. stateB is zeroed once so that it is never stale; when the
+    // blend leaves 0 bank B starts cold, exactly like the FORWARD crossing
+    // design above (cold B, small blend weight). Output at blend==0 is
+    // bit-identical to the old transition path ((1-0)*pgA*x).
+#if ISF_SKIP_IDLE_BANK_B
+    const bool bIdle = (blendStart == 0.0f && blendEnd == 0.0f);
+#else
+    const bool bIdle = false;
+#endif
+    const bool inTransition = (newA != newB) && !bIdle;
+    if (newA != newB) {
+        if (bIdle) {
+            if (!_bCold) { memset(_stateB, 0, sizeof(_stateB)); _bCold = true; }
+        } else {
+            _bCold = false;
+        }
+    }
 
     if (!inTransition) {
         // Fast path: 1 preset active — filter, rồi ramp postgain
@@ -404,8 +423,9 @@ void IRAM_ATTR IndexSelectableFilter::process(
                 bufR[i] *= pgLinA;
             }
         } else {
+            const float rcpN1 = 1.0f / (float)numSamples;   // hoisted: no FP divide per sample
             for (size_t i = 0; i < numSamples; i++) {
-                float pg = pgLinAStart + ((float)i / (float)numSamples) * pgDelta;
+                float pg = pgLinAStart + ((float)i * rcpN1) * pgDelta;
                 bufL[i] *= pg;
                 bufR[i] *= pg;
             }

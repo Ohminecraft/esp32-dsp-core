@@ -98,6 +98,7 @@ enum class DisplayModuleID : uint8_t {
     COMPANDER,
     EXCITER,
     DYNAMIC_BASS,
+    VIRTUAL_BASS,
     DYNAMIC_EQ_THRESH,
     DYNAMIC_EQ_LOW,
     DYNAMIC_EQ_HIGH,
@@ -584,6 +585,7 @@ private:
     uint8_t getScreenParams(NavEntry nav, UiParam* outParams);
     float getParamValue(NavEntry nav, uint8_t idx);
     void setParamValue(NavEntry nav, uint8_t idx, float val, UiParam* param);
+    void setParamValueImpl(NavEntry nav, uint8_t idx, float val, UiParam* param);  // audio-task side
     ParametricEQ* getEqPtr(DisplayModuleID id);
     IndexSelectableFilter* getIsfPtr(DisplayModuleID id);
     DspModule* getModulePtr(DisplayModuleID id);

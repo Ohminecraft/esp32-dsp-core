@@ -24,6 +24,12 @@
 #include <string.h>
 #include <math.h>
 
+// 1 = skip filter bank B while the A/B blend is exactly 0 (steady state at an integer index).
+// Set -DISF_SKIP_IDLE_BANK_B=0 to restore the old always-run-both behaviour.
+#ifndef ISF_SKIP_IDLE_BANK_B
+#define ISF_SKIP_IDLE_BANK_B 1
+#endif
+
 #define ISF_SET_ALL 0
 #define ISF_SET_BAND 1
 #define ISF_SET_COMMON 2
@@ -137,6 +143,7 @@ private:
     float   _stateB[MAX_EQ_BANDS][4]; // same for preset B
     int     _activeA = 0;
     int     _activeB = 0;
+    bool    _bCold = true;                // stateB zeroed because bank B was skipped (blend==0)
 
     // ── Per-frame ramp state ──────────────────────────────────────────────────
     // blend và pgLin được ramp per-sample từ giá trị frame trước đến frame này.

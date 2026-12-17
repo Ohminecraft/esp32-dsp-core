@@ -85,8 +85,22 @@ public:
 
     // ── Diagnostics ────────────────────────────────────────────────────────
 
+#ifdef USING_SUB_OUT
+    /**
+     * @brief Write one mono frame to the sub DAC (I2S_OUTPUT_SUB_PORT, left slot).
+     * @param stereoDualMono Interleaved buffer as produced by DspPipeline::processSub (only even
+     *                       indices are used).
+     * @param numSamples     Frames to write.
+     * @return Frames written, or 0 on timeout/error. Call after writeFrame() each audio loop.
+     */
+    size_t writeSub(const float* __restrict stereoDualMono, size_t numSamples);
+    uint32_t getSubWriteTimeouts() const { return _subWriteTimeouts; }
+#endif
+
     uint32_t getReadTimeouts()  const { return _readTimeouts;  }
     uint32_t getWriteTimeouts() const { return _writeTimeouts; }
+    uint32_t getClipSamples()   const { return _clipSamples;   }   // samples hard-clipped at the DAC stage
+    uint32_t getNanSamples()    const { return _nanSamples;    }   // NaN samples replaced by 0 at the DAC stage
     void     resetTimeouts()          { _readTimeouts = _writeTimeouts = 0; }
 
 private:
@@ -102,13 +116,19 @@ private:
     // Timeout counters — incremented on ESP_ERR_TIMEOUT, never in ISR
     uint32_t _readTimeouts  = 0;
     uint32_t _writeTimeouts = 0;
+#ifdef USING_SUB_OUT
+    uint32_t _subWriteTimeouts = 0;
+#endif
+    // Output-stage diagnostics (written only by the audio task)
+    volatile uint32_t _clipSamples = 0;
+    volatile uint32_t _nanSamples  = 0;
 
     // Static DMA scratch buffers — avoids 3KB stack allocation per call
     // Only accessed from audioTask (single-threaded hot path)
     static int32_t s_rxBuf[DSP_FRAME_SAMPLES];
     static int32_t s_txBuf[DSP_FRAME_SAMPLES];
     #ifdef USING_SUB_OUT
-    static int32_t s_txSubBuf[DSP_FRAME_SAMPLES]; // for sub out
+    static int32_t s_txSubBuf[DSP_FRAME_SIZE];    // sub out: mono, one int32 per frame
     #endif
     static int32_t s_zeroBuf[DSP_FRAME_SAMPLES]; // all-zero buffer 
 };

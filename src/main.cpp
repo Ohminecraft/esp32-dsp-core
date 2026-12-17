@@ -31,11 +31,15 @@
 #include "control/display/encoder.h"
 #include "control/display/battery_monitor.h"
 #include "utils/status_led.h"
+#include "utils/audio_cmd_queue.h"
 #include "utils/debug_log.h"
 
 // ============================================================================
 // Global Objects (static allocation — no heap)
 // ============================================================================
+
+// Core 0 -> audio task command queue (see utils/audio_cmd_queue.h)
+AudioCmdQueue g_audioCmdQ;
 
 static DspPipeline     g_pipeline;
 static AudioIO         g_audioIO;
@@ -137,7 +141,7 @@ static void reinitPipeline(uint32_t newRateHz) {
         g_lastReinitSampleRate = newRateHz;
         g_audioIO.reinit(newRateHz);
         g_pipeline.init((int32_t)newRateHz, DSP_NUM_CHANNELS);
-        g_presetMgr.loadPreset(g_presetMgr.getCurrentSlotIndex(), g_pipeline);
+        g_presetMgr.loadPreset(g_presetMgr.getCurrentSlotIndex(), g_pipeline, nullptr, nullptr, /*viaQueue=*/false);
         g_display.setPipeline(&g_pipeline, &g_presetMgr);
     }
 
@@ -205,6 +209,11 @@ void IRAM_ATTR audioTask(void* param) {
             continue;
         }
 
+        // 0. Apply queued parameter changes from Core 0 (bounded, never blocks).
+        //    Runs before the blocking I2S read, i.e. in the slack of the frame period,
+        //    so the audio task is the only thread that ever mutates live DSP state.
+        g_audioCmdQ.drain();
+
         // 1. Read input frame from Source (I2S or USB) into g_audioBuf
         sampleReadSize = g_audioIO.readFrame(g_audioBuf, DSP_FRAME_SIZE);
         if (sampleReadSize == 0) continue; // Read timeout or error — skip processing and try again
@@ -212,6 +221,12 @@ void IRAM_ATTR audioTask(void* param) {
         // 2. DSP pipeline
         uint32_t startUs = micros();
         g_pipeline.processFrame(g_audioBuf, sampleReadSize);
+#ifdef USING_SUB_OUT
+        // Sub out: mono tap taken after MM Param Gain + Pre EQ (inside processFrame) -> sub chain. Done BEFORE the blocking writes so
+        // main and sub are written back to back (aligned), and its CPU counts in the frame time below.
+        // processSub() returns nullptr while the sub output is switched off (no CPU, no write).
+        const float* subOut = g_pipeline.processSub(sampleReadSize);
+#endif
         uint32_t elapsed = micros() - startUs;
 
         g_lastFrameUs = elapsed;
@@ -219,6 +234,9 @@ void IRAM_ATTR audioTask(void* param) {
 
         // 3. Write output frame to PCM5102A
         g_audioIO.writeFrame(g_audioBuf, sampleReadSize);
+#ifdef USING_SUB_OUT
+        if (subOut) g_audioIO.writeSub(subOut, sampleReadSize);
+#endif
     }
 }
 
@@ -342,6 +360,7 @@ void IRAM_ATTR controlTask(void* param) {
         if (g_uart.poll()) {
             g_paramCtrl.handleCommand(g_uart.getCommand());
         }
+        g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
 
         if (g_usingWifi && g_webServer.isWsConnected()) {
             // Web server housekeeping
@@ -451,9 +470,11 @@ void IRAM_ATTR controlTask(void* param) {
             #endif
 
             #ifndef DISABLE_PERF_LOG
-            LOG_INFO("PERF", "Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us, Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u, Write timeout count: %lu, Read timeout count: %lu",
+            LOG_INFO("PERF", "Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us, Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u, Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
                 g_lastFrameUs, s_usage, (unsigned long)s_fs,
-                g_maxFrameUs, ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), g_audioIO.getWriteTimeouts(), g_audioIO.getReadTimeouts());
+                g_maxFrameUs, ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), g_audioIO.getWriteTimeouts(), g_audioIO.getReadTimeouts(),
+                (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), (double)g_pipeline.takePeak(),
+                (unsigned long)g_audioCmdQ.takeMaxDrainUs(), (unsigned long)g_audioCmdQ.getApplied(), (unsigned long)g_audioCmdQ.getDropped(), (unsigned long)g_audioCmdQ.getSyncFallbacks());
             #endif
             g_maxFrameUs = 0;
         }
@@ -497,6 +518,9 @@ void setup() {
         pinMode(POWER_PIN_OUT, OUTPUT);
         pinMode(POWER_PIN_OFF, INPUT_PULLUP);
         g_statusLED.off();
+
+        digitalWrite(POWER_PIN_OUT, LOW);
+        vTaskDelay(pdMS_TO_TICKS(1000)); // Allow time for power to stabilize before initializing components
     }
 
     esp_timer_create_args_t shutdown_timer_args = {
@@ -508,7 +532,6 @@ void setup() {
         esp_timer_create(&shutdown_timer_args, &g_autoShutdownTimerHandle);
     }
 
-    vTaskDelay(pdMS_TO_TICKS(100)); // Allow time for power to stabilize before initializing components
     DBG_INIT(115200);
     DBG_PRINTLN();
     DBG_PRINTLN("=================================");
@@ -538,6 +561,8 @@ void setup() {
     g_presetMgr.init();
     
     g_paramCtrl.init(&g_pipeline, &g_uart, &g_presetMgr, NULL);
+    g_paramCtrl.setAudioQueue(&g_audioCmdQ);
+    g_presetMgr.setAudioQueue(&g_audioCmdQ);
 
     #ifdef ONLY_SERIAL
     g_usingWifi = false;

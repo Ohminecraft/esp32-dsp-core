@@ -11,6 +11,19 @@
 #include <esp_dsp.h>
 #include <string.h>
 
+/**
+ * BQ_USE_TDF2
+ *   1 (default): portable C, Transposed Direct Form II for ALL targets.
+ *                Measured offline (float32 vs float64, same coefficients): much lower
+ *                rounding noise on low-frequency filters than DF-II, and a far shorter
+ *                ring-out when state is stale or a coefficient set is swapped.
+ *   0          : previous behaviour on ESP32-S3 (ESP-DSP aes3 / ae32 asm, Direct Form II).
+ *                Use only for A/B CPU benchmarking.
+ */
+#ifndef BQ_USE_TDF2
+#define BQ_USE_TDF2 1
+#endif
+
 #if (dsps_biquad_f32_ae32_enabled == 1)
 
 static inline float IRAM_ATTR dsps_biquad_sample_ae32(float x, const  float* coef, float* w)
@@ -146,7 +159,7 @@ public:
      * @param numFrames Number of samples per channel
      */
     inline void IRAM_ATTR processPlanar(float* __restrict inOutL, float* __restrict inOutR, size_t numFrames) {
-        #if defined(CONFIG_IDF_TARGET_ESP32) // ESP32 not have SIMD-optimized biquad, so use interleaved processing as fallback
+        #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32) // ESP32 not have SIMD-optimized biquad, so use interleaved processing as fallback
             const float b0 = _coeffs[0], b1 = _coeffs[1], b2 = _coeffs[2];
             const float a1 = _coeffs[3], a2 = _coeffs[4];
             float *sL = &_state[0], *sR = &_state[2];
@@ -180,7 +193,7 @@ public:
      * @param channel 0 for Left state, 1 for Right state
      */
     inline void IRAM_ATTR processPlanarChannel(float* __restrict inOut, size_t numFrames, int channel) {
-        #if defined(CONFIG_IDF_TARGET_ESP32)
+        #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             float *s = &_state[channel * 2];
             for (size_t i = 0; i < numFrames; i++) {
                 float in  = inOut[i];
@@ -197,12 +210,52 @@ public:
     }
 
     /**
+     * Run two DIFFERENT filters at once: `left` on bufL (its channel-0 state) and `right` on bufR
+     * (its channel-1 state). The two recursions are independent, so interleaving them in one loop
+     * gives the in-order FPU two dependency chains to overlap, like the stereo kernel does for a
+     * shared coefficient set. Used by LeftRightEQ where L and R have separate bands.
+     * @param left Biquad instance for left channel
+     * @param bufL Left channel buffer (in-place)
+     * @param right Biquad instance for right channel
+     * @param bufR Right channel buffer (in-place)
+     * @param numFrames Number of samples
+     */
+    static inline void IRAM_ATTR processPlanarPair(Biquad& left, float* __restrict bufL,
+                                                   Biquad& right, float* __restrict bufR, size_t numFrames) {
+#if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
+        const float lb0 = left._coeffs[0],  lb1 = left._coeffs[1],  lb2 = left._coeffs[2];
+        const float la1 = left._coeffs[3],  la2 = left._coeffs[4];
+        const float rb0 = right._coeffs[0], rb1 = right._coeffs[1], rb2 = right._coeffs[2];
+        const float ra1 = right._coeffs[3], ra2 = right._coeffs[4];
+        float ls0 = left._state[0],  ls1 = left._state[1];
+        float rs0 = right._state[2], rs1 = right._state[3];
+        for (size_t i = 0; i < numFrames; i++) {
+            const float inL = bufL[i], inR = bufR[i];
+            const float outL = lb0 * inL + ls0;
+            const float outR = rb0 * inR + rs0;
+            ls0 = lb1 * inL - la1 * outL + ls1;
+            rs0 = rb1 * inR - ra1 * outR + rs1;
+            ls1 = lb2 * inL - la2 * outL;
+            rs1 = rb2 * inR - ra2 * outR;
+            bufL[i] = outL;
+            bufR[i] = outR;
+        }
+        left._state[0] = ls0;  left._state[1] = ls1;
+        right._state[2] = rs0; right._state[3] = rs1;
+#else
+        // DF-II (ESP-DSP) state layout differs from TDF-II: never mix forms, use the native kernels.
+        left.processPlanarChannel(bufL, numFrames, 0);
+        right.processPlanarChannel(bufR, numFrames, 1);
+#endif
+    }
+
+    /**
      * Process a single sample for a specific channel.
      * @param in Input sample
      * @param channel 0 for Left state, 1 for Right state
      */
     __attribute__((always_inline)) inline float IRAM_ATTR processSample(float in, int channel) {
-        #if defined(CONFIG_IDF_TARGET_ESP32)
+        #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             float *s  = &_state[channel * 2];
             float out = _coeffs[0] * in + s[0];
             s[0]      = _coeffs[1] * in - _coeffs[3] * out + s[1];
@@ -241,7 +294,7 @@ public:
      * @param state State array (w1L, w2L, w1R, w2R)
      */
     inline void IRAM_ATTR processPlanar(float* __restrict inOutL, float* __restrict inOutR, size_t numFrames, const float* coeffs, float* state) {
-        #if defined(CONFIG_IDF_TARGET_ESP32) // ESP32 not have SIMD-optimized biquad, so use interleaved processing as fallback
+        #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32) // ESP32 not have SIMD-optimized biquad, so use interleaved processing as fallback
             const float b0 = coeffs[0], b1 = coeffs[1], b2 = coeffs[2];
             const float a1 = coeffs[3], a2 = coeffs[4];
             float *sL = &state[0], *sR = &state[2];
@@ -277,7 +330,7 @@ public:
      * @param channel 0 for Left state, 1 for Right state
      */
     inline void IRAM_ATTR processPlanarChannel(float* __restrict inOut, size_t numFrames, const float* coeffs, float* state,  int channel) {
-        #if defined(CONFIG_IDF_TARGET_ESP32)
+        #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             float *s = &state[channel * 2];
             for (size_t i = 0; i < numFrames; i++) {
                 float in  = inOut[i];
@@ -301,7 +354,7 @@ public:
      * @param channel 0 for Left state, 1 for Right state
      */
     __attribute__((always_inline)) inline float IRAM_ATTR processSample(float in, const float* coeffs, float* state, int channel) {
-        #if defined(CONFIG_IDF_TARGET_ESP32)
+        #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             float *s  = &state[channel * 2];
             float out = coeffs[0] * in + s[0];
             s[0]      = coeffs[1] * in - coeffs[3] * out + s[1];

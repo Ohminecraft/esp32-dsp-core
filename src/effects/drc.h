@@ -20,6 +20,12 @@
 #include "config.h"
 
 // Max sub-band frame buffer: 3 bands × frameSize × channels
+// 1 = correct 2nd-order Linkwitz-Riley crossover (Q=0.5, HP band subtracted in the sum, flat response).
+// 0 = legacy behaviour (Butterworth Q=0.7071 summed in phase: notch at the crossover frequency).
+#ifndef DRC_LR2_FIX
+#define DRC_LR2_FIX 1
+#endif
+
 static constexpr int DRC_MAX_BANDS     = 4; // fullband, low, mid, high
 static constexpr int DRC_MAX_CROSSOVERS = 2;
 static constexpr int DRC_DECIM         = 8;  // decimate dB/gain every N samples
@@ -59,7 +65,8 @@ public:
     void reset() override;
 
     const char* getName() const override { return "DRC"; }
-    uint8_t getModuleId() const override { return MODULE_ID_DRC; }
+    uint8_t getModuleId() const override { return _moduleId; }
+    void    setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DRC
 
     // ── Mode & Crossover ─────────────────────────────────────────────
     void setMode(DRCMode mode);
@@ -85,6 +92,7 @@ public:
     static constexpr int MAX_BANDS = DRC_MAX_BANDS;  // For friend class access
 
 private:
+    uint8_t _moduleId = MODULE_ID_DRC;
     DRCMode          _mode;
     DRCCrossoverType _cfType;
     int32_t          _fc[2];         // crossover frequencies Hz
@@ -105,6 +113,7 @@ private:
     void designCrossover(uint8_t idx);
     int  getNumBands() const;       // number of bands from mode (1, 2, or 3)
     void applyBandDRC(DRCBand& b, float* buf, size_t numSamples);
+    void applyBandDRCPlanar(DRCBand& b, float* L, float* R, size_t numSamples);
 };
 
 #endif // DRC_H

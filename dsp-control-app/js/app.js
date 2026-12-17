@@ -20,6 +20,7 @@ import {
 } from './protocol.js';
 import { EQGraph } from './eq-graph.js';
 import { DRCGraph } from './drc-graph.js';
+import { initSubOut, handleSubFrame, resetSub } from './sub-out.js';
 
 // eqGraphs: Map<moduleId (string), EQGraph instance>
 // Multiple accordions can have their own graph open simultaneously.
@@ -135,6 +136,7 @@ function onConnected(port) {
     hideScanOverlay();
     updateStatusUI();
     isFetchingState = true;
+    resetSub();
     sendFrame(buildGetAllState());
     sendFrame(buildWifiGetStatus());
     sendFrame(buildWifiGetConfig());
@@ -230,6 +232,7 @@ function onConnectedWS(url) {
     hideScanOverlay();
     updateStatusUI();
     isFetchingState = true;
+    resetSub();
     sendFrame(buildGetAllState());
     sendFrame(buildWifiGetStatus());
     sendFrame(buildWifiGetConfig());
@@ -357,6 +360,9 @@ parser.onFrame((frame) => {
         return;
     }
 
+    // Sub-out chain frames (module IDs 0x10..0x14) are handled by the Sub Out tab.
+    if (handleSubFrame(frame)) return;
+
     if (frame.cmd === CMD.ACK_RESPONSE && frame.data[0] === 0) {
         if (isFetchingState) {
             isFetchingState = false;
@@ -426,6 +432,13 @@ parser.onFrame((frame) => {
             else if (pIndex === 6) store.updateParam('dynamicBass', 'clipattack', val);
             else if (pIndex === 7) store.updateParam('dynamicBass', 'cliprelease', val);
             else if (pIndex === 8) store.updateParam('dynamicBass', 'lookaheadMs', val);  // already ms
+            break;
+        case MODULE.VIRTUAL_BASS:
+            if (pIndex === 0) store.updateParam('virtualBass', 'xover', val);
+            else if (pIndex === 1) store.updateParam('virtualBass', 'intensity', val);
+            else if (pIndex === 2) store.updateParam('virtualBass', 'gainDb', val);   // already dB
+            else if (pIndex === 3) store.updateParam('virtualBass', 'evenMix', val);
+            else if (pIndex === 4) store.updateParam('virtualBass', 'fundCut', val);
             break;
         case MODULE.DRC: {
             // Firmware sends float32, convert to internal store format
@@ -687,6 +700,7 @@ const ACCORDION_MODULES = [
     { id: MODULE.COMPANDER, name: 'Compander', icon: '⚡' },
     { id: MODULE.EXCITER, name: 'Exciter', icon: '✨' },
     { id: MODULE.DYNAMIC_BASS, name: 'Dynamic Bass', icon: '🔊' },
+    { id: MODULE.VIRTUAL_BASS, name: 'Virtual Bass', icon: '🎶' },
     { id: 'DYNEQ_THRESH', name: 'Dynamic EQ — Thresholds', icon: '⚡', parentId: MODULE.DYNAMIC_EQ },
     { id: 'DYNEQ_LOW', name: 'Dynamic EQ — Low', icon: '🔉', parentId: MODULE.DYNAMIC_EQ },
     { id: 'DYNEQ_HIGH', name: 'Dynamic EQ — High', icon: '🔊', parentId: MODULE.DYNAMIC_EQ },
@@ -892,6 +906,25 @@ function buildModuleBody(body, mod) {
             addSlider(body, 'Lookahead', 0, 10, 0.1, 'ms',
                 () => store.dynamicBass.lookaheadMs,
                 (v) => { store.dynamicBass.lookaheadMs = v; sendFrame(buildSetLookahead(MODULE.DYNAMIC_BASS, 8, v)); }, null, 1);
+            break;
+        case MODULE.VIRTUAL_BASS:
+            addSlider(body, 'Crossover', 40, 250, 1, 'Hz',
+                () => store.virtualBass.xover,
+                (v) => { store.virtualBass.xover = v; sendFrame(buildSetParam(MODULE.VIRTUAL_BASS, 0, v)); });
+            addSlider(body, 'Intensity', 0, 100, 1, '%',
+                () => store.virtualBass.intensity,
+                (v) => { store.virtualBass.intensity = v; sendFrame(buildSetParam(MODULE.VIRTUAL_BASS, 1, v)); });
+            addSlider(body, 'Harmonic Gain', -12, 12, 0.1, 'dB',
+                () => store.virtualBass.gainDb,
+                (v) => { store.virtualBass.gainDb = v; sendFrame(buildSetParam(MODULE.VIRTUAL_BASS, 2, v)); },
+                null, 1);
+            addSlider(body, 'Even Mix', 0, 100, 1, '%',
+                () => store.virtualBass.evenMix,
+                (v) => { store.virtualBass.evenMix = v; sendFrame(buildSetParam(MODULE.VIRTUAL_BASS, 3, v)); });
+            // 0 = keep fundamental; firmware accepts 0 or 20..200 Hz
+            addSlider(body, 'Fundamental Cut', 0, 200, 1, 'Hz',
+                () => store.virtualBass.fundCut,
+                (v) => { v = (v > 0 && v < 20) ? 20 : v; store.virtualBass.fundCut = v; sendFrame(buildSetParam(MODULE.VIRTUAL_BASS, 4, v)); });
             break;
         case MODULE.ISF_1:
             buildIsfPanel(body, 'isf1');
@@ -3424,6 +3457,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Build UI
     buildAccordionModules();
+    initSubOut({ sendFrame });
     updateStatusUI();
 
     store.on('eq:band-selected', (index) => {

@@ -46,6 +46,7 @@ static const ModuleEntry MODULE_LIST[] = {
     { DisplayModuleID::COMPANDER,         "Compander",         false, false, false, false },
     { DisplayModuleID::EXCITER,           "Exciter",           false, false, false, false },
     { DisplayModuleID::DYNAMIC_BASS,      "Dynamic Bass",      false, false, false, false },
+    { DisplayModuleID::VIRTUAL_BASS,      "Virtual Bass",      false, false, false, false },
     { DisplayModuleID::DYNAMIC_EQ_THRESH, "DynEQ Thresholds",  false, false, false, false },
     { DisplayModuleID::DYNAMIC_EQ_LOW,    "DynEQ - Low",       true,  true,  false, false },
     { DisplayModuleID::DYNAMIC_EQ_HIGH,   "DynEQ - High",      true,  true,  false, false },
@@ -90,6 +91,7 @@ DspModule* Display::getModulePtr(DisplayModuleID id) {
     case DisplayModuleID::COMPANDER:         return &_pipeline->getCompander();
     case DisplayModuleID::EXCITER:           return &_pipeline->getExciter();
     case DisplayModuleID::DYNAMIC_BASS:      return &_pipeline->getDynamicBass();
+    case DisplayModuleID::VIRTUAL_BASS:      return &_pipeline->getVirtualBass();
     case DisplayModuleID::DYNAMIC_EQ_THRESH: return &_pipeline->getDynamicEq();
     case DisplayModuleID::DYNAMIC_EQ_LOW:    return &_pipeline->getDynamicEq();
     case DisplayModuleID::DYNAMIC_EQ_HIGH:   return &_pipeline->getDynamicEq();
@@ -180,6 +182,18 @@ uint8_t Display::getScreenParams(NavEntry nav, UiParam* outParams) {
         return 9;
     }
 
+    case DisplayModuleID::VIRTUAL_BASS: {
+        static const UiParam p[] = {
+            { "Crossover",    "Hz",  40.0f, 250.0f, 1.0f, 0 },
+            { "Intensity",    "%",    0.0f, 100.0f, 1.0f, 0 },
+            { "Harmonic Gain","dB", -12.0f,  12.0f, 0.1f, 1 },
+            { "Even Mix",     "%",    0.0f, 100.0f, 1.0f, 0 },
+            { "Fund. Cut",    "Hz",   0.0f, 200.0f, 1.0f, 0 },   // 0 = off, else 20..200
+        };
+        if (outParams) memcpy(outParams, p, sizeof(p));
+        return 5;
+    }
+
     case DisplayModuleID::DYNAMIC_EQ_THRESH: {
         static const UiParam p[] = {
             { "Low Thresh",    "dB", -96.0f, 0.0f, 1.0f, 1 },
@@ -254,6 +268,16 @@ float Display::getParamValue(NavEntry nav, uint8_t idx) {
         case 8: return b._lookaheadMs;
         } break;
     }
+    case DisplayModuleID::VIRTUAL_BASS: {
+        VirtualBass& v = _pipeline->getVirtualBass();
+        switch (idx) {
+        case 0: return (float)v._xoverHz;
+        case 1: return (float)v._intensity;
+        case 2: return (float)v._gainDb100 / 100.0f;
+        case 3: return (float)v._evenMix;
+        case 4: return (float)v._fundCutHz;
+        } break;
+    }
     case DisplayModuleID::DYNAMIC_EQ_THRESH: {
         DynamicEQ& d = _pipeline->getDynamicEq();
         switch (idx) {
@@ -279,7 +303,33 @@ float Display::getParamValue(NavEntry nav, uint8_t idx) {
     return 0.0f;
 }
 
+struct DisplayToneCtx { MainMenuParam mm; float maxRange; };
+
+// Runs on the audio task right after a preset was applied (same job).
+static void applyDisplayTone(void* c, DspPipeline& pl) {
+    const DisplayToneCtx& t = *static_cast<DisplayToneCtx*>(c);
+    VolumeControl& pre = pl.getMMParamGain();
+    float db = -64.0f + t.mm.vol * 64.0f / 32.0f;
+    pre.setGainDb(FLOAT_TO_DB_Q8(db));
+    pre.setMute(t.mm.vol <= 0);
+    ParametricEQ& preEq = pl.getPreEq();
+    const int8_t toneParams[3] = { t.mm.bass, t.mm.mid, t.mm.treble };
+    for (uint8_t i = 0; i < 3; i++) {
+        EQFilterParams p = preEq.getBandParams(i);
+        float gainDb = ((float)toneParams[i] / 100.0f) * (t.maxRange * 2.0f) - t.maxRange;
+        p.gain = FLOAT_TO_DB_Q8(gainDb);
+        preEq.setBand(i, p);
+    }
+}
+
+// UI edits must not touch live DSP state from the display task: run them on the audio task.
 void Display::setParamValue(NavEntry nav, uint8_t idx, float val, UiParam* param) {
+    if (!_pipeline) return;
+    auto job = [&]() { setParamValueImpl(nav, idx, val, param); };
+    g_audioCmdQ.runSync(job);
+}
+
+void Display::setParamValueImpl(NavEntry nav, uint8_t idx, float val, UiParam* param) {
     if (!_pipeline) return;
     switch (nav.module) {
     case DisplayModuleID::PRE_GAIN:
@@ -330,6 +380,16 @@ void Display::setParamValue(NavEntry nav, uint8_t idx, float val, UiParam* param
             if (val > 0 && param) { b.setClipAttack((int32_t)param[6].minVal); b.setClipRelease((int32_t)param[7].minVal); }
             break;
         }
+        } break;
+    }
+    case DisplayModuleID::VIRTUAL_BASS: {
+        VirtualBass& v = _pipeline->getVirtualBass();
+        switch (idx) {
+        case 0: v.setCrossoverFreq((int32_t)val);                  break;
+        case 1: v.setIntensity((int32_t)val);                      break;
+        case 2: v.setHarmonicGain((int32_t)lroundf(val * 100.0f)); break;
+        case 3: v.setEvenMix((int32_t)val);                        break;
+        case 4: v.setFundamentalCut((int32_t)val);                 break;
         } break;
     }
     case DisplayModuleID::DYNAMIC_EQ_THRESH: {
@@ -420,6 +480,9 @@ void Display::init() {
         ledcWrite(TFT_BACKLIGHT_PIN, 255);        // Full brightness on init
     #endif
 
+    #ifdef USING_AT_COMMAND_FOR_BT
+    Serial2.begin(AT_CMD_BAUD, SERIAL_8N1, AT_RX_PIN, AT_TX_PIN);
+    #else
     pinMode(TRIGGER_BT_KICK_GPIO_PIN, OUTPUT);
     pinMode(TRIGGER_VOL_UP_GPIO_PIN, OUTPUT);
     pinMode(TRIGGER_VOL_DOWN_GPIO_PIN, OUTPUT);
@@ -429,6 +492,7 @@ void Display::init() {
     digitalWrite(TRIGGER_VOL_UP_GPIO_PIN, LOW);
     digitalWrite(TRIGGER_VOL_DOWN_GPIO_PIN, LOW);
     digitalWrite(TRIGGER_PAUSE_GPIO_PIN, LOW);
+    #endif
     
 
     #ifdef CONFIG_SPIRAM
@@ -697,11 +761,13 @@ void Display::update(EncoderEvent enc) {
     }
 
     // ── GPIO trigger auto-deactivate ─────────────────────────────────────────
+    #ifndef USING_AT_COMMAND_FOR_BT
     if (triggerActive && millis() >= triggerEndTime) {
         LOG_INFO(TAG, "Trigger duration expired, deactivating GPIO pin %d", triggerPin);
         digitalWrite(triggerPin, !TRIGGER_GPIO_ACTIVE_LEVEL);
         triggerActive = false;
     }
+    #endif
 
     if (_dirty) { draw(); _dirty = false; }
 }
@@ -896,6 +962,7 @@ void Display::handleEncoder(EncoderEvent enc) {
                     startFocusTransition();
                 }
             } else {
+                #ifndef USING_AT_COMMAND_FOR_BT
                 // CTRL tab: SW activates the focused button
                 if (_focusIdx == 1 && !triggerActive) { // prevent re-trigger if already active
                     // BT Kick
@@ -923,6 +990,22 @@ void Display::handleEncoder(EncoderEvent enc) {
                     triggerActive = true;
                     triggerEndTime = millis() + TRIGGER_VOL_DOWN_DURATION_MS;
                 }
+                #else
+                if (_focusIdx == 1) {
+                    // BT Kick
+                    LOG_INFO(TAG, "Triggering BT Kick via AT command");
+                    Serial2.write(AT_CMD_BT_KICK);
+                } else if (_focusIdx == 2) {
+                    LOG_INFO(TAG, "Triggering Volume Up via AT command");
+                    Serial2.write(AT_CMD_VOL_UP);
+                } else if (_focusIdx == 3) {
+                    LOG_INFO(TAG, "Triggering Pause via AT command");
+                    Serial2.write(AT_CMD_PAUSE);
+                } else if (_focusIdx == 4) {
+                    LOG_INFO(TAG, "Triggering Volume Down via AT command");
+                    Serial2.write(AT_CMD_VOL_DOWN);
+                }
+                #endif
             }
             _dirty = true; return;
         }
@@ -954,20 +1037,10 @@ void Display::handleEncoder(EncoderEvent enc) {
                 if (_presetMgr && _pipeline) {
                     int8_t oldSlot = (int8_t) _presetTargetSlot;
                     _presetTargetSlot = _focusIdx;
-                    _presetMgr->loadPreset(_presetTargetSlot, *_pipeline);
+                    // Preset + menu volume/tone override are applied together, as one job on the audio task.
+                    DisplayToneCtx tone{ _mmparam, _maxRangeParam };
+                    _presetMgr->loadPreset(_presetTargetSlot, *_pipeline, &applyDisplayTone, &tone);
                     _presetMgr->saveCurrentSlotIndex(_presetTargetSlot);
-                    VolumeControl& pre = _pipeline->getMMParamGain();
-                    float db = -64.0f + _mmparam.vol * 64.0f / 32.0f;
-                    pre.setGainDb(FLOAT_TO_DB_Q8(db));
-                    pre.setMute(_mmparam.vol <= 0);
-                    ParametricEQ& preEq = _pipeline->getPreEq();
-                    const int8_t toneParams[3] = { _mmparam.bass, _mmparam.mid, _mmparam.treble };
-                    for (uint8_t i = 0; i < 3; i++) {
-                        EQFilterParams p = preEq.getBandParams(i);
-                        float gainDb = ((float)toneParams[i] / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
-                        p.gain = FLOAT_TO_DB_Q8(gainDb);
-                        preEq.setBand(i, p);
-                    }
 
                     // Preset sweep: old slot exit → new slot entry
                     if (oldSlot != (int8_t)_focusIdx) {
@@ -1001,7 +1074,7 @@ void Display::handleEncoder(EncoderEvent enc) {
                     DspModule* mod = getModulePtr(MODULE_LIST[moduleIdx].id);
                     if (mod && mod->getModuleId() != MODULE_ID_PRE_GAIN && mod->getModuleId() != MODULE_ID_POST_GAIN) {
                         bool wasOn = mod->isEnabled();
-                        mod->setEnabled(!wasOn);
+                        { auto job = [&]() { mod->setEnabled(!wasOn); }; g_audioCmdQ.runSync(job); }
                         // Module toggle sweep
                         _anim.modSweepActive = true;
                         _anim.modSweepExit = wasOn;  // if was on→off = exit sweep

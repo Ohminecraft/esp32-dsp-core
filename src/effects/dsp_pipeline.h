@@ -1,20 +1,27 @@
 /**
  * @file dsp_pipeline.h
- * @brief DSP Pipeline orchestrator — manages all 12 modules in processing order
+ * @brief DSP Pipeline orchestrator — manages all modules in processing order
  *
- * Chain order:
- *  [00] Pre Gain
- *  [01] Compander
- *  [02] Exciter
- *  [03] Dynamic Bass
- *  [04] Dynamic EQ
- *  [05] ISF 1   ← Index Selectable Filter (replaces AutoEQ)
- *  [06] ISF 2   ← second independent ISF instance
- *  [07] EQ DSP 1
- *  [08] EQ DSP 2
- *  [09] Left Right EQ
- *  [10] DRC
- *  [11] Post Gain
+ * Chain order (index = processing order, [mask bit] = bit in the persisted/reported enable mask):
+ *  [00] MM Param Gain      [bit 0]
+ *  [01] Pre EQ             [bit 1]
+ *  [02] Pre Gain           [bit 2]
+ *  [03] Compander          [bit 3]
+ *  [04] Exciter            [bit 4]
+ *  [05] Dynamic Bass       [bit 5]
+ *  [06] Virtual Bass       [bit 14]  ← added later: new mask bit, old bits keep their meaning
+ *  [07] Dynamic EQ         [bit 6]
+ *  [08] ISF 1              [bit 7]
+ *  [09] ISF 2              [bit 8]
+ *  [10] EQ DSP 1           [bit 9]
+ *  [11] EQ DSP 2           [bit 10]
+ *  [12] Left Right EQ      [bit 11]
+ *  [13] DRC                [bit 12]
+ *  [14] Post Gain          [bit 13]
+ *
+ * The enable mask is stored in NVS presets and sent to the control app, so its bit layout must not
+ * change when a module is inserted into the chain: use getEnableMask()/applyEnableMask(), never
+ * "1 << chainIndex".
  */
 
 #ifndef DSP_PIPELINE_H
@@ -24,6 +31,7 @@
 #include "compander.h"
 #include "exciter.h"
 #include "dynamic_bass.h"
+#include "virtual_bass.h"
 #include "eq.h"
 #include "dynamic_eq.h"
 #include "isf.h"          // replaces auto_eq.h
@@ -54,6 +62,7 @@ public:
     ParametricEQ&            getPreEq()       { return _preeq; }
     Exciter&                 getExciter()     { return _exciter; }
     DynamicBass&             getDynamicBass() { return _dynamicBass; }
+    VirtualBass&             getVirtualBass() { return _virtualBass; }
     DynamicEQ&               getDynamicEq()   { return _dynamicEq; }
     IndexSelectableFilter&   getIsf1()        { return _isf1; }
     IndexSelectableFilter&   getIsf2()        { return _isf2; }
@@ -65,12 +74,54 @@ public:
     VolumeControl&           getPreGain()     { return _preGain; }
     VolumeControl&           getMMParamGain() { return _mmparamGain; }
 
+    // ── Output health telemetry (read from Core 0, written by the audio task) ──
+    uint32_t getNanResets() const { return _nanResets; }
+    // Peak |sample| seen since the last call (post-chain, pre-DAC). Values > 1.0 will be hard-clipped.
+    float    takePeak()           { float p = _peak; _peak = 0.0f; return p; }
+
     DspModule* getModuleById(uint8_t moduleId);
+
+#ifdef USING_SUB_OUT
+    // ── Sub-out chain ─────────────────────────────────────────────────────────
+    // Independent of _chain[] (so DSP_MODULE_COUNT and the preset enable mask are unchanged).
+    // Signal flow:  mono tap (L+R)/2 taken in processFrame() after chain slots [0] MM Param Gain and [1] Pre EQ
+    //               (tap = mono mix right after MM Param Gain + Pre EQ; independent of the rest of the main chain)
+    //               -> SubDynamicBass -> SubVirtualBass -> SubEQ (holds the low-pass) -> SubDynamicEQ -> SubDRC -> SubGain
+    // The chain runs as dual-mono (L == R) so the existing stereo modules are reused unchanged;
+    // the output is mono. SubGain's enable flag is the "sub output active" switch: while it is off the
+    // whole chain is skipped (no CPU) and all sub modules are reset when it is switched on again.
+    VolumeControl& getSubGain()        { return _subGain; }
+    DynamicBass&   getSubDynamicBass() { return _subDynBass; }
+    VirtualBass&   getSubVirtualBass() { return _subVBass; }
+    ParametricEQ&  getSubEq()          { return _subEq; }
+    DynamicEQ&     getSubDynamicEq()   { return _subDynEq; }
+    DRC&           getSubDrc()         { return _subDrc; }
+    DspModule**    getSubChain()       { return _subChain; }
+    size_t         getSubChainLength() const { return SUB_CHAIN_LENGTH; }
+
+    /**
+     * Run the sub chain on the tap captured by the last processFrame() call (call it right after
+     * processFrame(), with the same frame length).
+     * @return interleaved dual-mono buffer (use every 2nd float) or nullptr when the sub output is off.
+     * The returned buffer stays valid until the next call.
+     */
+    const float* processSub(size_t numSamples);
+    uint32_t getSubNanResets() const { return _subNanResets; }
+
+    /** Sub enable bits in a FIXED layout (used by presets and the control app, never "1 << chainIndex"):
+     *  bit0 SubGain (output on), bit1 DynBass, bit2 EQ, bit3 DynEQ, bit4 DRC, bit5 VirtualBass. */
+    uint8_t getSubEnableMask() const;
+    void    applySubEnableMask(uint8_t mask);   // modules first, the output switch (bit0) last
+#endif
+
+    /** Enable bits in the stable (legacy-compatible) layout described above. */
+    uint16_t getEnableMask() const;
+    void     applyEnableMask(uint16_t mask);
     DspModule** getChain()         { return _chain; }
     size_t getChainLength()  const { return CHAIN_LENGTH; }
 
 private:
-    // NOTE: DSP_MODULE_COUNT must be 14 in config.h
+    // NOTE: DSP_MODULE_COUNT must be 15 in config.h
     static const size_t CHAIN_LENGTH = DSP_MODULE_COUNT;
 
     VolumeControl           _mmparamGain;   // [00]
@@ -79,16 +130,37 @@ private:
     Compander               _compander;     // [03]
     Exciter                 _exciter;       // [04]
     DynamicBass             _dynamicBass;   // [05]
-    DynamicEQ               _dynamicEq;     // [06]
-    IndexSelectableFilter   _isf1;          // [07] ISF instance 1
-    IndexSelectableFilter   _isf2;          // [08] ISF instance 2
-    ParametricEQ            _eqDsp_1;       // [09]
-    ParametricEQ            _eqDsp_2;       // [10]
-    LeftRightEQ             _leftRightEq;   // [11]
-    DRC                     _drc;           // [12]
-    VolumeControl           _postGain;      // [13]
+    VirtualBass             _virtualBass;   // [06]
+    DynamicEQ               _dynamicEq;     // [07]
+    IndexSelectableFilter   _isf1;          // [08] ISF instance 1
+    IndexSelectableFilter   _isf2;          // [09] ISF instance 2
+    ParametricEQ            _eqDsp_1;       // [10]
+    ParametricEQ            _eqDsp_2;       // [11]
+    LeftRightEQ             _leftRightEq;   // [12]
+    DRC                     _drc;           // [13]
+    VolumeControl           _postGain;      // [14]
 
     DspModule* _chain[CHAIN_LENGTH];
+
+#ifdef USING_SUB_OUT
+    static const size_t SUB_CHAIN_LENGTH = 6;
+    DynamicBass   _subDynBass;   // [0] MODULE_ID_SUB_DYNAMIC_BASS
+    VirtualBass   _subVBass;     // [1] MODULE_ID_SUB_VIRTUAL_BASS
+    ParametricEQ  _subEq;        // [2] MODULE_ID_SUB_EQ (default: 4th-order Butterworth LP @ 80 Hz)
+    DynamicEQ     _subDynEq;     // [3] MODULE_ID_SUB_DYNAMIC_EQ
+    DRC           _subDrc;       // [4] MODULE_ID_SUB_DRC
+    VolumeControl _subGain;      // [5] MODULE_ID_SUB_GAIN (also the sub master switch)
+    DspModule*    _subChain[SUB_CHAIN_LENGTH];
+    static const size_t SUB_TAP_AFTER_CHAIN_INDEX = 1;   // after _chain[0] MM Param Gain, _chain[1] Pre EQ
+    float __attribute__((aligned(16))) _subTap[DSP_FRAME_SIZE];   // mono tap
+    size_t        _subTapN = 0;
+    float __attribute__((aligned(16))) _subBuf[DSP_FRAME_SAMPLES];
+    bool          _subWasActive = false;
+    volatile uint32_t _subNanResets = 0;
+#endif
+
+    volatile uint32_t _nanResets = 0;
+    volatile float    _peak      = 0.0f;
 };
 
 #endif // DSP_PIPELINE_H

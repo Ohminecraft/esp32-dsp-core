@@ -32,42 +32,131 @@ void ParamController::init(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Core 0 -> audio task plumbing
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Output from handlers that may run on the audio task must be suppressed there.
+#define QLOG_INFO(...)  do { if (!onAudio()) { LOG_INFO(__VA_ARGS__); } } while (0)
+#define QLOG_WARN(...)  do { if (!onAudio()) { LOG_WARN(__VA_ARGS__); } } while (0)
+
+static_assert(sizeof(UartCommand) <= AudioCmdQueue::PAYLOAD_MAX, "UartCommand must fit one queue slot");
+
+void ParamController::dispatchQueued(const UartCommand& cmd) {
+    if (!_aq) { applyQueued(cmd); return; }                       // no queue wired: old behaviour
+    if (!_aq->post(&ParamController::applyThunk, this, &cmd, sizeof(UartCommand))) {
+        LOG_WARN(TAG, "Command queue full, cmd 0x%02X dropped", cmd.cmd);
+        _uart->sendAck(cmd.moduleId, 1);
+    }
+}
+
+void ParamController::applyThunk(void* ctx, const uint8_t* payload, uint16_t len) {
+    (void)len;
+    UartCommand cmd;
+    memcpy(&cmd, payload, sizeof(UartCommand));
+    static_cast<ParamController*>(ctx)->applyQueued(cmd);
+}
+
+void ParamController::applyQueued(const UartCommand& cmd) {
+    switch (cmd.cmd) {
+        case CMD_ENABLE_MODULE:          handleEnableDisable(cmd, true);          break;
+        case CMD_DISABLE_MODULE:         handleEnableDisable(cmd, false);         break;
+        case CMD_SET_PARAM:              handleSetParam(cmd);                     break;
+        case CMD_SET_EQ_BAND:
+        case CMD_SET_DYNEQ_LOW_BAND:
+        case CMD_SET_DYNEQ_HIGH_BAND:    handleSetEqBand(cmd);                    break;
+        case CMD_SET_DYNEQ_THRESH:       handleSetDynEqThresholds(cmd);           break;
+        case CMD_SET_ISF_PRESET:         handleSetIsfCommonPresetParams(cmd);     break;
+        case CMD_SET_ISF_BAND_PARAMS:    handleSetIsfBandParams(cmd);             break;
+        case CMD_SET_ISF_CONFIG:         handleSetIsfConfig(cmd);                 break;
+        default: break;
+    }
+}
+
+void ParamController::ack(uint8_t moduleId, uint8_t status) {
+    if (onAudio()) pushResult(moduleId, status, 0);
+    else           _uart->sendAck(moduleId, status);
+}
+
+void ParamController::err(uint8_t errorCode) {
+    if (onAudio()) pushResult(0, errorCode, 1);
+    else           _uart->sendError(errorCode);
+}
+
+void ParamController::pushResult(uint8_t moduleId, uint8_t code, uint8_t isError) {
+    const uint32_t t = _resTail.load(std::memory_order_relaxed);
+    const uint32_t h = _resHead.load(std::memory_order_acquire);
+    if ((uint32_t)(t - h) >= RES_N) { _resDropped = _resDropped + 1; return; }
+    _res[t % RES_N] = { moduleId, code, isError };
+    _resTail.store(t + 1, std::memory_order_release);
+}
+
+void ParamController::flushResults() {
+    if (_flushing.exchange(true, std::memory_order_acquire)) return;
+    uint32_t h = _resHead.load(std::memory_order_relaxed);
+    while (h != _resTail.load(std::memory_order_acquire)) {
+        const Result r = _res[h % RES_N];
+        h++;
+        _resHead.store(h, std::memory_order_release);
+        if (r.isError) _uart->sendError(r.code);
+        else           _uart->sendAck(r.moduleId, r.code);
+    }
+    _flushing.store(0, std::memory_order_release);
+}
+
+// Tone / volume override that CMD_LOAD_PRESET applies after the preset (same job, audio task).
+void ParamController::applyMenuTone(void* ctx, DspPipeline& pl) {
+    const MainMenuParam& mm = static_cast<MenuToneCtx*>(ctx)->mm;
+    VolumeControl& pre = pl.getPreGain();
+    float db = -32.0f + mm.vol * 32.0f / 32.0f;
+    pre.setGainDb(FLOAT_TO_DB_Q8(db));
+    pre.setMute(mm.vol <= 0);
+    ParametricEQ& preEq = pl.getPreEq();
+    const int8_t toneParams[3] = { mm.bass, mm.mid, mm.treble };
+    for (uint8_t i = 0; i < 3; i++) {
+        EQFilterParams p = preEq.getBandParams(i);
+        float gainDb = ((float)toneParams[i] / 100.0f) * (16.0f * 2.0f) - 16.0f;
+        p.gain = FLOAT_TO_DB_Q8(gainDb);
+        preEq.setBand(i, p);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // handleCommand — main dispatch
 // ─────────────────────────────────────────────────────────────────────────────
 
 void ParamController::handleCommand(const UartCommand& cmd) {
     switch (cmd.cmd) {
         case CMD_ENABLE_MODULE:
-            handleEnableDisable(cmd, true);
+            dispatchQueued(cmd);
             break;
         case CMD_DISABLE_MODULE:
-            handleEnableDisable(cmd, false);
+            dispatchQueued(cmd);
             break;
         case CMD_SET_PARAM:
-            handleSetParam(cmd);
+            dispatchQueued(cmd);
             break;
         case CMD_SET_EQ_BAND:
-            handleSetEqBand(cmd);
+            dispatchQueued(cmd);
             break;
         case CMD_SET_DYNEQ_LOW_BAND:
-            handleSetEqBand(cmd);
+            dispatchQueued(cmd);
             break;
         case CMD_SET_DYNEQ_HIGH_BAND:
-            handleSetEqBand(cmd);
+            dispatchQueued(cmd);
             break;
         case CMD_SET_DYNEQ_THRESH:
-            handleSetDynEqThresholds(cmd);
+            dispatchQueued(cmd);
             break;
 
         // ── ISF commands ──────────────────────────────────────────────────────
         case CMD_SET_ISF_PRESET:
-            handleSetIsfCommonPresetParams(cmd);
+            dispatchQueued(cmd);
             break;
         case CMD_SET_ISF_BAND_PARAMS:
-            handleSetIsfBandParams(cmd);
+            dispatchQueued(cmd);
             break;
         case CMD_SET_ISF_CONFIG:
-            handleSetIsfConfig(cmd);
+            dispatchQueued(cmd);
             break;
         case CMD_GET_ISF_STATE:
             handleGetIsfState(cmd);
@@ -93,6 +182,29 @@ void ParamController::handleCommand(const UartCommand& cmd) {
                 packFloat(&d[8], deq.getAlphaHigh());
                 _uart->sendFrame(CMD_REPORT_DYNEQ, MODULE_ID_DYNAMIC_EQ, d, sizeof(d));
             }
+
+#ifdef USING_SUB_OUT
+            else if (modId == MODULE_ID_SUB_DYNAMIC_BASS && _pipeline->getSubDynamicBass().isEnabled() && _pipeline->getSubGain().isEnabled()) {
+                uint8_t d[8];
+                packFloat(&d[0], _pipeline->getSubDynamicBass().getEnergyDb());
+                packFloat(&d[4], _pipeline->getSubDynamicBass().getAlpha());
+                _uart->sendFrame(CMD_REPORT_DYNBASS, MODULE_ID_SUB_DYNAMIC_BASS, d, sizeof(d));
+            }
+            else if (modId == MODULE_ID_SUB_DYNAMIC_EQ && _pipeline->getSubDynamicEq().isEnabled() && _pipeline->getSubGain().isEnabled()) {
+                const DynamicEQ& deq = _pipeline->getSubDynamicEq();
+                uint8_t d[12];
+                packFloat(&d[0], deq.getEnergyDb());
+                packFloat(&d[4], deq.getAlphaLow());
+                packFloat(&d[8], deq.getAlphaHigh());
+                _uart->sendFrame(CMD_REPORT_DYNEQ, MODULE_ID_SUB_DYNAMIC_EQ, d, sizeof(d));
+            }
+            else if (modId == MODULE_ID_SUB_DRC && _pipeline->getSubDrc().isEnabled() && _pipeline->getSubGain().isEnabled()) {
+                const DRC& drc = _pipeline->getSubDrc();
+                uint8_t d[16];
+                for (int b = 0; b < 4; b++) packFloat(&d[b * 4], drc.getBandGainDb((uint8_t)b));
+                _uart->sendFrame(CMD_REPORT_DRC, MODULE_ID_SUB_DRC, d, sizeof(d));
+            }
+#endif
 
             else if (modId == MODULE_ID_COMPANDER && _pipeline->getCompander().isEnabled()) {
                 // REPORT_COMPANDER: envLinear(f32) + gainDb(f32) = 8 bytes
@@ -123,22 +235,12 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             break;
         case CMD_LOAD_PRESET:
             if (cmd.dataLen >= 1) {
-                bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline);
+                // Menu params are read on Core 0 (NVS); the preset and the tone/volume override
+                // are then applied together, in ONE job on the audio task.
+                MenuToneCtx tone;
+                _presetMgr->loadMainMenuParam(&tone.mm);
+                bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline, &ParamController::applyMenuTone, &tone);
                 _presetMgr->saveCurrentSlotIndex(cmd.data[0]);
-                MainMenuParam mmparam;
-                _presetMgr->loadMainMenuParam(&mmparam);
-                VolumeControl& pre = _pipeline->getPreGain();
-                float db = -32.0f + mmparam.vol * 32.0f / 32.0f;
-                pre.setGainDb(FLOAT_TO_DB_Q8(db));
-                pre.setMute(mmparam.vol <= 0);
-                ParametricEQ& preEq = _pipeline->getPreEq();
-                const int8_t toneParams[3] = { mmparam.bass, mmparam.mid, mmparam.treble };
-                for (uint8_t i = 0; i < 3; i++) {
-                    EQFilterParams p = preEq.getBandParams(i);
-                    float gainDb = ((float)toneParams[i] / 100.0f) * (16.0f * 2.0f) - 16.0f;
-                    p.gain = FLOAT_TO_DB_Q8(gainDb);
-                    preEq.setBand(i, p);
-                }
                 if (ok) {
                     // Thay vì sendAck, gửi toàn bộ state ngay (bao gồm ACK ở cuối)
                     handleGetAllState(cmd);
@@ -208,21 +310,21 @@ IndexSelectableFilter* ParamController::resolveIsf(uint8_t moduleId) {
 void ParamController::handleSetIsfCommonPresetParams(const UartCommand& cmd) {
     IndexSelectableFilter* isf = resolveIsf(cmd.moduleId);
     if (!isf) {
-        LOG_WARN(TAG, "SET_ISF_PRESET: unknown moduleId 0x%02X", cmd.moduleId);
+        QLOG_WARN(TAG, "SET_ISF_PRESET: unknown moduleId 0x%02X", cmd.moduleId);
         return;
     }
 
     // preset_idx(1) + thresholdDb(f32) + pregainDb(f32) = 9 bytes
     if (cmd.dataLen < 9) {
-        LOG_WARN(TAG, "SET_ISF_PRESET: frame too short (%d)", cmd.dataLen);
-        _uart->sendAck(cmd.moduleId, 1);
+        QLOG_WARN(TAG, "SET_ISF_PRESET: frame too short (%d)", cmd.dataLen);
+        ack(cmd.moduleId, 1);
         return;
     }
 
     uint8_t presetIdx = cmd.data[0];
     if (presetIdx >= ISF_MAX_PRESETS) {
-        LOG_WARN(TAG, "SET_ISF_PRESET: index %d out of range", presetIdx);
-        _uart->sendAck(cmd.moduleId, 1);
+        QLOG_WARN(TAG, "SET_ISF_PRESET: index %d out of range", presetIdx);
+        ack(cmd.moduleId, 1);
         return;
     }
 
@@ -235,33 +337,38 @@ void ParamController::handleSetIsfCommonPresetParams(const UartCommand& cmd) {
 
     isf->setPreset(presetIdx, preset, ISF_SET_COMMON);
 
-    LOG_INFO(TAG, "ISF%d preset[%d] threshold=%.1f dB pregain=%.1f dB",
+    QLOG_INFO(TAG, "ISF%d preset[%d] threshold=%.1f dB pregain=%.1f dB",
         (cmd.moduleId == MODULE_ID_ISF_1) ? 1 : 2,
         presetIdx, thresholdDb, pregainDb);
 
-    _uart->sendAck(cmd.moduleId, 0);
+    ack(cmd.moduleId, 0);
 }
 
 void ParamController::handleSetIsfBandParams(const UartCommand& cmd) {
     IndexSelectableFilter* isf = resolveIsf(cmd.moduleId);
+    if (!isf) {
+        QLOG_WARN(TAG, "SET_ISF_BAND: unknown moduleId 0x%02X", cmd.moduleId);
+        ack(cmd.moduleId, 1);
+        return;
+    }
     // Layout: presetIdx(1) + bandIdx(1) + enabled(1) + type(1) + freq(f32) + gain(f32) + Q(f32) = 16 bytes
     if (cmd.dataLen < 16) {
-        LOG_WARN(TAG, "SET_ISF_BAND: data frame too short (%d)", cmd.dataLen);
-        _uart->sendAck(cmd.moduleId, 1);
+        QLOG_WARN(TAG, "SET_ISF_BAND: data frame too short (%d)", cmd.dataLen);
+        ack(cmd.moduleId, 1);
         return;
     }
 
     uint8_t presetIdx = cmd.data[0];
     if (presetIdx >= ISF_MAX_PRESETS) {
-        LOG_WARN(TAG, "SET_ISF_BAND: preset index %d out of range", presetIdx);
-        _uart->sendAck(cmd.moduleId, 1);
+        QLOG_WARN(TAG, "SET_ISF_BAND: preset index %d out of range", presetIdx);
+        ack(cmd.moduleId, 1);
         return;
     }
 
     uint8_t bandIdx = cmd.data[1];
     if (bandIdx >= MAX_EQ_BANDS) {
-        LOG_WARN(TAG, "SET_ISF_BAND: band index %d out of range", bandIdx);
-        _uart->sendAck(cmd.moduleId, 1);
+        QLOG_WARN(TAG, "SET_ISF_BAND: band index %d out of range", bandIdx);
+        ack(cmd.moduleId, 1);
         return;
     }
 
@@ -280,11 +387,11 @@ void ParamController::handleSetIsfBandParams(const UartCommand& cmd) {
 
     isf->setPreset(presetIdx, preset, ISF_SET_BAND, bandIdx);
 
-    LOG_INFO(TAG, "SET_ISF_BANDS: ISF%d, presetIdx:%d, bandIdx:%d, f0:%.0f, gain:%.1f, Q:%.3f", 
+    QLOG_INFO(TAG, "SET_ISF_BANDS: ISF%d, presetIdx:%d, bandIdx:%d, f0:%.0f, gain:%.1f, Q:%.3f", 
         (cmd.moduleId == MODULE_ID_ISF_1) ? 1 : 2,
         presetIdx, bandIdx, freq, gain, q);
 
-    _uart->sendAck(cmd.moduleId, 0);
+    ack(cmd.moduleId, 0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -297,13 +404,13 @@ void ParamController::handleSetIsfBandParams(const UartCommand& cmd) {
 void ParamController::handleSetIsfConfig(const UartCommand& cmd) {
     IndexSelectableFilter* isf = resolveIsf(cmd.moduleId);
     if (!isf) {
-        LOG_WARN(TAG, "SET_ISF_CONFIG: unknown moduleId 0x%02X", cmd.moduleId);
+        QLOG_WARN(TAG, "SET_ISF_CONFIG: unknown moduleId 0x%02X", cmd.moduleId);
         return;
     }
 
     if (cmd.dataLen < 17) {
-        LOG_WARN(TAG, "SET_ISF_CONFIG: frame too short (%d)", cmd.dataLen);
-        _uart->sendAck(cmd.moduleId, 1);
+        QLOG_WARN(TAG, "SET_ISF_CONFIG: frame too short (%d)", cmd.dataLen);
+        ack(cmd.moduleId, 1);
         return;
     }
 
@@ -319,11 +426,11 @@ void ParamController::handleSetIsfConfig(const UartCommand& cmd) {
     if (lookaheadMs > 0) isf->setLookahead(lookaheadMs);
     isf->setOverrideDb(overrideDb);
 
-    LOG_INFO(TAG, "ISF%d config: presets=%d rms=%.1fms slew=%.1fms override=%.1fdB lookahead=%.1fms",
+    QLOG_INFO(TAG, "ISF%d config: presets=%d rms=%.1fms slew=%.1fms override=%.1fdB lookahead=%.1fms",
         (cmd.moduleId == MODULE_ID_ISF_1) ? 1 : 2,
         numPresets, rmsMs, slewMs, overrideDb, lookaheadMs);
 
-    _uart->sendAck(cmd.moduleId, 0);
+    ack(cmd.moduleId, 0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -374,6 +481,11 @@ void ParamController::sendIsfState(uint8_t instanceIdx) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void ParamController::handleGetAllState(const UartCommand& cmd) {
+    // Report what the modules really hold: wait until queued changes were applied,
+    // and send their acks first so the app sees them before the state dump.
+    if (_aq) _aq->fence();
+    flushResults();
+
     _uart->startBatch();
     uint8_t pkt[20];
 
@@ -456,34 +568,49 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     sendParamF32(MODULE_ID_EXCITER, 1, (float)_pipeline->getExciter()._dry);
     sendParamF32(MODULE_ID_EXCITER, 2, (float)_pipeline->getExciter()._wet);
 
-    // --- Dynamic Bass (float32) ---
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 0, (float)_pipeline->getDynamicBass().getCutoffFreq());
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 1, (float)_pipeline->getDynamicBass().getGainBoost() / 100.0f);
-    sendParamI32(MODULE_ID_DYNAMIC_BASS, 2, _pipeline->getDynamicBass().getEnhanced());
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 3, (float)_pipeline->getDynamicBass().getBoostFullThresh() / 100.0f);
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 4, (float)_pipeline->getDynamicBass().getNeutralThresh() / 100.0f);
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 5, (float)_pipeline->getDynamicBass().getClipFullThresh() / 100.0f);
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 6, (float)_pipeline->getDynamicBass().getClipAttack());
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 7, (float)_pipeline->getDynamicBass().getClipRelease());
-    sendParamF32(MODULE_ID_DYNAMIC_BASS, 8, _pipeline->getDynamicBass()._lookaheadMs);
+    // --- Dynamic Bass (float32) --- (lambda: reused for the sub-out instance)
+    auto sendDynBass = [&](uint8_t mid, DynamicBass& dbs) {
+        sendParamF32(mid, 0, (float)dbs.getCutoffFreq());
+        sendParamF32(mid, 1, (float)dbs.getGainBoost() / 100.0f);
+        sendParamI32(mid, 2, dbs.getEnhanced());
+        sendParamF32(mid, 3, (float)dbs.getBoostFullThresh() / 100.0f);
+        sendParamF32(mid, 4, (float)dbs.getNeutralThresh() / 100.0f);
+        sendParamF32(mid, 5, (float)dbs.getClipFullThresh() / 100.0f);
+        sendParamF32(mid, 6, (float)dbs.getClipAttack());
+        sendParamF32(mid, 7, (float)dbs.getClipRelease());
+        sendParamF32(mid, 8, dbs._lookaheadMs);
+    };
+    sendDynBass(MODULE_ID_DYNAMIC_BASS, _pipeline->getDynamicBass());
 
-    // --- DRC (float32) ---
-    DRC& drc = _pipeline->getDrc();
-    sendParamI32(MODULE_ID_DRC, 0, drc._mode);
-    sendParamI32(MODULE_ID_DRC, 1, drc._cfType);
-    sendParamF32(MODULE_ID_DRC, 2, drc._fc[0]);
-    sendParamF32(MODULE_ID_DRC, 3, drc._qLp);
-    sendParamF32(MODULE_ID_DRC, 4, drc._fc[1]);
-    sendParamF32(MODULE_ID_DRC, 5, drc._qHp);
-    const uint8_t idxbandBase[4] = {0x20, 0x28, 0x30, 0x38};
-    for (int p = 0; p < DRC_MAX_BANDS; p++) {
-        sendParamF32(MODULE_ID_DRC, idxbandBase[p] + 0, (float)drc._bands[p].thresholdDb);
-        sendParamF32(MODULE_ID_DRC, idxbandBase[p] + 1, (float)drc._bands[p].ratioX100 / 100.0f);
-        sendParamF32(MODULE_ID_DRC, idxbandBase[p] + 2, (float)drc._bands[p].attackMs);
-        sendParamF32(MODULE_ID_DRC, idxbandBase[p] + 3, (float)drc._bands[p].releaseMs);
-        sendParamF32(MODULE_ID_DRC, idxbandBase[p] + 4, (float)drc._bands[p].pregainIn);
-        sendParamF32(MODULE_ID_DRC, idxbandBase[p] + 5, drc._bands[p].lookaheadMs);
-    }
+    // --- Virtual Bass --- (lambda: reused for the sub-out instance)
+    auto sendVBass = [&](uint8_t mid, VirtualBass& vb) {
+        sendParamF32(mid, 0, (float)vb.getCrossoverFreq());
+        sendParamF32(mid, 1, (float)vb.getIntensity());
+        sendParamF32(mid, 2, (float)vb.getHarmonicGain() / 100.0f);
+        sendParamF32(mid, 3, (float)vb.getEvenMix());
+        sendParamF32(mid, 4, (float)vb.getFundamentalCut());
+    };
+    sendVBass(MODULE_ID_VIRTUAL_BASS, _pipeline->getVirtualBass());
+
+    // --- DRC (float32) --- (lambda: reused for the sub-out instance)
+    auto sendDrc = [&](uint8_t mid, DRC& drc) {
+        sendParamI32(mid, 0, drc._mode);
+        sendParamI32(mid, 1, drc._cfType);
+        sendParamF32(mid, 2, drc._fc[0]);
+        sendParamF32(mid, 3, drc._qLp);
+        sendParamF32(mid, 4, drc._fc[1]);
+        sendParamF32(mid, 5, drc._qHp);
+        const uint8_t idxbandBase[4] = {0x20, 0x28, 0x30, 0x38};
+        for (int p = 0; p < DRC_MAX_BANDS; p++) {
+            sendParamF32(mid, idxbandBase[p] + 0, (float)drc._bands[p].thresholdDb);
+            sendParamF32(mid, idxbandBase[p] + 1, (float)drc._bands[p].ratioX100 / 100.0f);
+            sendParamF32(mid, idxbandBase[p] + 2, (float)drc._bands[p].attackMs);
+            sendParamF32(mid, idxbandBase[p] + 3, (float)drc._bands[p].releaseMs);
+            sendParamF32(mid, idxbandBase[p] + 4, (float)drc._bands[p].pregainIn);
+            sendParamF32(mid, idxbandBase[p] + 5, drc._bands[p].lookaheadMs);
+        }
+    };
+    sendDrc(MODULE_ID_DRC, _pipeline->getDrc());
     // --- EQ bands (float32 format) ---
     auto sendEq = [&](uint8_t cmdEq, uint8_t mid, ParametricEQ& eq, bool isRight = false) {
         float pregainDb = (float)eq.getPregain() / 256.0f;
@@ -506,26 +633,41 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     sendEq(CMD_SET_EQ_BAND, MODULE_ID_LEFTRIGHT_EQ, _pipeline->getLeftRightEq().getEqLeft(), false);
     sendEq(CMD_SET_EQ_BAND, MODULE_ID_LEFTRIGHT_EQ, _pipeline->getLeftRightEq().getEqRight(), true);
 
-    // --- DynEQ thresholds (float32 format) ---
-    DynamicEQ& deq = _pipeline->getDynamicEq();
-    uint8_t deqPkt[24];
-    packFloat(&deqPkt[0], (float)deq._lowThreshDb / 100.0f);
-    packFloat(&deqPkt[4], (float)deq._normalThreshDb / 100.0f);
-    packFloat(&deqPkt[8], (float)deq._highThreshDb / 100.0f);
-    packFloat(&deqPkt[12], (float)deq._attackMs);
-    packFloat(&deqPkt[16], (float)deq._releaseMs);
-    packFloat(&deqPkt[20], deq._lookaheadMs);
-    _uart->sendFrame(CMD_SET_DYNEQ_THRESH, MODULE_ID_DYNAMIC_EQ, deqPkt, 24);
+    // --- DynEQ thresholds + bands (float32 format) --- (lambda: reused for the sub-out instance)
+    auto sendDynEq = [&](uint8_t mid, DynamicEQ& deq) {
+        uint8_t deqPkt[24];
+        packFloat(&deqPkt[0], (float)deq._lowThreshDb / 100.0f);
+        packFloat(&deqPkt[4], (float)deq._normalThreshDb / 100.0f);
+        packFloat(&deqPkt[8], (float)deq._highThreshDb / 100.0f);
+        packFloat(&deqPkt[12], (float)deq._attackMs);
+        packFloat(&deqPkt[16], (float)deq._releaseMs);
+        packFloat(&deqPkt[20], deq._lookaheadMs);
+        _uart->sendFrame(CMD_SET_DYNEQ_THRESH, mid, deqPkt, 24);
 
-    sendEq(CMD_SET_DYNEQ_LOW_BAND, MODULE_ID_DYNAMIC_EQ, deq._eqLow);
-    sendEq(CMD_SET_DYNEQ_HIGH_BAND, MODULE_ID_DYNAMIC_EQ, deq._eqHigh);
+        sendEq(CMD_SET_DYNEQ_LOW_BAND, mid, deq._eqLow);
+        sendEq(CMD_SET_DYNEQ_HIGH_BAND, mid, deq._eqHigh);
+    };
+    sendDynEq(MODULE_ID_DYNAMIC_EQ, _pipeline->getDynamicEq());
 
-    // --- Module enable mask ---
-    uint16_t mask = 0;
-    DspModule** chain = _pipeline->getChain();
-    for (size_t i = 0; i < _pipeline->getChainLength(); i++) {
-        if (chain[i]->isEnabled()) mask |= (1u << i);
+#ifdef USING_SUB_OUT
+    // --- Sub-out chain: the app shows the "Sub Out" tab once it receives these frames ---
+    sendDynBass(MODULE_ID_SUB_DYNAMIC_BASS, _pipeline->getSubDynamicBass());
+    sendVBass(MODULE_ID_SUB_VIRTUAL_BASS, _pipeline->getSubVirtualBass());
+    sendEq(CMD_SET_EQ_BAND, MODULE_ID_SUB_EQ, _pipeline->getSubEq());
+    sendDynEq(MODULE_ID_SUB_DYNAMIC_EQ, _pipeline->getSubDynamicEq());
+    sendDrc(MODULE_ID_SUB_DRC, _pipeline->getSubDrc());
+    sendParamF32(MODULE_ID_SUB_GAIN, 0, (float)_pipeline->getSubGain().getGainDb() / 256.0f);
+    sendParamI32(MODULE_ID_SUB_GAIN, 1, _pipeline->getSubGain().isMuted() ? 1 : 0);
+    {
+        // Sub enable mask (1 byte): bit0 = sub output (SubGain), bit1 = DynBass, bit2 = EQ, bit3 = DynEQ, bit4 = DRC, bit5 = VirtualBass.
+        // 1-byte payload on purpose: older apps only accept the 2-byte main mask and ignore this.
+        uint8_t subMask = _pipeline->getSubEnableMask();
+        _uart->sendFrame(CMD_REPORT_ENABLE_MASK, MODULE_ID_SUB_GAIN, &subMask, 1);
     }
+#endif
+
+    // --- Module enable mask (stable bit layout, see DspPipeline::getEnableMask) ---
+    uint16_t mask = _pipeline->getEnableMask();
     uint8_t maskPkt[2] = { (uint8_t)(mask & 0xFF), (uint8_t)(mask >> 8) };
     _uart->sendFrame(CMD_REPORT_ENABLE_MASK, MODULE_ID_SYSTEM, maskPkt, 2);
 
@@ -580,18 +722,18 @@ void ParamController::packFloat(uint8_t* dest, float value) {
 void ParamController::handleEnableDisable(const UartCommand& cmd, bool enable) {
     DspModule* mod = _pipeline->getModuleById(cmd.moduleId);
     if (!mod) {
-        LOG_WARN(TAG, "Enable/Disable: unknown module 0x%02X", cmd.moduleId);
-        _uart->sendAck(cmd.moduleId, 1);
+        QLOG_WARN(TAG, "Enable/Disable: unknown module 0x%02X", cmd.moduleId);
+        ack(cmd.moduleId, 1);
         return;
     }
     mod->setEnabled(enable);
-    LOG_INFO(TAG, "Module 0x%02X %s", cmd.moduleId, enable ? "enabled" : "disabled");
-    _uart->sendAck(cmd.moduleId, 0);
+    QLOG_INFO(TAG, "Module 0x%02X %s", cmd.moduleId, enable ? "enabled" : "disabled");
+    ack(cmd.moduleId, 0);
 }
 
 void ParamController::handleSetEqBand(const UartCommand& cmd) {
     // Layout: pregainDb(f32) + band(1) + enabled(1) + type(1) + freq(f32) + gainDb(f32) + Q(f32) = 19 bytes
-    if (cmd.dataLen < 19) { _uart->sendAck(cmd.moduleId, 1); return; }
+    if (cmd.dataLen < 19) { ack(cmd.moduleId, 1); return; }
 
     float pregainDb   = extractFloat(&cmd.data[0]);
     uint8_t bandIdx   = cmd.data[4];
@@ -630,31 +772,45 @@ void ParamController::handleSetEqBand(const UartCommand& cmd) {
         } else if (cmd.cmd == CMD_SET_DYNEQ_HIGH_BAND) {
             eq = &_pipeline->getDynamicEq().getEqHigh();
         }
+        if (!eq) { ack(cmd.moduleId, 1); return; }   // was a null dereference for CMD_SET_EQ_BAND on DYNAMIC_EQ
         eq->setPregain((int16_t)(pregainDb * 256.0f));
     } else if (cmd.moduleId == MODULE_ID_PRE_EQ) {
         eq = &_pipeline->getPreEq();
         eq->setPregain((int16_t)(pregainDb * 256.0f));
+#ifdef USING_SUB_OUT
+    } else if (cmd.moduleId == MODULE_ID_SUB_EQ) {
+        eq = &_pipeline->getSubEq();
+        eq->setPregain((int16_t)(pregainDb * 256.0f));
+    } else if (cmd.moduleId == MODULE_ID_SUB_DYNAMIC_EQ) {
+        if (cmd.cmd == CMD_SET_DYNEQ_LOW_BAND) {
+            eq = &_pipeline->getSubDynamicEq().getEqLow();
+        } else if (cmd.cmd == CMD_SET_DYNEQ_HIGH_BAND) {
+            eq = &_pipeline->getSubDynamicEq().getEqHigh();
+        }
+        if (!eq) { ack(cmd.moduleId, 1); return; }
+        eq->setPregain((int16_t)(pregainDb * 256.0f));
+#endif
     } else {
-        _uart->sendAck(cmd.moduleId, 1); return;
+        ack(cmd.moduleId, 1); return;
     }
     if (eq && realBand < MAX_EQ_BANDS) {
         eq->setBand(realBand, params);
     } else {
-        _uart->sendAck(cmd.moduleId, 1); return;
+        ack(cmd.moduleId, 1); return;
     }
-    LOG_INFO(TAG, "PARAMETRIC_EQ: eq:%s pregain:%.1f dB, bandIdx:%d, type:%d, freq:%.0f Hz, gain:%.1f dB, Q:%.3f",
+    QLOG_INFO(TAG, "PARAMETRIC_EQ: eq:%s pregain:%.1f dB, bandIdx:%d, type:%d, freq:%.0f Hz, gain:%.1f dB, Q:%.3f",
         (cmd.moduleId == MODULE_ID_LEFTRIGHT_EQ) ? "Left/Right" :
         (cmd.moduleId == MODULE_ID_DYNAMIC_EQ && cmd.cmd == CMD_SET_DYNEQ_LOW_BAND) ? "DynamicEQ LOW" :
         (cmd.moduleId == MODULE_ID_DYNAMIC_EQ && cmd.cmd == CMD_SET_DYNEQ_HIGH_BAND) ? "DynamicEQ HIGH" :
         (cmd.moduleId == MODULE_ID_PRE_EQ) ? "Pre" :
         (cmd.moduleId == MODULE_ID_EQ_DSP_1) ? "1" : "2",
         pregainDb, bandIdx, params.type, freq, DB_Q8_TO_FLOAT(gainDb), Q_Q610_TO_FLOAT(q));
-    _uart->sendAck(cmd.moduleId, 0);
+    ack(cmd.moduleId, 0);
 }
 
 void ParamController::handleSetDynEqThresholds(const UartCommand& cmd) {
     // Layout: lowDb(f32) + normalDb(f32) + highDb(f32) + attackMs(f32) + releaseMs(f32) + lookaheadMs(f32) = 24 bytes
-    if (cmd.dataLen < 24) { _uart->sendAck(cmd.moduleId, 1); return; }
+    if (cmd.dataLen < 24) { ack(cmd.moduleId, 1); return; }
     
     float lowDb        = extractFloat(&cmd.data[0]);
     float normalDb     = extractFloat(&cmd.data[4]);
@@ -663,7 +819,11 @@ void ParamController::handleSetDynEqThresholds(const UartCommand& cmd) {
     float releaseMs    = extractFloat(&cmd.data[16]);
     float lookaheadMs  = extractFloat(&cmd.data[20]);
     
-    DynamicEQ& deq = _pipeline->getDynamicEq();
+    DynamicEQ* deqp = &_pipeline->getDynamicEq();
+#ifdef USING_SUB_OUT
+    if (cmd.moduleId == MODULE_ID_SUB_DYNAMIC_EQ) deqp = &_pipeline->getSubDynamicEq();
+#endif
+    DynamicEQ& deq = *deqp;
     deq.setLowEnergyThreshold((int32_t)(lowDb * 100.0f));  // dB → ×100
     deq.setNormalEnergyThreshold((int32_t)(normalDb * 100.0f)); // dB → ×100
     deq.setHighEnergyThreshold((int32_t)(highDb * 100.0f)); // dB → ×100
@@ -671,20 +831,30 @@ void ParamController::handleSetDynEqThresholds(const UartCommand& cmd) {
     deq.setReleaseTime((int32_t)releaseMs);
     deq.setLookahead(lookaheadMs);
     
-    LOG_INFO(TAG, "DynEQ thresh: low=%.1f normal=%.1f high=%.1f attack=%.1f release=%.1f lookahead=%.1f",
+    QLOG_INFO(TAG, "DynEQ thresh: low=%.1f normal=%.1f high=%.1f attack=%.1f release=%.1f lookahead=%.1f",
         lowDb, normalDb, highDb, attackMs, releaseMs, lookaheadMs);
-    _uart->sendAck(cmd.moduleId, 0);
+    ack(cmd.moduleId, 0);
 }
 
 void ParamController::handleSetParam(const UartCommand& cmd) {
     // Layout: paramId(1) + value(f32) = 5 bytes
-    if (cmd.dataLen < 5) { _uart->sendAck(cmd.moduleId, 1); return; }
+    if (cmd.dataLen < 5) { ack(cmd.moduleId, 1); return; }
     
     uint8_t paramId = cmd.data[0];
     float   fValue  = extractFloat(&cmd.data[1]);
     
     // For flags/enums, convert to int; for numeric values, use as-is or convert to internal format
     int32_t iValue = (int32_t)fValue;
+
+    // Main-chain or sub-out instance, selected by module ID (same parameter layout for both).
+    DynamicBass* dbp  = &_pipeline->getDynamicBass();
+    DRC*         drcp = &_pipeline->getDrc();
+    VirtualBass* vbp  = &_pipeline->getVirtualBass();
+#ifdef USING_SUB_OUT
+    if (cmd.moduleId == MODULE_ID_SUB_DYNAMIC_BASS) dbp  = &_pipeline->getSubDynamicBass();
+    if (cmd.moduleId == MODULE_ID_SUB_DRC)          drcp = &_pipeline->getSubDrc();
+    if (cmd.moduleId == MODULE_ID_SUB_VIRTUAL_BASS) vbp  = &_pipeline->getSubVirtualBass();
+#endif
 
     switch (cmd.moduleId) {
         case MODULE_ID_PRE_GAIN:
@@ -716,20 +886,39 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
             }
             break;
         case MODULE_ID_DYNAMIC_BASS:
+#ifdef USING_SUB_OUT
+        case MODULE_ID_SUB_DYNAMIC_BASS:
+#endif
             switch (paramId) {
-                case 0: _pipeline->getDynamicBass().setCutoffFreq(iValue);         break;
-                case 1: _pipeline->getDynamicBass().setGainBoost((int32_t)(fValue * 100.0f)); break; // dB → ×100
-                case 2: _pipeline->getDynamicBass().setEnhanced(iValue);           break;
-                case 3: _pipeline->getDynamicBass().setBoostFullThreshold((int32_t)(fValue * 100.0f)); break; // dB → ×100
-                case 4: _pipeline->getDynamicBass().setNeutralThreshold((int32_t)(fValue * 100.0f));   break; // dB → ×100
-                case 5: _pipeline->getDynamicBass().setClipFullThreshold((int32_t)(fValue * 100.0f));  break; // dB → ×100
-                case 6: _pipeline->getDynamicBass().setClipAttack(iValue);          break;
-                case 7: _pipeline->getDynamicBass().setClipRelease(iValue);         break;
-                case 8: _pipeline->getDynamicBass().setLookahead(fValue); break; // ms direct
+                case 0: dbp->setCutoffFreq(iValue);         break;
+                case 1: dbp->setGainBoost((int32_t)(fValue * 100.0f)); break; // dB → ×100
+                case 2: dbp->setEnhanced(iValue);           break;
+                case 3: dbp->setBoostFullThreshold((int32_t)(fValue * 100.0f)); break; // dB → ×100
+                case 4: dbp->setNeutralThreshold((int32_t)(fValue * 100.0f));   break; // dB → ×100
+                case 5: dbp->setClipFullThreshold((int32_t)(fValue * 100.0f));  break; // dB → ×100
+                case 6: dbp->setClipAttack(iValue);          break;
+                case 7: dbp->setClipRelease(iValue);         break;
+                case 8: dbp->setLookahead(fValue); break; // ms direct
             }
             break;
-        case MODULE_ID_DRC: {
-            DRC &drc = _pipeline->getDrc();
+        case MODULE_ID_VIRTUAL_BASS:
+#ifdef USING_SUB_OUT
+        case MODULE_ID_SUB_VIRTUAL_BASS:
+#endif
+            switch (paramId) {
+                case 0: vbp->setCrossoverFreq(iValue);                    break; // Hz
+                case 1: vbp->setIntensity(iValue);                        break; // %
+                case 2: vbp->setHarmonicGain((int32_t)(fValue * 100.0f)); break; // dB -> x100
+                case 3: vbp->setEvenMix(iValue);                          break; // %
+                case 4: vbp->setFundamentalCut(iValue);                   break; // Hz, 0=off
+            }
+            break;
+        case MODULE_ID_DRC:
+#ifdef USING_SUB_OUT
+        case MODULE_ID_SUB_DRC:
+#endif
+        {
+            DRC &drc = *drcp;
 
             // ── Global params (paramId 0 - 5) ────────────────────────
             switch (paramId) {
@@ -752,17 +941,23 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
                     case 3: drc.setReleaseTime(band, iValue);  break;
                     case 4: drc.setPregain(band, fValue);     break;
                     case 5: drc.setLookahead(band, fValue); break; // ms direct
-                    default: _uart->sendError(0x04); return;
+                    default: err(0x04); return;
                 }
             }
             break;
         }
+#ifdef USING_SUB_OUT
+        case MODULE_ID_SUB_GAIN:
+            if (paramId == 0) _pipeline->getSubGain().setGainDb((int16_t)(fValue * 256.0f)); // dB → Q8.8
+            else if (paramId == 1) _pipeline->getSubGain().setMute(iValue != 0);
+            break;
+#endif
         default:
-            LOG_WARN(TAG, "SET_PARAM: unhandled moduleId 0x%02X", cmd.moduleId);
-            _uart->sendAck(cmd.moduleId, 1);
+            QLOG_WARN(TAG, "SET_PARAM: unhandled moduleId 0x%02X", cmd.moduleId);
+            ack(cmd.moduleId, 1);
             return;
     }
-    _uart->sendAck(cmd.moduleId, 0);
+    ack(cmd.moduleId, 0);
 }
 
 // WiFi handlers — unchanged, just dispatch

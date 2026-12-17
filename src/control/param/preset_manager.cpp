@@ -102,6 +102,13 @@ struct PresetData {
     ISFInstanceData isf1;  // 866 bytes
     ISFInstanceData isf2;  // 866 bytes
 
+    // ── Virtual Bass ──────────────────────────────────────────────────────────
+    int32_t vb_xoverHz;      // 40..250
+    int32_t vb_intensity;    // 0..100 %
+    int32_t vb_evenMix;      // 0..100 %
+    int32_t vb_gainDb100;    // 0.01 dB
+    int32_t vb_fundCutHz;    // 0 = off, else 20..200
+
     bool valid;
 };
 
@@ -371,6 +378,12 @@ void PresetManager::saveDefault(uint8_t slot) {
     //   ISF2 = flat passthrough (1 preset, ready for user customization)
     makeDefaultIsfInstance(pd.isf1, true,  DSP_SAMPLE_RATE_DEFAULT);
     makeDefaultIsfInstance(pd.isf2, false, DSP_SAMPLE_RATE_DEFAULT);
+    
+    pd.vb_xoverHz   = 90;
+    pd.vb_intensity = 60;
+    pd.vb_evenMix   = 50;
+    pd.vb_gainDb100 = 0;
+    pd.vb_fundCutHz = 0;
 
     String key = getSlotKey(slot);
     nvs_handle_t nvssave;
@@ -380,6 +393,191 @@ void PresetManager::saveDefault(uint8_t slot) {
     nvs_close(nvssave);
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sub-out chain preset data (only when USING_SUB_OUT)
+// ─────────────────────────────────────────────────────────────────────────────
+#ifdef USING_SUB_OUT
+
+struct SubPresetData {
+    uint8_t  en_mask;        // DspPipeline::getSubEnableMask(): bit0 SubGain (output on), bit1 DynBass, bit2 EQ, bit3 DynEQ, bit4 DRC, bit5 VirtualBass
+    uint8_t  mute;
+    int16_t  gain_db_q88;
+
+    // Dynamic Bass
+    int32_t db_cutoffFreq, db_gainBoost, db_enhanced;
+    int32_t db_boostfullthreshold, db_neutralthreshold;
+    int32_t db_clipfullthreshold, db_clipattack, db_cliprelease;
+    int32_t db_lookaheadMs10;
+
+    // EQ
+    int16_t        eq_pregain_q88;
+    EQFilterParams eq_bands[MAX_EQ_BANDS];
+
+    // Dynamic EQ
+    int32_t deq_lowThresh, deq_normThresh, deq_highThresh;
+    int32_t deq_attackMs, deq_releaseMs;
+    int32_t deq_lookaheadMs10;
+    int16_t deq_low_pregain_q88;
+    EQFilterParams deq_low_bands[MAX_EQ_BANDS];
+    int16_t deq_high_pregain_q88;
+    EQFilterParams deq_high_bands[MAX_EQ_BANDS];
+
+    // DRC
+    int32_t drc_mode, drc_crossoverflttype, drc_crossoverfreq[2], drc_Q[2];
+    int32_t drc_thresholdDb[4], drc_ratio[4], drc_attackMs[4], drc_releaseMs[4], drc_pregain[4];
+    int32_t drc_lookaheadMs[4];
+
+    // Virtual Bass
+    int32_t vb_xoverHz;      // 40..250
+    int32_t vb_intensity;    // 0..100 %
+    int32_t vb_evenMix;      // 0..100 %
+    int32_t vb_gainDb100;    // 0.01 dB
+    int32_t vb_fundCutHz;    // 0 = off, else 20..200
+};
+
+void PresetManager::captureSub(SubPresetData& sd, DspPipeline& pl) {
+    memset(&sd, 0, sizeof(SubPresetData));
+    sd.en_mask     = pl.getSubEnableMask();
+
+    sd.vb_xoverHz   = pl.getSubVirtualBass().getCrossoverFreq();
+    sd.vb_intensity = pl.getSubVirtualBass().getIntensity();
+    sd.vb_evenMix   = pl.getSubVirtualBass().getEvenMix();
+    sd.vb_gainDb100 = pl.getSubVirtualBass().getHarmonicGain();
+    sd.vb_fundCutHz = pl.getSubVirtualBass().getFundamentalCut();
+
+    sd.mute        = pl.getSubGain().isMuted() ? 1 : 0;
+    sd.gain_db_q88 = pl.getSubGain()._gainDb;
+
+    DynamicBass& db = pl.getSubDynamicBass();
+    sd.db_cutoffFreq         = db.getCutoffFreq();
+    sd.db_gainBoost          = db.getGainBoost();
+    sd.db_enhanced           = db.getEnhanced();
+    sd.db_clipfullthreshold  = db.getClipFullThresh();
+    sd.db_neutralthreshold   = db.getNeutralThresh();
+    sd.db_boostfullthreshold = db.getBoostFullThresh();
+    sd.db_clipattack         = db.getClipAttack();
+    sd.db_cliprelease        = db.getClipRelease();
+    sd.db_lookaheadMs10      = (int32_t)(db._lookaheadMs * 10.0f + 0.5f);
+
+    sd.eq_pregain_q88 = pl.getSubEq().getPregain();
+    for (int i = 0; i < MAX_EQ_BANDS; i++) sd.eq_bands[i] = pl.getSubEq()._params[i];
+
+    DynamicEQ& deq = pl.getSubDynamicEq();
+    sd.deq_lowThresh  = deq._lowThreshDb;
+    sd.deq_normThresh = deq._normalThreshDb;
+    sd.deq_highThresh = deq._highThreshDb;
+    sd.deq_attackMs      = deq._attackMs;
+    sd.deq_releaseMs     = deq._releaseMs;
+    sd.deq_lookaheadMs10 = (int32_t)(deq._lookaheadMs * 10.0f + 0.5f);
+    sd.deq_low_pregain_q88  = deq.getEqLow().getPregain();
+    sd.deq_high_pregain_q88 = deq.getEqHigh().getPregain();
+    for (int i = 0; i < MAX_EQ_BANDS; i++) {
+        sd.deq_low_bands[i]  = deq._eqLow._params[i];
+        sd.deq_high_bands[i] = deq._eqHigh._params[i];
+    }
+
+    DRC& drc = pl.getSubDrc();
+    sd.drc_mode             = (int32_t)drc._mode;
+    sd.drc_crossoverflttype = drc._cfType;
+    sd.drc_crossoverfreq[0] = drc._fc[0];
+    sd.drc_crossoverfreq[1] = drc._fc[1];
+    sd.drc_Q[0]             = drc._qLp;
+    sd.drc_Q[1]             = drc._qHp;
+    for (int b = 0; b < 4; b++) {
+        sd.drc_thresholdDb[b] = drc._bands[b].thresholdDb * 100.0f;
+        sd.drc_ratio[b]       = drc._bands[b].ratioX100;
+        sd.drc_attackMs[b]    = drc._bands[b].attackMs;
+        sd.drc_releaseMs[b]   = drc._bands[b].releaseMs;
+        sd.drc_pregain[b]     = drc._bands[b].pregainIn * 100.0f;
+        sd.drc_lookaheadMs[b] = (int32_t)(drc._bands[b].lookaheadMs + 0.5f);
+    }
+}
+
+// Applies parameters first, enable flags last. Runs on the audio task (inside the preset job).
+void PresetManager::applySub(const SubPresetData& sd, DspPipeline& pl) {
+    DynamicBass& db = pl.getSubDynamicBass();
+    db.setCutoffFreq(sd.db_cutoffFreq);
+    db.setGainBoost(sd.db_gainBoost);
+    db.setEnhanced(sd.db_enhanced);
+    db.setBoostFullThreshold(sd.db_boostfullthreshold);
+    db.setNeutralThreshold(sd.db_neutralthreshold);
+    db.setClipFullThreshold(sd.db_clipfullthreshold);
+    db.setClipAttack(sd.db_clipattack);
+    db.setClipRelease(sd.db_cliprelease);
+    db.setLookahead((float)sd.db_lookaheadMs10 / 10.0f);
+
+    pl.getSubEq().setPregain(sd.eq_pregain_q88);
+    for (int i = 0; i < MAX_EQ_BANDS; i++) pl.getSubEq().setBand(i, sd.eq_bands[i]);
+
+    DynamicEQ& deq = pl.getSubDynamicEq();
+    deq.setLowEnergyThreshold(sd.deq_lowThresh);
+    deq.setNormalEnergyThreshold(sd.deq_normThresh);
+    deq.setHighEnergyThreshold(sd.deq_highThresh);
+    deq.setAttackTime(sd.deq_attackMs);
+    deq.setReleaseTime(sd.deq_releaseMs);
+    deq.setLookahead((float)sd.deq_lookaheadMs10 / 10.0f);
+    deq.getEqLow().setPregain(sd.deq_low_pregain_q88);
+    deq.getEqHigh().setPregain(sd.deq_high_pregain_q88);
+    for (int i = 0; i < MAX_EQ_BANDS; i++) {
+        deq.getEqLow().setBand(i, sd.deq_low_bands[i]);
+        deq.getEqHigh().setBand(i, sd.deq_high_bands[i]);
+    }
+
+    DRC& drc = pl.getSubDrc();
+    drc.setMode((DRCMode)sd.drc_mode);
+    drc.setCrossoverType((DRCCrossoverType)sd.drc_crossoverflttype);
+    drc.setCrossoverFreq(0, sd.drc_crossoverfreq[0]);
+    drc.setCrossoverFreq(1, sd.drc_crossoverfreq[1]);
+    drc.setCrossoverQ(0, sd.drc_Q[0]);
+    drc.setCrossoverQ(1, sd.drc_Q[1]);
+    for (int i = 0; i < 4; i++) {
+        drc._bands[i].thresholdDb = (float)sd.drc_thresholdDb[i] / 100.0f;
+        drc._bands[i].ratioX100   = sd.drc_ratio[i];
+        drc._bands[i].attackMs    = sd.drc_attackMs[i];
+        drc._bands[i].releaseMs   = sd.drc_releaseMs[i];
+        drc._bands[i].pregainIn   = (float)sd.drc_pregain[i] / 100.0f;
+        drc._bands[i].lookaheadMs = sd.drc_lookaheadMs[i];
+    }
+
+    pl.getSubGain().setGainDb(sd.gain_db_q88);
+    pl.getSubGain().setMute(sd.mute != 0);
+
+    pl.getVirtualBass().setCrossoverFreq(sd.vb_xoverHz);
+    pl.getVirtualBass().setIntensity(sd.vb_intensity);
+    pl.getVirtualBass().setEvenMix(sd.vb_evenMix);
+    pl.getVirtualBass().setHarmonicGain(sd.vb_gainDb100);
+    pl.getVirtualBass().setFundamentalCut(sd.vb_fundCutHz);
+
+    pl.applySubEnableMask(sd.en_mask);   // modules first, output switch last
+}
+
+// Slot without usable sub data (every preset saved before sub-out existed): switch the sub
+// output off and put the low-pass back so that enabling it later never sends full-range audio.
+// Other sub parameters keep their current values.
+void PresetManager::applySubNone(DspPipeline& pl) {
+    pl.getSubGain().disable();
+    EQFilterParams lp = {};
+    lp.enabled = 1; lp.type = EQ_FILTER_TYPE_LOW_PASS; lp.f0 = 80; lp.gain = 0;
+    lp.Q = FLOAT_TO_Q_Q610(0.5412f);  pl.getSubEq().setBand(0, lp);
+    lp.Q = FLOAT_TO_Q_Q610(1.3066f);  pl.getSubEq().setBand(1, lp);
+    pl.getSubEq().enable();
+}
+
+bool PresetManager::readSub(uint8_t slot, SubPresetData& sd) {
+    if (slot >= MAX_PRESET_SLOTS) return false;
+    String key = getSlotKey(slot);
+    nvs_handle_t h;
+    if (nvs_open_from_partition("nvs2", key.c_str(), NVS_READONLY, &h) != ESP_OK) return false;
+    memset(&sd, 0, sizeof(SubPresetData));
+    size_t len = sizeof(SubPresetData);
+    esp_err_t e = nvs_get_blob(h, "sub", &sd, &len);
+    nvs_close(h);
+    return e == ESP_OK && len == sizeof(SubPresetData);
+}
+
+#endif // USING_SUB_OUT
+
 // ─────────────────────────────────────────────────────────────────────────────
 // savePreset
 // ─────────────────────────────────────────────────────────────────────────────
@@ -387,19 +585,17 @@ void PresetManager::saveDefault(uint8_t slot) {
 bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
     if (slot >= MAX_PRESET_SLOTS) return false;
 
+    // Make sure every queued parameter change has reached the modules before we snapshot them.
+    if (_aq) _aq->fence();
+
     g_inNvsSaving = true;
 
     static PresetData pd;
     memset(&pd, 0, sizeof(PresetData));
     pd.valid = true;
 
-    // Enable mask
-    uint16_t mask = 0;
-    DspModule** chain = pipeline.getChain();
-    for (size_t i = 0; i < pipeline.getChainLength(); i++) {
-        if (chain[i]->isEnabled()) mask |= (1u << i);
-    }
-    pd.en_mask    = mask;
+    // Enable mask (stable bit layout, see DspPipeline::getEnableMask)
+    pd.en_mask    = pipeline.getEnableMask();
     pd.vol_db     = pipeline.getPostGain()._gainDb;
     pd.pre_vol_db = pipeline.getPreGain()._gainDb;
     pd.vol_mono   = pipeline.getPostGain().isMono() ? 1 : 0;
@@ -490,10 +686,25 @@ bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
     saveIsfInstance(pd.isf1, pipeline.getIsf1());
     saveIsfInstance(pd.isf2, pipeline.getIsf2());
 
+
+    pd.vb_xoverHz   = pipeline.getVirtualBass().getCrossoverFreq();
+    pd.vb_intensity = pipeline.getVirtualBass().getIntensity();
+    pd.vb_evenMix   = pipeline.getVirtualBass().getEvenMix();
+    pd.vb_gainDb100 = pipeline.getVirtualBass().getHarmonicGain();
+    pd.vb_fundCutHz = pipeline.getVirtualBass().getFundamentalCut();
+
     String key = getSlotKey(slot);
     nvs_handle_t nvssave;
     nvs_open_from_partition("nvs2", key.c_str(), NVS_READWRITE, &nvssave);
     nvs_set_blob(nvssave, "blob", &pd, sizeof(PresetData));
+
+#ifdef USING_SUB_OUT
+    {
+        static SubPresetData sd;
+        captureSub(sd, pipeline);
+        nvs_set_blob(nvssave, "sub", &sd, sizeof(SubPresetData));
+    }
+#endif
     nvs_commit(nvssave);
     nvs_close(nvssave);
 
@@ -508,7 +719,7 @@ bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
 // loadPreset
 // ─────────────────────────────────────────────────────────────────────────────
 
-bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline) {
+bool PresetManager::readSlot(uint8_t slot, PresetData& pd) {
     if (slot >= MAX_PRESET_SLOTS) return false;
 
     String key = getSlotKey(slot);
@@ -520,7 +731,6 @@ bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline) {
         return false;
     }
 
-    static PresetData pd;
     memset(&pd, 0, sizeof(PresetData));
     size_t len = sizeof(PresetData);  // MUST be set to buffer capacity before nvs_get_blob
     esp_err_t getErr = nvs_get_blob(nvsload, "blob", &pd, &len);
@@ -539,13 +749,11 @@ bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline) {
         LOG_WARN(TAG, "Slot %d invalid flag.", slot);
         return false;
     }
+    return true;
+}
 
-    // Apply enable mask
-    DspModule** chain = pipeline.getChain();
-    for (size_t i = 0; i < pipeline.getChainLength(); i++) {
-        chain[i]->setEnabled((pd.en_mask >> i) & 1);
-    }
-
+void PresetManager::applyPresetData(const PresetData& pd, DspPipeline& pipeline) {
+    
     pipeline.getPostGain().setGainDb(pd.vol_db);
     pipeline.getPreGain().setGainDb(pd.pre_vol_db);
     pipeline.getPostGain().setMono(pd.vol_mono != 0);
@@ -628,10 +836,41 @@ bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline) {
     loadIsfInstance(pipeline.getIsf1(), pd.isf1, pipeline.getIsf1()._sampleRate);
     loadIsfInstance(pipeline.getIsf2(), pd.isf2, pipeline.getIsf2()._sampleRate);
 
-    currentpresetidx = slot;
+    pipeline.getVirtualBass().setCrossoverFreq(pd.vb_xoverHz);
+    pipeline.getVirtualBass().setIntensity(pd.vb_intensity);
+    pipeline.getVirtualBass().setEvenMix(pd.vb_evenMix);
+    pipeline.getVirtualBass().setHarmonicGain(pd.vb_gainDb100);
+    pipeline.getVirtualBass().setFundamentalCut(pd.vb_fundCutHz);
+
+    // Apply enable mask (stable bit layout, see DspPipeline::getEnableMask)
+    pipeline.applyEnableMask(pd.en_mask);
+}
+
+bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline,
+                               PresetPostApplyFn post, void* postCtx, bool viaQueue) {
+    // NVS read stays on the caller's (non-RT) task.
+    static PresetData pd;
+    if (!readSlot(slot, pd)) return false;
+#ifdef USING_SUB_OUT
+    static SubPresetData sd;
+    const bool hasSub = readSub(slot, sd);
+#endif
+
+    // Everything that touches live DSP state runs on the audio task (when it is alive),
+    // between two frames, as ONE job so the preset appears atomically.
+    auto job = [&]() {
+        applyPresetData(pd, pipeline);
+#ifdef USING_SUB_OUT
+        if (hasSub) applySub(sd, pipeline);
+        else        applySubNone(pipeline);
+#endif
+        if (post) post(postCtx, pipeline);
+        currentpresetidx = slot;
+    };
+    if (viaQueue && _aq) _aq->runSync(job);
+    else                 job();
 
     LOG_INFO(TAG, "Loaded preset from slot %d", slot);
-
     return true;
 }
 

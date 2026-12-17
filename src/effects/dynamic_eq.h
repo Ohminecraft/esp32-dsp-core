@@ -45,14 +45,18 @@
 #include "../utils/fixed_math.h"
 #include "config.h"
 
+// Filter-state policy for the two EQ paths while their alpha is ~0 (see dynamic_eq.cpp):
+//   0 = frozen (legacy), 1 = cold-start on re-engage, 2 = always running
+#ifndef DYNEQ_WARM_MODE
+#define DYNEQ_WARM_MODE 1
+#endif
+
 class DynamicEQ : public DspModule {
     friend class PresetManager;
     friend class ParamController;
     friend class Display;
 
 public:
-    DynamicEQ() = default;
-
     // -------------------------------------------------------------------------
     // DspModule interface
     // -------------------------------------------------------------------------
@@ -72,7 +76,8 @@ public:
     void reset() override;
 
     const char* getName()    const override { return "DynamicEQ"; }
-    uint8_t     getModuleId() const override { return MODULE_ID_DYNAMIC_EQ; }
+    uint8_t     getModuleId() const override { return _moduleId; }
+    void        setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DYNAMIC_EQ
 
     // -------------------------------------------------------------------------
     // Optional: separate watch buffer (matches original pcm_watch parameter)
@@ -106,6 +111,7 @@ public:
     ParametricEQ& getEqLow()  { return _eqLow;  }
     ParametricEQ& getEqHigh() { return _eqHigh; }
 private:
+    uint8_t _moduleId = MODULE_ID_DYNAMIC_EQ;
     // ---- Inner EQ engines ------------------------------------------------
     ParametricEQ _eqLow;
     ParametricEQ _eqHigh;
@@ -119,6 +125,9 @@ private:
     float   _rmsEnergySq = 0.0f;    // one-pole IIR state for rms²
 
     // ---- Blend factors ---------------------------------------------------
+    bool    _lowActive  = false;   // path ran last frame
+    bool    _highActive = false;
+
     float   _alphaLow  = 0.0f;     // [0..1]  contribution of eqLow
     float   _alphaHigh = 0.0f;     // [0..1]  contribution of eqHigh
 

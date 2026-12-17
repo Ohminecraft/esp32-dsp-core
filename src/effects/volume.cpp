@@ -14,6 +14,9 @@ void VolumeControl::init(int32_t sampleRate, int32_t numChannels) {
 void IRAM_ATTR VolumeControl::process(float* __restrict samples, size_t numSamples) {
     if (!_enabled) return;
 
+    // Unity gain, nothing to ramp, not mono: the pass would be a no-op multiply.
+    if (!_mono && _currentGain == 1.0f && _targetGain == 1.0f) return;
+
     if (_mono && _numChannels == 2) {
         float gainStep = (_targetGain - _currentGain) / (float)numSamples;
         for (size_t i = 0; i < numSamples; i++) {

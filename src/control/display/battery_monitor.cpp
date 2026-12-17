@@ -192,7 +192,12 @@ void BatteryMonitor::update() {
     float packWarnV = LIION_CELL_WARN_V * _cfg.cellS;
 
     BatteryState newState;
-    if (_status.currentMa < 0.0f || digitalRead(BATT_CHARGING)) {          // >0.0 mA flowing in = charging
+    #if defined(BATT_CHARGING) && BATT_CHARGING > 0
+        if (digitalRead(BATT_CHARGING)) {
+            newState = BatteryState::CHARGING;
+        } else
+    #endif
+    if (_status.currentMa <= 0.0f) {          // >0.0 mA flowing in = charging
         newState = BatteryState::CHARGING;
     } else if (_status.busVoltage < packMinV) {
         newState = BatteryState::CRITICAL;

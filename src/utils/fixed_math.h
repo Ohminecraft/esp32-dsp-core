@@ -97,6 +97,17 @@ static inline float db001_to_sq(int32_t db_001) {
     return powf(10.0f, db / 10.0f);
 }
 
+// 1/sqrt(a) for a > 0, two Newton steps (~1e-5 relative error).
+__attribute__((always_inline)) static inline float IRAM_ATTR fast_rsqrt(float a) {
+    union { float f; uint32_t i; } u = { a };
+    u.i = 0x5f3759dfu - (u.i >> 1);
+    float y = u.f;
+    const float h = 0.5f * a;
+    y = y * (1.5f - h * y * y);
+    y = y * (1.5f - h * y * y);
+    return y;
+}
+
 // ============================================================================
 // Envelope Follower & RMS
 // ============================================================================

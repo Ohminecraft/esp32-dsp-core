@@ -35,7 +35,7 @@
 #endif
 #define DSP_FRAME_SAMPLES       (DSP_FRAME_SIZE * DSP_NUM_CHANNELS)
 
-//define USING_SUB_OUT               // Enable separate sub out channel on I2S_NUM_0 (see txSubHandle in AudioIO) - requires wiring to separate DAC input and additional I2S channel init
+#define USING_SUB_OUT               // Enable separate sub out channel on I2S_NUM_0 (see txSubHandle in AudioIO) - requires wiring to separate DAC input and additional I2S channel init
 //#define USE_MASTER_MODE
 
 // ============================================================================
@@ -58,7 +58,7 @@
 // DSP Pipeline — Module Count
 // ============================================================================
 
-#define DSP_MODULE_COUNT        14      // Total modules in pipeline
+#define DSP_MODULE_COUNT        15      // Total modules in pipeline
 
 // Module IDs (UART protocol)
 #define MODULE_ID_PRE_GAIN      0x01
@@ -75,6 +75,7 @@
 #define MODULE_ID_ISF_2         0x0C
 #define MODULE_ID_PRE_EQ        0x0D  // Pre EQ (3-band tone control: Bass/Mid/Treble)
 #define MODULE_ID_MMPARAM_GAIN  0x0E
+#define MODULE_ID_VIRTUAL_BASS  0x0F
 #define MODULE_ID_SYSTEM        0xF0
 
 // ============================================================================
@@ -196,7 +197,7 @@
 #define USING_BATTERY_MON
 #define DISABLE_PERF_LOG
 //#define ONLY_SERIAL
-//#define USE_BUILTIN_SERIAL
+#define USE_BUILTIN_SERIAL
 
 #define AUTO_SHUTDOWN_TIMER_MS 1800000 // 30min
 #define SHUTDOWN_COUNTDOWN_MS 5000 // 5s
@@ -204,14 +205,25 @@
 //#define ENCODER_EC11_BLUEPCB
 #define ENCODER_EC11_BLACKPCB // KY-040
 
+// Mute pin logic level (if used) — set to HIGH or LOW depending on your circuit
+#define MUTE_PIN_LOGIC LOW
+
+// ============================================================================
+// Blutooth Configuration/Commands
+// ============================================================================
+
+#define USING_AT_COMMAND_FOR_BT // Enable AT command passthrough for Bluetooth module (QCC5125) via UART
+#define AT_CMD_BAUD 115200
+#define AT_CMD_VOL_UP   "AT+VUP\r\n"
+#define AT_CMD_VOL_DOWN "AT+VDN\r\n"
+#define AT_CMD_PAUSE    "AT+PLAY\r\n"
+#define AT_CMD_BT_KICK  "AT+DISB\r\n"
+
 // Trigger GPIO settings now made for HYT QCC5125 remote control. Can customize gpio and timing parameters in web app or electron app (future).
 #define TRIGGER_GPIO_ACTIVE_LEVEL         HIGH    // Active state level (HIGH/LOW)
 #define TRIGGER_BT_KICK_DURATION_MS       3500     // Duration for BT Kick trigger pulse
 #define TRIGGER_VOL_UP_DURATION_MS        70     // Duration for Volume Up trigger pulse
 #define TRIGGER_VOL_DOWN_DURATION_MS      70     // Duration for Volume Down trigger pulse
 #define TRIGGER_PAUSE_DURATION_MS         70     // Duration for Pause trigger pulse
-
-// Mute pin logic level (if used) — set to HIGH or LOW depending on your circuit
-#define MUTE_PIN_LOGIC LOW
 
 #endif // CONFIG_H

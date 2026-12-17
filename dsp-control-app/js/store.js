@@ -76,6 +76,9 @@ class Store extends EventEmitter {
         // Dynamic Bass
         this.dynamicBass = { cutoffFreq: 80, gainBoost: 600, enhanced: 0, boostthreshold: -2400, neutralthreshold: -1600, clipthreshold: -800, clipattack: 600, cliprelease: 200, lookaheadMs: 0 };
 
+        // Virtual Bass (gainDb is in dB, others in Hz / %)
+        this.virtualBass = { xover: 90, intensity: 60, gainDb: 0, evenMix: 50, fundCut: 0 };
+
         // ── ISF state ──────────────────────────────────────────────────
         // Helper: create one ISF instance state
         const makeIsfBand = () => ({

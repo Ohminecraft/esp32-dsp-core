@@ -85,6 +85,14 @@ export const MODULE = {
     ISF_2: 0x0C,   // Index Selectable Filter instance 2
     PRE_EQ: 0x0D,  // Pre EQ (3-band tone control: Bass/Mid/Treble)
     MMPARAMGAIN: 0x0E,
+    VIRTUAL_BASS: 0x0F,  // Psychoacoustic bass (NLD harmonics); enable-mask bit 14
+    // Sub-out chain (firmware built with USING_SUB_OUT). Not part of MODULE_ORDER / the preset enable mask.
+    SUB_GAIN: 0x10,
+    SUB_DYNAMIC_BASS: 0x11,
+    SUB_EQ: 0x12,
+    SUB_DYNAMIC_EQ: 0x13,
+    SUB_DRC: 0x14,
+    SUB_VIRTUAL_BASS: 0x15,
     SYSTEM: 0xF0
 };
 
@@ -95,6 +103,7 @@ export const MODULE_NAMES = {
     [MODULE.COMPANDER]: 'Compander',
     [MODULE.EXCITER]: 'Exciter',
     [MODULE.DYNAMIC_BASS]: 'Dynamic Bass',
+    [MODULE.VIRTUAL_BASS]: 'Virtual Bass',
     [MODULE.DYNAMIC_EQ]: 'Dynamic EQ',
     [MODULE.PRE_EQ]: 'Pre EQ (Tone)',
     [MODULE.EQ_DSP_1]: 'Parametric EQ 1',
@@ -104,6 +113,12 @@ export const MODULE_NAMES = {
     [MODULE.ISF_2]: 'Index Selectable Filter 2',
     [MODULE.DRC]: 'Dynamic Range Compression',
     [MODULE.POST_GAIN]: 'Post Gain',
+    [MODULE.SUB_GAIN]: 'Sub Output',
+    [MODULE.SUB_DYNAMIC_BASS]: 'Sub Dynamic Bass',
+    [MODULE.SUB_EQ]: 'Sub EQ',
+    [MODULE.SUB_DYNAMIC_EQ]: 'Sub Dynamic EQ',
+    [MODULE.SUB_DRC]: 'Sub DRC',
+    [MODULE.SUB_VIRTUAL_BASS]: 'Sub Virtual Bass',
 };
 
 export const MODULE_ORDER = [
@@ -111,12 +126,14 @@ export const MODULE_ORDER = [
     MODULE.DYNAMIC_BASS, MODULE.DYNAMIC_EQ,
     MODULE.ISF_1, MODULE.ISF_2,
     MODULE.EQ_DSP_1, MODULE.EQ_DSP_2, MODULE.LEFTRIGHT_EQ,
-    MODULE.DRC, MODULE.POST_GAIN
+    MODULE.DRC, MODULE.POST_GAIN,
+    MODULE.VIRTUAL_BASS  // must stay LAST: enable-mask bit 14 (keeps legacy presets valid)
 ];
 
 export const EQ_FILTER_TYPES = [
     'Peaking', 'Low Shelf', 'High Shelf', 'Low Pass',
-    'High Pass', 'Band Pass', 'Notch'
+    'High Pass', 'Band Pass', 'Notch',
+    'Low Pass 1st', 'High Pass 1st'
 ];
 
 // Sentinel for "ISF override disabled — use RMS detector".
@@ -203,7 +220,7 @@ export function buildSetEqBand(moduleId, band, pregainDb, enabled, type, freq, g
     return buildFrame(CMD.SET_EQ_BAND, moduleId, data);
 }
 
-export function buildSetDynEqBand(isHigh, band, pregainDb, enabled, type, freq, gainDb, q) {
+export function buildSetDynEqBand(isHigh, band, pregainDb, enabled, type, freq, gainDb, q, moduleId = MODULE.DYNAMIC_EQ) {
     const cmd = isHigh ? CMD.SET_DYNEQ_HIGH_BAND : CMD.SET_DYNEQ_LOW_BAND;
     const data = [
         ...floatToLE(pregainDb),
@@ -212,16 +229,16 @@ export function buildSetDynEqBand(isHigh, band, pregainDb, enabled, type, freq, 
         ...floatToLE(gainDb),
         ...floatToLE(q)
     ];
-    return buildFrame(cmd, MODULE.DYNAMIC_EQ, data);
+    return buildFrame(cmd, moduleId, data);
 }
 
-export function buildSetDynEqThresholds(lowDb, normalDb, highDb, attackMs, releaseMs, lookaheadMs = 0) {
+export function buildSetDynEqThresholds(lowDb, normalDb, highDb, attackMs, releaseMs, lookaheadMs = 0, moduleId = MODULE.DYNAMIC_EQ) {
     // Data: low, normal, high, attack, release, lookahead — 6 × f32 = 24 bytes
     const data = [
         ...floatToLE(lowDb), ...floatToLE(normalDb), ...floatToLE(highDb),
         ...floatToLE(attackMs), ...floatToLE(releaseMs), ...floatToLE(lookaheadMs)
     ];
-    return buildFrame(CMD.SET_DYNEQ_THRESH, MODULE.DYNAMIC_EQ, data);
+    return buildFrame(CMD.SET_DYNEQ_THRESH, moduleId, data);
 }
 
 export function buildSavePreset(slot) { return buildFrame(CMD.SAVE_PRESET, MODULE.SYSTEM, [slot]); }

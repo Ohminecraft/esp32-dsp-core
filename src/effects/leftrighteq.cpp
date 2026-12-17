@@ -51,21 +51,17 @@ void IRAM_ATTR LeftRightEQ::process(float* __restrict samples, size_t numSamples
             bufR[i] = samples[i * 2 + 1] * gainR;
         }
 
-        // Process through cascaded biquads for Left
-        if (hasActiveLeft) {
-            for (uint8_t b = 0; b < MAX_EQ_BANDS; b++) {
-                if (_eqLeft._params[b].enabled) {
-                    _eqLeft._filters[b].processPlanarChannel(bufL, numSamples, 0);
-                }
-            }
-        }
-
-        // Process through cascaded biquads for Right
-        if (hasActiveRight) {
-            for (uint8_t b = 0; b < MAX_EQ_BANDS; b++) {
-                if (_eqRight._params[b].enabled) {
-                    _eqRight._filters[b].processPlanarChannel(bufR, numSamples, 1);
-                }
+        // Cascaded biquads: where both sides have band b enabled, run the two filters in one
+        // loop (two independent chains per iteration); otherwise run the single side.
+        for (uint8_t b = 0; b < MAX_EQ_BANDS; b++) {
+            const bool l = _eqLeft._params[b].enabled;
+            const bool r = _eqRight._params[b].enabled;
+            if (l && r) {
+                Biquad::processPlanarPair(_eqLeft._filters[b], bufL, _eqRight._filters[b], bufR, numSamples);
+            } else if (l) {
+                _eqLeft._filters[b].processPlanarChannel(bufL, numSamples, 0);
+            } else if (r) {
+                _eqRight._filters[b].processPlanarChannel(bufR, numSamples, 1);
             }
         }
 

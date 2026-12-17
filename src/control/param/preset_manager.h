@@ -10,8 +10,17 @@
 #include <nvs_flash.h>
 #include "config.h"
 #include "../../effects/dsp_pipeline.h"
+#include "../../utils/audio_cmd_queue.h"
 
 extern volatile bool g_inNvsSaving;
+
+struct PresetData;   // defined in preset_manager.cpp
+#ifdef USING_SUB_OUT
+struct SubPresetData; // sub-out chain, stored under its own NVS key (preset_manager.cpp)
+#endif
+
+/** Optional hook executed inside the same audio-task job right after a preset is applied. */
+typedef void (*PresetPostApplyFn)(void* ctx, DspPipeline& pipeline);
 
 struct MainMenuParam {
     int8_t vol;
@@ -38,7 +47,12 @@ public:
      * @param pipeline Reference to the DSP pipeline to load into
      * @return true if load was successful, false otherwise
      */
-    bool loadPreset(uint8_t slot, DspPipeline& pipeline);
+    bool loadPreset(uint8_t slot, DspPipeline& pipeline,
+                    PresetPostApplyFn post = nullptr, void* postCtx = nullptr,
+                    bool viaQueue = true);
+
+    /** Route live-DSP mutations through the Core0->audio-task queue (see audio_cmd_queue.h). */
+    void setAudioQueue(AudioCmdQueue* q) { _aq = q; }
 
     /**
      * Check if a preset slot has saved data.
@@ -86,7 +100,18 @@ public:
 
 private:
     uint8_t currentpresetidx = 0;
+    AudioCmdQueue* _aq = nullptr;
 
+    bool readSlot(uint8_t slot, PresetData& pd);                  // NVS only
+
+    void applyPresetData(const PresetData& pd, DspPipeline& pl);  // live DSP only
+
+#ifdef USING_SUB_OUT
+    bool readSub(uint8_t slot, SubPresetData& sd);               // NVS only (Core 0)
+    static void captureSub(SubPresetData& sd, DspPipeline& pl);  // snapshot of the sub chain
+    static void applySub(const SubPresetData& sd, DspPipeline& pl);  // live DSP only (audio task)
+    static void applySubNone(DspPipeline& pl);                    // slot without sub data: sub off, LP restored
+#endif
     String getSlotKey(uint8_t slot);
     void saveDefault(uint8_t slot);
 };

@@ -6,9 +6,11 @@
 #ifndef PARAM_CONTROLLER_H
 #define PARAM_CONTROLLER_H
 
+#include <atomic>
 #include "../../audio/audio_io.h"
 #include "../../effects/dsp_pipeline.h"
 #include "preset_manager.h"
+#include "../../utils/audio_cmd_queue.h"
 #include "../uart_protocol.h"
 #include "../wifi/wifi_manager.h"
 #include "../display/battery_monitor.h"
@@ -34,7 +36,34 @@ public:
 
     void pollWifiStatus();
 
+    /** Route module-mutating commands through the Core0->audio-task queue. */
+    void setAudioQueue(AudioCmdQueue* q) { _aq = q; }
+
+    /** Send acks/errors produced by commands that ran on the audio task. Call from the Core 0 control loop. */
+    void flushResults();
+
 private:
+    // ── Core0 -> audio task plumbing ──────────────────────────────────────────
+    AudioCmdQueue* _aq = nullptr;
+    void dispatchQueued(const UartCommand& cmd);          // Core 0: copy into queue (or apply inline when idle)
+    void applyQueued(const UartCommand& cmd);             // audio task: runs the real handler
+    static void applyThunk(void* ctx, const uint8_t* payload, uint16_t len);
+    bool onAudio() const { return _aq && _aq->inApply(); }
+    void ack(uint8_t moduleId, uint8_t status);           // direct on Core 0, deferred when on audio task
+    void err(uint8_t errorCode);
+
+    struct Result { uint8_t moduleId; uint8_t code; uint8_t isError; };
+    static constexpr uint16_t RES_N = 64;
+    Result                _res[RES_N];
+    std::atomic<uint32_t> _resHead{0};   // consumer (flushResults)
+    std::atomic<uint32_t> _resTail{0};   // producer (whoever applies; serialised by the queue drain lock)
+    std::atomic<uint32_t> _flushing{0};
+    volatile uint32_t     _resDropped = 0;
+    void pushResult(uint8_t moduleId, uint8_t code, uint8_t isError);
+
+    struct MenuToneCtx { MainMenuParam mm; };
+    static void applyMenuTone(void* ctx, DspPipeline& pl);
+
     DspPipeline*   _pipeline;
     UartProtocol*  _uart;
     PresetManager* _presetMgr;

@@ -84,6 +84,8 @@ void DynamicEQ::reset() {
     _alphaHigh   = 0.0f;
     _eqLow .reset();
     _eqHigh.reset();
+    _lowActive  = false;
+    _highActive = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -234,11 +236,33 @@ void IRAM_ATTR DynamicEQ::process(float* __restrict samples, size_t numSamples) 
     _alphaHigh = envelope_follow(_alphaHigh, targetHigh, coeffHigh);
 
     // ------------------------------------------------------------------
-    // 4. Early exit: no EQ contribution needed
+    // 4. Which EQ paths run this frame
+    //
+    //    The old code froze a path's biquad state while its alpha was ~0 and
+    //    resumed it later with whatever history it had when it was frozen.
+    //    That stale state rings into the output (and into the DAC) each time
+    //    the signal level re-enters a zone. Policy (DYNEQ_WARM_MODE):
+    //      0  frozen (legacy behaviour, kept for A/B only)
+    //      1  run only when needed, but cold-start (reset) the path when it
+    //         re-engages: costs nothing while idle, transient is weighted by
+    //         a tiny alpha
+    //      2  always run both paths: state is always consistent, costs the
+    //         CPU of both paths every frame
     // ------------------------------------------------------------------
     const bool needLow  = (_alphaLow  > 1e-4f);
     const bool needHigh = (_alphaHigh > 1e-4f);
-    if (!needLow && !needHigh) return;
+#if DYNEQ_WARM_MODE == 2
+    const bool runLow = true, runHigh = true;
+#else
+    const bool runLow = needLow, runHigh = needHigh;
+#endif
+#if DYNEQ_WARM_MODE == 1
+    if (runLow  && !_lowActive)  _eqLow .reset();
+    if (runHigh && !_highActive) _eqHigh.reset();
+#endif
+    _lowActive  = runLow;
+    _highActive = runHigh;
+    if (!runLow && !runHigh) return;     // nothing to add, input passes untouched
 
     // ------------------------------------------------------------------
     // 5. Clamp alphaFlat to [0, 1] — prevents negative dry contribution
@@ -248,64 +272,55 @@ void IRAM_ATTR DynamicEQ::process(float* __restrict samples, size_t numSamples) 
     if (alphaFlat < 0.0f) alphaFlat = 0.0f;
 
     // ------------------------------------------------------------------
-    // 6. Copy input to static dry buffer (never stack-allocate here)
+    // 6. De-interleave ONCE into planar buffers (each scratch buffer holds
+    //    DSP_FRAME_SAMPLES floats, i.e. a full L|R planar pair).
     // ------------------------------------------------------------------
-    float* dryBuf    = _scratchpad->buf1;
-    float* wetLow    = _scratchpad->buf2;
-    float* wetHigh   = _scratchpad->buf3;
-    
-    memcpy(dryBuf, samples, totalSamples * sizeof(float));
+    const size_t N = numSamples;
+    float* dryL  = _scratchpad->buf1;  float* dryR  = _scratchpad->buf1 + N;
+    float* lowL  = _scratchpad->buf2;  float* lowR  = _scratchpad->buf2 + N;
+    float* highL = _scratchpad->buf3;  float* highR = _scratchpad->buf3 + N;
 
-    // ------------------------------------------------------------------
-    // 7. Scale dry signal in-place
-    // ------------------------------------------------------------------
-    for (size_t i = 0; i < totalSamples; i++) {
-        samples[i] = dryBuf[i] * alphaFlat;
+    for (size_t i = 0; i < N; i++) {
+        dryL[i] = samples[2 * i];
+        dryR[i] = samples[2 * i + 1];
     }
 
     // ------------------------------------------------------------------
-    // 8. Mix LOW EQ path
+    // 7. Wet paths: copy (with pregain) then cascaded planar biquads
     // ------------------------------------------------------------------
-    if (needLow) {
-        memcpy(wetLow, dryBuf, totalSamples * sizeof(float));
-        if (_eqLow._pregain != 1.0f) {
-            for (int i = 0; i < totalSamples; i++) {
-                wetLow[i] *= _eqLow._pregain;
-            }
-        }
-        for (int b = 0; b < MAX_EQ_BANDS; b++) {
-            if (!_eqLow._params[b].enabled) continue;
-            for (int i = 0; i < numSamples; i++) {
-                wetLow[i * _numChannels]     = _eqLow._filters[b].processSample(wetLow[i * _numChannels], 0);
-                wetLow[i * _numChannels + 1] = _eqLow._filters[b].processSample(wetLow[i * _numChannels + 1], 1);
-            }
-        }
-        float a = _alphaLow;
-        for (size_t i = 0; i < totalSamples; i++) {
-            samples[i] += wetLow[i] * a;
-        }
+    if (runLow) {
+        const float g = _eqLow._pregain;
+        for (size_t i = 0; i < N; i++) { lowL[i] = dryL[i] * g; lowR[i] = dryR[i] * g; }
+        for (int b = 0; b < MAX_EQ_BANDS; b++)
+            if (_eqLow._params[b].enabled) _eqLow._filters[b].processPlanar(lowL, lowR, N);
+    }
+    if (runHigh) {
+        const float g = _eqHigh._pregain;
+        for (size_t i = 0; i < N; i++) { highL[i] = dryL[i] * g; highR[i] = dryR[i] * g; }
+        for (int b = 0; b < MAX_EQ_BANDS; b++)
+            if (_eqHigh._params[b].enabled) _eqHigh._filters[b].processPlanar(highL, highR, N);
     }
 
     // ------------------------------------------------------------------
-    // 9. Mix HIGH EQ path
+    // 8. Mix + re-interleave in one pass
+    //    A path that did not run contributes nothing (its alpha is < 1e-4).
     // ------------------------------------------------------------------
-    if (needHigh) {
-        memcpy(wetHigh, dryBuf, totalSamples * sizeof(float));
-        if (_eqHigh._pregain != 1.0f) {
-            for (int i = 0; i < totalSamples; i++) {
-                wetHigh[i] *= _eqHigh._pregain;
-            }
+    const float aL = runLow  ? _alphaLow  : 0.0f;
+    const float aH = runHigh ? _alphaHigh : 0.0f;
+    if (runLow && runHigh) {
+        for (size_t i = 0; i < N; i++) {
+            samples[2 * i]     = dryL[i] * alphaFlat + lowL[i] * aL + highL[i] * aH;
+            samples[2 * i + 1] = dryR[i] * alphaFlat + lowR[i] * aL + highR[i] * aH;
         }
-        for (int b = 0; b < MAX_EQ_BANDS; b++) {
-            if (!_eqHigh._params[b].enabled) continue;
-            for (int i = 0; i < numSamples; i++) {
-                wetHigh[i * _numChannels]     = _eqHigh._filters[b].processSample(wetHigh[i * _numChannels], 0);
-                wetHigh[i * _numChannels + 1] = _eqHigh._filters[b].processSample(wetHigh[i * _numChannels + 1], 1);
-            }
+    } else if (runLow) {
+        for (size_t i = 0; i < N; i++) {
+            samples[2 * i]     = dryL[i] * alphaFlat + lowL[i] * aL;
+            samples[2 * i + 1] = dryR[i] * alphaFlat + lowR[i] * aL;
         }
-        float a = _alphaHigh;
-        for (size_t i = 0; i < totalSamples; i++) {
-            samples[i] += wetHigh[i] * a;
+    } else {
+        for (size_t i = 0; i < N; i++) {
+            samples[2 * i]     = dryL[i] * alphaFlat + highL[i] * aH;
+            samples[2 * i + 1] = dryR[i] * alphaFlat + highR[i] * aH;
         }
     }
 }

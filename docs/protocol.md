@@ -84,6 +84,7 @@ Module ID assignments (from include/config.h). Use these values as the `MOD_ID` 
 | **0x02** | COMPANDER | Threshold, Ratios, Attack/Release |
 | **0x03** | EXCITER | Cutoff Frequency, Mix |
 | **0x04** | DYNAMIC_BASS | Cutoff, Boost, Zone thresholds |
+| **0x0F** | VIRTUAL_BASS | Crossover Hz, Intensity %, Harmonic gain dB, Even mix %, Fundamental cut Hz (params 0-4) |
 | **0x05** | DYNAMIC_EQ | Level thresholds, band maps |
 | **0x06** | EQ_DSP_1 | 10-band Parametric EQ (main) |
 | **0x07** | EQ_DSP_2 | 10-band Post/ Tone EQ |

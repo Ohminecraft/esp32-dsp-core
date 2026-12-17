@@ -18,7 +18,17 @@ class ParametricEQ : public DspModule {
     friend class DynamicEQ;
     friend class Display;
 public:
-    ParametricEQ() : _pregain(1.0f) {}
+    ParametricEQ() : _pregain(1.0f) {
+        // _params used to be left uninitialised: a stack-allocated ParametricEQ (e.g. the "flat"
+        // default ISF preset) then carried random enabled/f0/gain/Q into the preset table.
+        for (int i = 0; i < MAX_EQ_BANDS; i++) {
+            _params[i].enabled = 0;
+            _params[i].type    = EQ_FILTER_TYPE_PEAKING;
+            _params[i].f0      = 1000;
+            _params[i].Q       = FLOAT_TO_Q_Q610(0.707f);
+            _params[i].gain    = 0;
+        }
+    }
 
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
