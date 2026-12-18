@@ -39,6 +39,10 @@ class Store extends EventEmitter {
         this.eq1 = makeEqState();
         this.eq2 = makeEqState();
 
+        // Sub-out chain EQ states (shared with EQGraph, see sub-out.js)
+        this.subEq = makeEqState();
+        this.subDynEq = { eqLow: makeEqState(), eqHigh: makeEqState() };
+
         this.leftRightEq = {
             eqLeft: makeEqState(),
             eqRight: makeEqState()

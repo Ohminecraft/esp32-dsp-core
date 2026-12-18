@@ -1588,11 +1588,5 @@ body {
     background: var(--bg-card); color: var(--text-secondary); cursor: pointer; font-size: 12px; font-weight: 600;
 }
 .out-tab.active { background: var(--bg-graph); color: #fff; border-color: var(--bg-graph); }
-#sub-list.sub-off .accordion:not([data-mod="16"]) { opacity: 0.55; }
-.sub-note { font-size: 11px; color: var(--text-secondary); margin: 2px 0 8px; line-height: 1.4; }
-.sub-subtitle { font-size: 11px; font-weight: 700; color: var(--text-secondary); margin: 12px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
-.sub-meter { font-family: monospace; font-size: 11px; color: var(--text-secondary); background: var(--bg-input); border-radius: 4px; padding: 4px 8px; margin-bottom: 6px; }
-.sub-eq-table { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; overflow-x: auto; }
-.sub-eq-row { display: grid; grid-template-columns: 28px minmax(110px, 1.4fr) 84px 72px 64px; gap: 6px; align-items: center; }
-.sub-eq-head { font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; }
-.sub-eq-row .drc-num { width: 100%; box-sizing: border-box; }
+#sub-list.sub-off .accordion:not([data-mod="16"]) { opacity: 0.55; pointer-events: none; }
+

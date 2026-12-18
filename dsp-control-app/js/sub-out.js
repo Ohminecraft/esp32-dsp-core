@@ -1,6 +1,6 @@
 /**
  * @file sub-out.js
- * @brief "Sub Out" tab: Dynamic Bass, Virtual Bass, EQ, Dynamic EQ and DRC of the sub output chain.
+ * @brief "Sub Out" tab: Dynamic Bass, Virtual Bass, EQ, Dynamic EQ and DRC of the sub output chain (with EQ / DRC graphs).
  *
  * Self-contained on purpose: it has its own state and its own panels, and only talks to the rest of
  * the app through initSubOut({ sendFrame }) and handleSubFrame(frame). The main accordion UI is not
@@ -14,6 +14,8 @@
  */
 
 import { store } from './store.js';
+import { EQGraph } from './eq-graph.js';
+import { DRCGraph } from './drc-graph.js';
 import {
     MODULE, CMD,
     buildFrame, buildEnableModule, buildDisableModule,
@@ -26,10 +28,6 @@ const EQ_TYPES = ['Peaking', 'Low Shelf', 'High Shelf', 'Low Pass', 'High Pass',
                   'Band Pass', 'Notch', 'Low Pass 1st', 'High Pass 1st'];
 const NUM_EQ_BANDS = 10;
 
-const makeEq = () => ({
-    pregain: 0,
-    bands: Array.from({ length: NUM_EQ_BANDS }, () => ({ enabled: false, type: 0, freq: 1000, gain: 0, q: 0.707 }))
-});
 const makeDrcBand = () => ({ threshold: -15, ratio: 4, attackMs: 5, releaseMs: 50, pregain: 0, lookaheadMs: 0 });
 
 export const sub = {
@@ -39,12 +37,12 @@ export const sub = {
     dynBass: { cutoff: 80, gainBoost: 6, enhanced: 0, boostThr: -24, neutralThr: -16, clipThr: -8,
                clipAttack: 5, clipRelease: 200, lookahead: 0 },
     vBass: { xover: 90, intensity: 60, gainDb: 0, evenMix: 50, fundCut: 0 },
-    eq: makeEq(),
+    eq: store.subEq,      // shared with the EQGraph instances (see eq-graph.js 'SUB_*' keys)
     dynEq: { low: -40, normal: -20, high: -6, attackMs: 50, releaseMs: 200, lookaheadMs: 0,
-             eqLow: makeEq(), eqHigh: makeEq() },
+             eqLow: store.subDynEq.eqLow, eqHigh: store.subDynEq.eqHigh },
     drc: { mode: 0, cfType: 1, fc1: 300, fc2: 2000, qLp: 0.707, qHp: 0.707, activeBand: 0,
            bands: [makeDrcBand(), makeDrcBand(), makeDrcBand(), makeDrcBand()] },
-    meter: { dynBassDb: null, dynBassAlpha: 0, dynEqDb: null, drcGr: [0, 0, 0, 0] }
+    meter: { dynBassDb: null, dynBassAlpha: 0, dynEqDb: null, dynEqAlphaLow: 0, dynEqAlphaHigh: 0, drcGr: [0, 0, 0, 0] }
 };
 
 let sendFn = async () => {};
@@ -80,13 +78,47 @@ export function initSubOut(api) {
     main.appendChild(root);
 
     store.on('state:loaded', () => { renderSub(); });
+    // Edits made on a sub EQ graph (drag / wheel / double-click): send the band and keep the band list in sync
+    store.on('sub:eq-edit', (key, i) => { onGraphEdit(key, i); });
     meterTimer = setInterval(pollMeters, 250);
 }
 
 /** Called on (re)connect: forget the sub chain until the firmware reports it again. */
 export function resetSub() {
     sub.present = false;
+    clearSubState();
     renderSub();
+}
+
+// Preset load: the firmware answers with a full state dump. Forget the old bands (a dump may only
+// describe some of them) but keep the tab where it is.
+export function prepareSubSync() { clearSubState(); }
+
+// Like the main app on a preset change (every module switched off, then the state dump fills it in):
+// forget EVERY sub value so nothing from the previous preset can survive if the dump omits it.
+function clearSubState() {
+    Object.assign(sub.enabled, { gain: false, dynBass: false, vBass: false, eq: false, dynEq: false, drc: false });
+    Object.assign(sub.gain, { db: 0, mute: false });
+    Object.assign(sub.dynBass, { cutoff: 60, gainBoost: 6, enhanced: 0, boostThr: -24, neutralThr: -16, clipThr: -8,
+                                 clipAttack: 5, clipRelease: 200, lookahead: 0 });
+    Object.assign(sub.vBass, { xover: 90, intensity: 60, gainDb: 0, evenMix: 50, fundCut: 0 });
+    Object.assign(sub.dynEq, { low: -40, normal: -20, high: -6, attackMs: 10, releaseMs: 100, lookaheadMs: 0 });
+    Object.assign(sub.drc, { mode: 0, cfType: 0, fc1: 120, fc2: 6000, qLp: 0.707, qHp: 0.707, activeBand: 0 });
+    sub.drc.bands.forEach(b => Object.assign(b, { threshold: -15, ratio: 4, attackMs: 5, releaseMs: 160, pregain: 0, lookaheadMs: 0 }));
+    [store.subEq, store.subDynEq.eqLow, store.subDynEq.eqHigh].forEach(eq => {
+        eq.pregain = 0;
+        eq.bands.forEach(b => Object.assign(b, { enabled: false, type: 0, freq: 1000, gain: 0, q: 0.707 }));
+    });
+    sub.meter.dynBassDb = null; sub.meter.dynEqDb = null; sub.meter.drcGr = [0, 0, 0, 0];
+}
+
+// The state dump can arrive after the ACK that triggers 'state:loaded', so (re)draw the tab shortly
+// after the last state frame. Dumps are the only time the firmware sends sub state to the app.
+let renderTimer = null;
+function scheduleRender() {
+    if (!root) return;
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(() => { renderTimer = null; renderSub(); }, 120);
 }
 
 /** Returns true when the frame belongs to the sub chain (and was consumed). */
@@ -128,20 +160,23 @@ export function handleSubFrame(frame) {
                 sub.present = true;
                 const m = d[0];
                 sub.enabled = { gain: !!(m & 1), dynBass: !!(m & 2), eq: !!(m & 4), dynEq: !!(m & 8), drc: !!(m & 16), vBass: !!(m & 32) };
+                syncSwitches();
             }
             break;
         case CMD.REPORT_DYNBASS:
             if (d.length >= 8) { sub.meter.dynBassDb = leToFloat(d, 0); sub.meter.dynBassAlpha = leToFloat(d, 4); paintMeters(); }
             break;
         case CMD.REPORT_DYNEQ:
-            if (d.length >= 12) { sub.meter.dynEqDb = leToFloat(d, 0); paintMeters(); }
+            if (d.length >= 12) { sub.meter.dynEqDb = leToFloat(d, 0); sub.meter.dynEqAlphaLow = leToFloat(d, 4); sub.meter.dynEqAlphaHigh = leToFloat(d, 8); paintMeters(); }
             break;
         case CMD.REPORT_DRC:
-            if (d.length >= 16) { for (let i = 0; i < 4; i++) sub.meter.drcGr[i] = leToFloat(d, i * 4); paintMeters(); }
+            if (d.length >= 16) { for (let i = 0; i < 4; i++) sub.meter.drcGr[i] = leToFloat(d, i * 4); paintMeters();
+                if (subDrcGraph) subDrcGraph.updateLiveMeter(sub.meter.drcGr[sub.drc.activeBand]); }
             break;
         default:
             break;   // ACKs etc. are handled by the main app
     }
+    if (frame.cmd !== CMD.REPORT_DYNBASS && frame.cmd !== CMD.REPORT_DYNEQ && frame.cmd !== CMD.REPORT_DRC) scheduleRender();
     return true;
 }
 
@@ -197,7 +232,7 @@ const sendDynEqBand = (isHigh, i) => { const eq = isHigh ? sub.dynEq.eqHigh : su
 const sendDynEqThresh = () => { const e = sub.dynEq;
     send('deq_thresh', buildSetDynEqThresholds(e.low, e.normal, e.high, e.attackMs, e.releaseMs, e.lookaheadMs, MODULE.SUB_DYNAMIC_EQ)); };
 
-// ─── Small DOM helpers ───────────────────────────────────────────────────────
+// ─── Small DOM helpers (same markup / classes as the main app's addSlider, addSwitch ...) ──────────
 
 function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -213,15 +248,16 @@ function slider(parent, label, min, max, step, unit, get, set) {
     s.type = 'range'; s.min = min; s.max = max; s.step = step; s.value = get();
     const t = el('input', 'param-input');
     t.type = 'text';
-    const dec = step < 1 ? (step < 0.1 ? 2 : 1) : 0;
-    const paint = () => { t.value = parseFloat(s.value).toFixed(dec); };
+    const dec = step < 1 ? 2 : 0;
+    const paint = () => { s.value = get(); t.value = parseFloat(s.value).toFixed(dec); };
     paint();
-    s.addEventListener('input', () => { paint(); set(parseFloat(s.value)); });
+    s.addEventListener('input', () => { t.value = parseFloat(s.value).toFixed(dec); set(parseFloat(s.value)); });
     t.addEventListener('change', () => {
         let v = parseFloat(t.value);
         if (isNaN(v)) { paint(); return; }
         v = Math.max(min, Math.min(max, v));
-        s.value = v; paint(); set(parseFloat(s.value));
+        v = Math.round(v / step) * step;
+        s.value = v; t.value = v.toFixed(dec); set(parseFloat(s.value));
     });
     t.addEventListener('keydown', (e) => { if (e.key === 'Enter') t.blur(); });
     row.appendChild(s); row.appendChild(t);
@@ -229,7 +265,7 @@ function slider(parent, label, min, max, step, unit, get, set) {
     u.style.cssText = 'font-size:10px;color:var(--text-dim);min-width:20px';
     row.appendChild(u);
     parent.appendChild(row);
-    return s;
+    return { slider: s, valInput: t, paint };
 }
 
 function toggleRow(parent, label, get, set) {
@@ -258,44 +294,115 @@ function numInput(parent, cls, min, max, step, value, onChange) {
     return i;
 }
 
-// Accordion section with an enable switch bound to a sub module
-function section(title, icon, modId, enabledKey, buildBody) {
+// Accordion with an enable switch bound to a sub module. `sec` is a unique id (Dynamic EQ has three
+// accordions that share one module: their switches are kept in sync).
+function section(title, icon, modId, enabledKey, sec, buildBody) {
     const acc = el('div', 'accordion');
+    acc.dataset.mod = modId; acc.dataset.sec = sec;
     const head = el('div', 'accordion-header');
     const tog = el('input', 'acc-toggle'); tog.type = 'checkbox'; tog.checked = sub.enabled[enabledKey];
     tog.addEventListener('change', (e) => {
         e.stopPropagation();
         sub.enabled[enabledKey] = tog.checked;
         sendFn(tog.checked ? buildEnableModule(modId) : buildDisableModule(modId));
-        if (modId === MODULE.SUB_GAIN) renderSub();   // master switch also greys the other sections
+        syncSwitches();
     });
     head.appendChild(tog);
     head.appendChild(el('span', 'acc-title', `${icon}  ${title}`));
     head.appendChild(el('span', 'acc-chevron', '▼'));
-    head.addEventListener('click', (e) => { if (e.target !== tog) acc.classList.toggle('open'); });
+    head.addEventListener('click', (e) => {
+        if (e.target === tog) return;
+        if (modId !== MODULE.SUB_GAIN && !sub.enabled.gain) return;   // Sub Output is off: other modules stay locked
+        acc.classList.toggle('open');
+    });
     const body = el('div', 'accordion-body');
     buildBody(body);
     acc.appendChild(head); acc.appendChild(body);
-    if (openSections.has(modId)) acc.classList.add('open');
-    acc.dataset.mod = modId;
+    if (openSections.has(sec)) acc.classList.add('open');
     return acc;
 }
-let openSections = new Set([MODULE.SUB_GAIN]);
+let openSections = new Set(['gain']);
+
+// ─── Graph bookkeeping ───────────────────────────────────────────────────────
+// EQGraph / DRCGraph are the same classes the main tabs use. They are created per render and
+// destroyed before the next one (renderSub), so no canvas or ResizeObserver leaks.
+
+const subEqGraphs = new Map();     // key ('SUB_EQ' | 'SUB_DYNEQ_LOW' | 'SUB_DYNEQ_HIGH') -> EQGraph
+const eqPanels = {};               // key -> { sig, render(), syncRow(i) }
+let subDrcGraph = null;
+
+function destroyGraphs() {
+    subEqGraphs.forEach(g => g.destroy());
+    subEqGraphs.clear();
+    for (const k of Object.keys(eqPanels)) delete eqPanels[k];
+    if (subDrcGraph) { subDrcGraph.destroy(); subDrcGraph = null; }
+}
+
+const EQ_KEYS = {
+    SUB_EQ:         { eq: () => store.subEq,             send: (i) => sendEqBand(store.subEq, i) },
+    SUB_DYNEQ_LOW:  { eq: () => store.subDynEq.eqLow,    send: (i) => sendDynEqBand(false, i) },
+    SUB_DYNEQ_HIGH: { eq: () => store.subDynEq.eqHigh,   send: (i) => sendDynEqBand(true, i) }
+};
+
+// A graph drag / wheel / double-click changed a band: send it, then refresh the band list
+function onGraphEdit(key, i) {
+    const k = EQ_KEYS[key];
+    if (!k) return;
+    k.send(i);
+    const p = eqPanels[key];
+    if (!p) return;
+    const sig = EQ_KEYS[key].eq().bands.map(b => (b.enabled ? 1 : 0)).join('');
+    if (sig !== p.sig) p.render(); else p.syncRow(i);
+}
 
 // ─── Panels ──────────────────────────────────────────────────────────────────
 
-function meterBox(id, text) { const m = el('div', 'sub-meter', text); m.id = id; return m; }
+// Level meter: bar + zone pills (same markup as the main app's buildDynMeter)
+function lmDyn(opts) {
+    const wrap = el('div', 'lm-wrap');
+    const head = el('div', 'lm-head');
+    head.appendChild(el('span', 'lm-label', opts.label));
+    const val = el('span', 'lm-value', '-- dB'); val.id = `lm-${opts.id}-db`;
+    head.appendChild(val); wrap.appendChild(head);
+    const track = el('div', 'lm-track');
+    const fill = el('div', 'lm-fill'); fill.id = `lm-${opts.id}-fill`;
+    track.appendChild(fill); wrap.appendChild(track);
+    const pills = el('div', 'lm-zones');
+    opts.zones.forEach(z => {
+        const p = el('span', 'lm-zone-pill', z.label); p.id = z.id; p.dataset.color = z.color; pills.appendChild(p);
+    });
+    wrap.appendChild(pills);
+    return wrap;
+}
+
+// 4-bar gain-reduction meter (Full / Low / Mid / High) like the main DRC
+function lmGr(id) {
+    const wrap = el('div', 'lm-wrap');
+    const rows = el('div', 'lm-gr-rows');
+    ['Full', 'Low', 'Mid', 'High'].forEach((name, i) => {
+        const row = el('div', 'lm-gr-row');
+        row.appendChild(el('span', 'lm-gr-row-label', name));
+        const track = el('div', 'lm-track lm-track-sm');
+        const fill = el('div', 'lm-fill lm-fill-red'); fill.id = `lm-${id}-fill-${i}`;
+        track.appendChild(fill); row.appendChild(track);
+        const v = el('span', 'lm-gr-row-val', '0.0'); v.id = `lm-${id}-val-${i}`;
+        row.appendChild(v); rows.appendChild(row);
+    });
+    wrap.appendChild(rows);
+    return wrap;
+}
 
 function buildGainBody(b) {
-    b.appendChild(el('div', 'sub-note', 'Sub output = mono sum of the final main output → Dynamic Bass → EQ → Dynamic EQ → DRC → gain. ' +
-        'The switch in the header turns the whole sub output on or off. Default EQ holds an 80 Hz 4th-order low-pass.'));
-    slider(b, 'Sub Gain', -96, 24, 0.1, 'dB', () => sub.gain.db, (v) => { sub.gain.db = v; sendParam(MODULE.SUB_GAIN, 0, v); });
+    slider(b, 'Gain', -96, 24, 0.1, 'dB', () => sub.gain.db, (v) => { sub.gain.db = v; sendParam(MODULE.SUB_GAIN, 0, v); });
     toggleRow(b, 'Mute', () => sub.gain.mute, (v) => { sub.gain.mute = v; sendFn(buildSetParam(MODULE.SUB_GAIN, 1, v ? 1 : 0)); });
 }
 
 function buildDynBassBody(b) {
     const d = sub.dynBass, M = MODULE.SUB_DYNAMIC_BASS;
-    b.appendChild(meterBox('sub-meter-dynbass', 'Bass level: —'));
+    b.appendChild(lmDyn({ id: 'subdynbass', label: 'Bass Level', zones: [
+        { id: 'subdynbass-zone-boost', label: 'Boost',   color: 'var(--accent)' },
+        { id: 'subdynbass-zone-flat',  label: 'Neutral', color: 'var(--accent-green)' },
+        { id: 'subdynbass-zone-clip',  label: 'Protect', color: 'var(--accent-red)' } ] }));
     slider(b, 'Cutoff Freq', 30, 300, 5, 'Hz', () => d.cutoff, (v) => { d.cutoff = v; sendParam(M, 0, v); });
     slider(b, 'Gain Boost', 0, 20, 0.1, 'dB', () => d.gainBoost, (v) => { d.gainBoost = v; sendParam(M, 1, v); });
     toggleRow(b, 'Boost Enhanced', () => d.enhanced > 0, (v) => { d.enhanced = v ? 1 : 0; sendFn(buildSetParam(M, 2, d.enhanced)); });
@@ -309,8 +416,6 @@ function buildDynBassBody(b) {
 
 function buildVBassBody(b) {
     const v = sub.vBass, M = MODULE.SUB_VIRTUAL_BASS;
-    b.appendChild(el('div', 'sub-note', 'Synthesises harmonics of the bass below the crossover (missing-fundamental) and adds them to the sub signal. ' +
-        'Harmonics sit above the crossover, so a low-pass in the Sub EQ below that frequency removes them. Put the Sub EQ low-pass above them, or switch it off, if you want them to reach the sub output.'));
     slider(b, 'Crossover', 40, 250, 1, 'Hz', () => v.xover, (x) => { v.xover = x; sendParam(M, 0, x); });
     slider(b, 'Intensity', 0, 100, 1, '%', () => v.intensity, (x) => { v.intensity = x; sendParam(M, 1, x); });
     slider(b, 'Harmonic Gain', -12, 12, 0.1, 'dB', () => v.gainDb, (x) => { v.gainDb = x; sendParam(M, 2, x); });
@@ -319,65 +424,165 @@ function buildVBassBody(b) {
     slider(b, 'Fundamental Cut', 0, 200, 1, 'Hz', () => v.fundCut, (x) => { x = (x > 0 && x < 20) ? 20 : x; v.fundCut = x; sendParam(M, 4, x); });
 }
 
-function eqTable(parent, eq, onBand) {
-    slider(parent, 'Pregain', -24, 24, 0.1, 'dB', () => eq.pregain, (v) => { eq.pregain = v; onBand(0); });
-    const table = el('div', 'sub-eq-table');
-    const head = el('div', 'sub-eq-row sub-eq-head');
-    ['On', 'Type', 'Freq (Hz)', 'Gain (dB)', 'Q'].forEach(h => head.appendChild(el('span', null, h)));
-    table.appendChild(head);
-    eq.bands.forEach((band, i) => {
-        const row = el('div', 'sub-eq-row');
-        const on = el('input'); on.type = 'checkbox'; on.checked = band.enabled;
-        on.addEventListener('change', () => { band.enabled = on.checked; onBand(i); });
-        row.appendChild(on);
-        const ty = el('select', 'drc-select');
-        EQ_TYPES.forEach((n, k) => { const o = el('option', null, n); o.value = k; if (band.type === k) o.selected = true; ty.appendChild(o); });
-        ty.addEventListener('change', () => { band.type = parseInt(ty.value, 10); onBand(i); });
-        row.appendChild(ty);
-        numInput(row, 'drc-num', 10, 20000, 1, Math.round(band.freq), (v, inp) => { band.freq = Math.round(v); inp.value = band.freq; onBand(i); });
-        numInput(row, 'drc-num', -24, 24, 0.1, band.gain.toFixed(1), (v, inp) => { band.gain = v; inp.value = v.toFixed(1); onBand(i); });
-        numInput(row, 'drc-num', 0.1, 20, 0.01, band.q.toFixed(2), (v, inp) => { band.q = v; inp.value = v.toFixed(2); onBand(i); });
-        table.appendChild(row);
+// One compact band row, same markup as the main app's buildBandRow
+const BAND_TYPES = ['PK', 'LS', 'HS', 'LP', 'HP', 'BP', 'Notch', 'LP1', 'HP1'];
+
+function numCell(value, min, max, step, unit, field, onChange) {
+    const wrap = el('div', 'num-input-wrap');
+    const input = el('input', 'num-input');
+    input.type = 'number'; input.value = value; input.min = min; input.max = max; input.step = step;
+    input.dataset.field = field;
+    input.addEventListener('input', () => {
+        let v = parseFloat(input.value);
+        if (isNaN(v)) return;
+        onChange(Math.max(min, Math.min(max, v)));
     });
-    parent.appendChild(table);
+    wrap.appendChild(input); wrap.appendChild(el('span', 'num-unit', unit));
+    return wrap;
 }
 
-function buildEqBody(b) { eqTable(b, sub.eq, (i) => { for (const k of (i === 0 ? [...Array(NUM_EQ_BANDS).keys()] : [i])) sendEqBand(sub.eq, k); }); }
+// EQ panel as in the main app: graph, pregain, one row per ENABLED band, + Add Band / Reset
+function eqPanel(body, key) {
+    const eq = EQ_KEYS[key].eq();
+    const send = EQ_KEYS[key].send;
+    const gc = el('div', 'eq-graph-container');
+    const canvas = document.createElement('canvas');
+    gc.appendChild(canvas); body.appendChild(gc);
+    subEqGraphs.set(key, new EQGraph(canvas, key));
+    const refresh = (i) => { const g = subEqGraphs.get(key); if (g) g.refresh(i); };
 
-function buildDynEqBody(b) {
+    const controls = el('div', 'eq-controls');
+    body.appendChild(controls);
+    slider(controls, 'Pregain', -24, 24, 0.5, 'dB', () => eq.pregain, (v) => {
+        eq.pregain = v;
+        const i = eq.bands.findIndex(b => b.enabled);
+        send(i < 0 ? 0 : i);
+    });
+
+    const list = el('div', 'sub-eq-list');
+    body.appendChild(list);
+    const panel = {
+        sig: '',
+        syncRow(i) {
+            const b = eq.bands[i];
+            const row = list.querySelector(`.eq-band-row[data-band="${i}"]`);
+            if (!row || !b) return;
+            const set = (sel, v) => { const f = row.querySelector(sel); if (f && f !== document.activeElement) f.value = v; };
+            set('select', b.type);
+            set('[data-field="freq"]', Math.round(b.freq));
+            set('[data-field="gain"]', Math.round(b.gain * 10) / 10);
+            set('[data-field="q"]', Math.round(b.q * 100) / 100);
+        },
+        render() {
+            list.innerHTML = '';
+            const enabled = eq.bands.filter(b => b.enabled).length;
+            panel.sig = eq.bands.map(b => (b.enabled ? 1 : 0)).join('');
+            if (enabled === 0) list.appendChild(el('p', 'hint', 'Double-click the EQ graph to add bands, or press + Add Band'));
+            eq.bands.forEach((band, i) => {
+                if (!band.enabled) return;
+                const row = el('div', 'eq-band-row');
+                row.dataset.bandIndex = i; row.dataset.band = i; row.dataset.key = key;
+                row.appendChild(el('span', 'band-num', i + 1));
+                const ty = el('select', 'band-type');
+                BAND_TYPES.forEach((n, k) => {
+                    if (k >= 7 && band.type !== k) return;
+                    const o = el('option', null, n); o.value = k; if (band.type === k) o.selected = true; ty.appendChild(o);
+                });
+                ty.addEventListener('change', () => { band.type = parseInt(ty.value, 10); refresh(i); send(i); });
+                row.appendChild(ty);
+                row.appendChild(numCell(Math.round(band.freq), 20, 20000, 1, 'Hz', 'freq', (v) => { band.freq = v; refresh(i); send(i); }));
+                row.appendChild(numCell(band.gain, -24, 24, 0.5, 'dB', 'gain', (v) => { band.gain = v; refresh(i); send(i); }));
+                row.appendChild(numCell(band.q, 0.1, 20, 0.1, 'Q', 'q', (v) => { band.q = v; refresh(i); send(i); }));
+                const del = el('button', 'btn-del', '×');
+                del.addEventListener('click', () => {
+                    Object.assign(band, { enabled: false, type: 0, freq: 1000, gain: 0, q: 0.707 });
+                    refresh(i); send(i); panel.render();
+                });
+                row.appendChild(del);
+                list.appendChild(row);
+            });
+            const actions = el('div', 'eq-actions');
+            if (enabled >= NUM_EQ_BANDS) {
+                actions.appendChild(el('span', 'band-limit-msg', '⚠ Max 10 bands'));
+            } else {
+                const add = el('button', 'btn btn-outline btn-sm', '+ Add Band');
+                add.addEventListener('click', () => {
+                    const slot = eq.bands.findIndex(b => !b.enabled);
+                    if (slot === -1) return;
+                    Object.assign(eq.bands[slot], { enabled: true, freq: 1000, gain: 0, q: 0.707, type: 0 });
+                    refresh(slot); send(slot); panel.render();
+                });
+                actions.appendChild(add);
+            }
+            const reset = el('button', 'btn btn-sm', 'Reset');
+            reset.style.color = 'var(--accent-red)';
+            reset.addEventListener('click', () => {
+                eq.bands.forEach(b => Object.assign(b, { enabled: false, type: 0, freq: 1000, gain: 0, q: 0.707 }));
+                refresh(-1);
+                eq.bands.forEach((_, i) => send(i));
+                panel.render();
+            });
+            actions.appendChild(reset);
+            list.appendChild(actions);
+        }
+    };
+    eqPanels[key] = panel;
+    panel.render();
+}
+
+function buildEqBody(b) { eqPanel(b, 'SUB_EQ'); }
+function buildDynEqLowBody(b) { eqPanel(b, 'SUB_DYNEQ_LOW'); }
+function buildDynEqHighBody(b) { eqPanel(b, 'SUB_DYNEQ_HIGH'); }
+
+function buildDynEqThreshBody(b) {
     const e = sub.dynEq;
-    b.appendChild(meterBox('sub-meter-dyneq', 'Signal level: —'));
-    slider(b, 'Low Thresh', -60, 0, 0.1, 'dB', () => e.low, (v) => { e.low = v; if (e.normal < v) e.normal = v; if (e.high < e.normal) e.high = e.normal; sendDynEqThresh(); });
-    slider(b, 'Normal Thresh', -60, 0, 0.1, 'dB', () => e.normal, (v) => { e.normal = v; if (e.low > v) e.low = v; if (e.high < v) e.high = v; sendDynEqThresh(); });
-    slider(b, 'High Thresh', -60, 0, 0.1, 'dB', () => e.high, (v) => { e.high = v; if (e.normal > v) e.normal = v; if (e.low > e.normal) e.low = e.normal; sendDynEqThresh(); });
+    b.appendChild(lmDyn({ id: 'subdyneq', label: 'Signal Level', zones: [
+        { id: 'subdyneq-zone-low',  label: 'EQ Low',  color: 'var(--accent)' },
+        { id: 'subdyneq-zone-flat', label: 'Neutral', color: 'var(--accent-green)' },
+        { id: 'subdyneq-zone-high', label: 'EQ High', color: 'var(--accent-orange)' } ] }));
+    // low <= normal <= high: moving one threshold pushes the others, and the sliders follow
+    let sLow, sNorm, sHigh;
+    const sync = () => { sLow.paint(); sNorm.paint(); sHigh.paint(); };
+    sLow  = slider(b, 'Low Thresh', -60, 0, 0.1, 'dB', () => e.low, (v) => { e.low = v; if (e.normal < v) e.normal = v; if (e.high < e.normal) e.high = e.normal; sync(); sendDynEqThresh(); });
+    sNorm = slider(b, 'Normal Thresh', -60, 0, 0.1, 'dB', () => e.normal, (v) => { e.normal = v; if (e.low > v) e.low = v; if (e.high < v) e.high = v; sync(); sendDynEqThresh(); });
+    sHigh = slider(b, 'High Thresh', -60, 0, 0.1, 'dB', () => e.high, (v) => { e.high = v; if (e.normal > v) e.normal = v; if (e.low > e.normal) e.low = e.normal; sync(); sendDynEqThresh(); });
     slider(b, 'Attack', 1, 2000, 1, 'ms', () => e.attackMs, (v) => { e.attackMs = v; sendDynEqThresh(); });
     slider(b, 'Release', 10, 2000, 1, 'ms', () => e.releaseMs, (v) => { e.releaseMs = v; sendDynEqThresh(); });
     slider(b, 'Lookahead', 0, 10, 0.1, 'ms', () => e.lookaheadMs, (v) => { e.lookaheadMs = v; sendDynEqThresh(); });
-    b.appendChild(el('div', 'sub-subtitle', 'EQ Low (used at low level)'));
-    eqTable(b, e.eqLow, (i) => { for (const k of (i === 0 ? [...Array(NUM_EQ_BANDS).keys()] : [i])) sendDynEqBand(false, k); });
-    b.appendChild(el('div', 'sub-subtitle', 'EQ High (used at high level)'));
-    eqTable(b, e.eqHigh, (i) => { for (const k of (i === 0 ? [...Array(NUM_EQ_BANDS).keys()] : [i])) sendDynEqBand(true, k); });
 }
 
-function buildDrcBody(b) {
+function buildDrcBody(body) {
     const d = sub.drc, M = MODULE.SUB_DRC;
-    b.appendChild(meterBox('sub-meter-drc', 'Gain reduction: —'));
+    body.appendChild(lmGr('subdrc'));
+    const layout = el('div', 'drc-layout');
+    const graphWrap = el('div', 'drc-graph-wrap');
+    const canvas = document.createElement('canvas');
+    graphWrap.appendChild(canvas);
+    const b = el('div', 'drc-controls');
+    layout.appendChild(graphWrap); layout.appendChild(b);
+    body.appendChild(layout);
+    if (subDrcGraph) subDrcGraph.destroy();
+    subDrcGraph = new DRCGraph(canvas);
+    const drawCurve = () => { const bd = d.bands[d.activeBand]; if (bd && subDrcGraph) subDrcGraph.draw(bd.threshold, bd.ratio); };
+    drawCurve();
+
     const bandCount = () => (d.mode === 0 ? 1 : d.mode === 1 ? 2 : 3);
     const bandIdx = (tabPos) => (d.mode === 0 ? 0 : tabPos + 1);   // band[0] = fullband, 1..3 = low/mid/high
     const tabs = el('div', 'drc-tabs');
-    const controls = el('div', 'sub-drc-band');
+    const controls = el('div', 'drc-band-controls sub-drc-band');
 
     const renderBand = () => {
         controls.innerHTML = '';
         if (d.mode === 0) d.activeBand = 0;
         else if (d.activeBand < 1 || d.activeBand > bandCount()) d.activeBand = 1;
         const band = d.bands[d.activeBand], base = 0x20 + d.activeBand * 8;
-        slider(controls, 'Threshold', -90, 0, 0.1, 'dB', () => band.threshold, (v) => { band.threshold = v; sendParam(M, base, v); });
-        slider(controls, 'Ratio', 1, 100, 1, ':1', () => band.ratio, (v) => { band.ratio = v; sendParam(M, base + 1, v * 100); });
+        slider(controls, 'Pregain', -72, 18, 0.1, 'dB', () => band.pregain, (v) => { band.pregain = v; sendParam(M, base + 4, v); });
+        slider(controls, 'Threshold', -90, 0, 0.1, 'dB', () => band.threshold, (v) => { band.threshold = v; sendParam(M, base, v); drawCurve(); });
+        slider(controls, 'Ratio', 1, 100, 1, ':1', () => band.ratio, (v) => { band.ratio = v; sendParam(M, base + 1, v * 100); drawCurve(); });
         slider(controls, 'Attack', 1, 2000, 1, 'ms', () => band.attackMs, (v) => { band.attackMs = v; sendParam(M, base + 2, v); });
         slider(controls, 'Release', 10, 2000, 1, 'ms', () => band.releaseMs, (v) => { band.releaseMs = v; sendParam(M, base + 3, v); });
-        slider(controls, 'Pregain', -24, 24, 0.1, 'dB', () => band.pregain, (v) => { band.pregain = v; sendParam(M, base + 4, v); });
         slider(controls, 'Lookahead', 0, 10, 0.1, 'ms', () => band.lookaheadMs, (v) => { band.lookaheadMs = v; send(`drc_la${base}`, buildSetLookahead(M, base + 5, v)); });
+        drawCurve();
     };
     const renderTabs = () => {
         tabs.innerHTML = '';
@@ -389,29 +594,31 @@ function buildDrcBody(b) {
         });
     };
 
-    const cfRows = [];
     const vis = () => {
         const multi = d.mode !== 0;
-        cfRows.forEach(r => { r.style.display = multi ? '' : 'none'; });
+        cfRow.style.display = multi ? '' : 'none';
+        cf1.style.display = multi ? '' : 'none';
         cf2.style.display = d.mode === 2 ? '' : 'none';
-        qRow.style.display = multi && d.cfType === 3 ? '' : 'none';
+        const q = multi && d.cfType === 3;
+        qLpLbl.style.display = qLp.style.display = q ? '' : 'none';
+        qHpLbl.style.display = qHp.style.display = (d.mode === 2 && d.cfType === 3) ? '' : 'none';
     };
     selectRow(b, 'Mode', [[0, 'Fullband'], [1, '2-Band'], [2, '3-Band']], () => d.mode,
-        (v) => { d.mode = v; sendFn(buildSetParam(M, 0, v)); vis(); renderTabs(); renderBand(); });
+        (v) => { d.mode = v; sendFn(buildSetParam(M, 0, v)); vis(); renderTabs(); renderBand(); paintMeters(); });
     const cfSel = selectRow(b, 'Crossover Filter', [[0, 'Butterworth, order=1'], [1, 'Linkwitz-Riley, order=2'],
         [2, 'Linkwitz-Riley, order=4'], [3, 'Q-controller, order=2']], () => d.cfType,
         (v) => { d.cfType = v; sendFn(buildSetParam(M, 1, v)); vis(); });
-    cfRows.push(cfSel.parentElement);
-    const cf1 = el('div', 'drc-row'); cf1.appendChild(el('label', null, 'Crossover Freq1'));
+    const cfRow = cfSel.parentElement;
+    const cf1 = el('div', 'drc-row drc-cf-row'); cf1.appendChild(el('label', null, 'Crossover Freq1'));
     numInput(cf1, 'drc-num', 20, 20000, 10, Math.round(d.fc1), (v, i) => { d.fc1 = Math.round(v); i.value = d.fc1; sendFn(buildSetParam(M, 2, d.fc1)); });
-    b.appendChild(cf1); cfRows.push(cf1);
-    const cf2 = el('div', 'drc-row'); cf2.appendChild(el('label', null, 'Crossover Freq2'));
+    const qLpLbl = el('span', 'drc-qlabel', 'Q(LP)'); cf1.appendChild(qLpLbl);
+    const qLp = numInput(cf1, 'drc-num drc-q', 0.1, 4, 0.001, d.qLp.toFixed(3), (v, i) => { d.qLp = v; i.value = v.toFixed(3); sendFn(buildSetParam(M, 4, v)); });
+    b.appendChild(cf1);
+    const cf2 = el('div', 'drc-row drc-cf-row'); cf2.appendChild(el('label', null, 'Crossover Freq2'));
     numInput(cf2, 'drc-num', 20, 20000, 10, Math.round(d.fc2), (v, i) => { d.fc2 = Math.round(v); i.value = d.fc2; sendFn(buildSetParam(M, 3, d.fc2)); });
+    const qHpLbl = el('span', 'drc-qlabel', 'Q(HP)'); cf2.appendChild(qHpLbl);
+    const qHp = numInput(cf2, 'drc-num drc-q', 0.1, 4, 0.001, d.qHp.toFixed(3), (v, i) => { d.qHp = v; i.value = v.toFixed(3); sendFn(buildSetParam(M, 5, v)); });
     b.appendChild(cf2);
-    const qRow = el('div', 'drc-row'); qRow.appendChild(el('label', null, 'Q (LP / HP)'));
-    numInput(qRow, 'drc-num drc-q', 0.1, 4, 0.001, d.qLp.toFixed(3), (v, i) => { d.qLp = v; i.value = v.toFixed(3); sendFn(buildSetParam(M, 4, v)); });
-    numInput(qRow, 'drc-num drc-q', 0.1, 4, 0.001, d.qHp.toFixed(3), (v, i) => { d.qHp = v; i.value = v.toFixed(3); sendFn(buildSetParam(M, 5, v)); });
-    b.appendChild(qRow);
     b.appendChild(tabs); b.appendChild(controls);
     vis(); renderTabs(); renderBand();
 }
@@ -423,17 +630,39 @@ export function renderSub() {
     tabBar.style.display = sub.present ? '' : 'none';
     if (!sub.present) { if (activeView === 'sub') showView('main'); return; }
 
-    root.querySelectorAll('.accordion.open').forEach(a => openSections.add(Number(a.dataset.mod)));
-    root.querySelectorAll('.accordion:not(.open)').forEach(a => openSections.delete(Number(a.dataset.mod)));
+    root.querySelectorAll('.accordion.open').forEach(a => openSections.add(a.dataset.sec));
+    root.querySelectorAll('.accordion:not(.open)').forEach(a => openSections.delete(a.dataset.sec));
+    destroyGraphs();
     root.innerHTML = '';
-    root.appendChild(section('Sub Output', '🔈', MODULE.SUB_GAIN, 'gain', buildGainBody));
-    root.appendChild(section('Dynamic Bass', '🔊', MODULE.SUB_DYNAMIC_BASS, 'dynBass', buildDynBassBody));
-    root.appendChild(section('Virtual Bass', '🎶', MODULE.SUB_VIRTUAL_BASS, 'vBass', buildVBassBody));
-    root.appendChild(section('EQ', '📈', MODULE.SUB_EQ, 'eq', buildEqBody));
-    root.appendChild(section('Dynamic EQ', '⚡', MODULE.SUB_DYNAMIC_EQ, 'dynEq', buildDynEqBody));
-    root.appendChild(section('Dynamic Range Compression', '🛡️', MODULE.SUB_DRC, 'drc', buildDrcBody));
-    root.classList.toggle('sub-off', !sub.enabled.gain);
+    root.appendChild(section('Sub Output', '🔈', MODULE.SUB_GAIN, 'gain', 'gain', buildGainBody));
+    root.appendChild(section('Dynamic Bass', '🔊', MODULE.SUB_DYNAMIC_BASS, 'dynBass', 'dynbass', buildDynBassBody));
+    root.appendChild(section('Virtual Bass', '🎶', MODULE.SUB_VIRTUAL_BASS, 'vBass', 'vbass', buildVBassBody));
+    root.appendChild(section('Parametric EQ', '📈', MODULE.SUB_EQ, 'eq', 'eq', buildEqBody));
+    root.appendChild(section('Dynamic EQ — Thresholds', '⚡', MODULE.SUB_DYNAMIC_EQ, 'dynEq', 'deqt', buildDynEqThreshBody));
+    root.appendChild(section('Dynamic EQ — Low', '🔉', MODULE.SUB_DYNAMIC_EQ, 'dynEq', 'deql', buildDynEqLowBody));
+    root.appendChild(section('Dynamic EQ — High', '🔊', MODULE.SUB_DYNAMIC_EQ, 'dynEq', 'deqh', buildDynEqHighBody));
+    root.appendChild(section('Dynamic Range Compression', '🛡️', MODULE.SUB_DRC, 'drc', 'drc', buildDrcBody));
+    syncSwitches();
     paintMeters();
+}
+
+// Bring every switch and the master lock in line with sub.enabled (no re-render).
+// While Sub Output is off the other modules cannot be opened or switched.
+const SW_KEY = { [MODULE.SUB_GAIN]: 'gain', [MODULE.SUB_DYNAMIC_BASS]: 'dynBass', [MODULE.SUB_EQ]: 'eq',
+                 [MODULE.SUB_DYNAMIC_EQ]: 'dynEq', [MODULE.SUB_DRC]: 'drc', [MODULE.SUB_VIRTUAL_BASS]: 'vBass' };
+function syncSwitches() {
+    if (!root) return;
+    const masterOn = !!sub.enabled.gain;
+    root.classList.toggle('sub-off', !masterOn);
+    root.querySelectorAll('.accordion').forEach(acc => {
+        const mod = parseInt(acc.dataset.mod, 10);
+        const t = acc.querySelector('.acc-toggle');
+        if (t) {
+            t.checked = !!sub.enabled[SW_KEY[mod]];
+            t.disabled = mod !== MODULE.SUB_GAIN && !masterOn;
+        }
+        if (mod !== MODULE.SUB_GAIN && !masterOn) acc.classList.remove('open');
+    });
 }
 
 function showView(view) {
@@ -445,14 +674,52 @@ function showView(view) {
     if (view === 'sub') renderSub();
 }
 
-// ─── Meters ──────────────────────────────────────────────────────────────────
+// ─── Meters (same behaviour as the main app's renderDynBassMeter / renderDynEqMeter / renderDrcMeter) ──
+
+function levelBar(id, db) {
+    const fill = document.getElementById(`lm-${id}-fill`);
+    const val = document.getElementById(`lm-${id}-db`);
+    if (!fill || !val) return false;
+    fill.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`;
+    fill.style.background = db > -6 ? 'var(--accent-red)' : db > -18 ? 'var(--accent-orange)' : 'var(--accent-green)';
+    val.textContent = `${db.toFixed(1)} dB`;
+    return true;
+}
+
+function pill(id, active, strength) {
+    const p = document.getElementById(id);
+    if (!p) return;
+    p.style.background = active ? p.dataset.color : '';
+    p.style.color = active ? '#fff' : '';
+    p.style.opacity = active ? String(0.4 + (strength === undefined ? 1 : strength) * 0.6) : '0.35';
+}
 
 function paintMeters() {
-    const set = (id, t) => { const e = document.getElementById(id); if (e) e.textContent = t; };
     const m = sub.meter;
-    set('sub-meter-dynbass', m.dynBassDb === null ? 'Bass level: —' : `Bass level: ${m.dynBassDb.toFixed(1)} dB   (blend ${m.dynBassAlpha.toFixed(2)})`);
-    set('sub-meter-dyneq', m.dynEqDb === null ? 'Signal level: —' : `Signal level: ${m.dynEqDb.toFixed(1)} dB`);
-    set('sub-meter-drc', 'Gain reduction: ' + m.drcGr.map((g, i) => `${['Full', 'Low', 'Mid', 'High'][i]} ${g.toFixed(1)} dB`).join('   '));
+    if (m.dynBassDb !== null && levelBar('subdynbass', m.dynBassDb)) {
+        const a = m.dynBassAlpha;
+        pill('subdynbass-zone-boost', a > 0.05); pill('subdynbass-zone-flat', Math.abs(a) <= 0.05); pill('subdynbass-zone-clip', a < -0.05);
+    }
+    if (m.dynEqDb !== null && levelBar('subdyneq', m.dynEqDb)) {
+        const lo = m.dynEqAlphaLow, hi = m.dynEqAlphaHigh, flat = Math.max(0, 1 - lo - hi);
+        pill('subdyneq-zone-low', lo > 0.02, lo); pill('subdyneq-zone-flat', flat > 0.5, flat); pill('subdyneq-zone-high', hi > 0.02, hi);
+    }
+    // DRC: gains[] = [full, low, mid, high] as reported; map them to the 4 bars by mode
+    const maps = { 0: [[0, 0]], 1: [[1, 1], [2, 3]], 2: [[1, 1], [2, 2], [3, 3]] };
+    const active = new Map((maps[sub.drc.mode] || []).map(([src, dom]) => [dom, src]));
+    for (let dom = 0; dom <= 3; dom++) {
+        const fill = document.getElementById(`lm-subdrc-fill-${dom}`);
+        const val = document.getElementById(`lm-subdrc-val-${dom}`);
+        if (!fill) continue;
+        if (active.has(dom)) {
+            const g = m.drcGr[active.get(dom)];
+            fill.style.width = `${Math.max(0, Math.min(100, (-g) / 24 * 100))}%`;
+            if (val) val.textContent = g.toFixed(1);
+        } else {
+            fill.style.width = '0%';
+            if (val) val.textContent = '0.0';
+        }
+    }
 }
 
 function pollMeters() {

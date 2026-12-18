@@ -20,7 +20,7 @@ import {
 } from './protocol.js';
 import { EQGraph } from './eq-graph.js';
 import { DRCGraph } from './drc-graph.js';
-import { initSubOut, handleSubFrame, resetSub } from './sub-out.js';
+import { initSubOut, handleSubFrame, resetSub, prepareSubSync } from './sub-out.js';
 
 // eqGraphs: Map<moduleId (string), EQGraph instance>
 // Multiple accordions can have their own graph open simultaneously.
@@ -2576,7 +2576,8 @@ function unmountGraph(acc = null) {
         // Unmount ALL graphs (full rebuild path)
         eqGraphs.forEach(g => g.destroy());
         eqGraphs.clear();
-        document.querySelectorAll('.eq-graph-container, .eq-controls').forEach(el => el.remove());
+        // Main list only: the Sub Out tab (#sub-list) owns its own graphs
+        document.querySelectorAll('#modules-list .eq-graph-container, #modules-list .eq-controls').forEach(el => el.remove());
     }
 }
 
@@ -3157,6 +3158,7 @@ function buildPresetLoad(idx) {
     store.setActivePreset(idx);
     MODULE_ORDER.forEach(id => store.setModuleEnabled(id, false));
     isFetchingState = true;
+    prepareSubSync();
     sendFrame(buildLoadPreset(idx));
     showStatus(`Synchronizing Preset ${idx + 1}...`, 'info');
 }
@@ -3461,7 +3463,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateStatusUI();
 
     store.on('eq:band-selected', (index) => {
-        document.querySelectorAll('.eq-band-row').forEach((row, i) => row.classList.toggle('selected', i === index));
+        document.querySelectorAll('#modules-list .eq-band-row').forEach((row, i) => row.classList.toggle('selected', i === index));
     });
 
     // Handle soft updates from canvas dragging to avoid redrawing DOM

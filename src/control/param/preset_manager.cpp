@@ -543,25 +543,76 @@ void PresetManager::applySub(const SubPresetData& sd, DspPipeline& pl) {
     pl.getSubGain().setGainDb(sd.gain_db_q88);
     pl.getSubGain().setMute(sd.mute != 0);
 
-    pl.getVirtualBass().setCrossoverFreq(sd.vb_xoverHz);
-    pl.getVirtualBass().setIntensity(sd.vb_intensity);
-    pl.getVirtualBass().setEvenMix(sd.vb_evenMix);
-    pl.getVirtualBass().setHarmonicGain(sd.vb_gainDb100);
-    pl.getVirtualBass().setFundamentalCut(sd.vb_fundCutHz);
+    pl.getSubVirtualBass().setCrossoverFreq(sd.vb_xoverHz);
+    pl.getSubVirtualBass().setIntensity(sd.vb_intensity);
+    pl.getSubVirtualBass().setEvenMix(sd.vb_evenMix);
+    pl.getSubVirtualBass().setHarmonicGain(sd.vb_gainDb100);
+    pl.getSubVirtualBass().setFundamentalCut(sd.vb_fundCutHz);
 
     pl.applySubEnableMask(sd.en_mask);   // modules first, output switch last
 }
 
-// Slot without usable sub data (every preset saved before sub-out existed): switch the sub
-// output off and put the low-pass back so that enabling it later never sends full-range audio.
-// Other sub parameters keep their current values.
-void PresetManager::applySubNone(DspPipeline& pl) {
-    pl.getSubGain().disable();
+// Factory state of the whole sub chain (same numbers saveDefault() uses for the main chain).
+// Only the EQ is on (two 80 Hz low-pass sections); the output switch is off.
+static void makeSubDefault(SubPresetData& sd) {
+    memset(&sd, 0, sizeof(SubPresetData));
+    sd.en_mask     = 0x04;          // bit2 = EQ only; bit0 (output) off
+    sd.mute        = 0;
+    sd.gain_db_q88 = 0;
+
+    sd.db_cutoffFreq         = 60;
+    sd.db_gainBoost          = 600;
+    sd.db_enhanced           = 0;
+    sd.db_clipfullthreshold  = -800;
+    sd.db_neutralthreshold   = -1600;
+    sd.db_boostfullthreshold = -2400;
+    sd.db_clipattack         = 5;
+    sd.db_cliprelease        = 200;
+    sd.db_lookaheadMs10      = 0;
+
+    EQFilterParams off = {};
+    off.enabled = 0; off.type = 0; off.f0 = 1000; off.Q = 724; off.gain = 0;
+    for (int b = 0; b < MAX_EQ_BANDS; b++) {
+        sd.eq_bands[b] = off;
+        sd.deq_low_bands[b] = off;
+        sd.deq_high_bands[b] = off;
+    }
     EQFilterParams lp = {};
     lp.enabled = 1; lp.type = EQ_FILTER_TYPE_LOW_PASS; lp.f0 = 80; lp.gain = 0;
-    lp.Q = FLOAT_TO_Q_Q610(0.5412f);  pl.getSubEq().setBand(0, lp);
-    lp.Q = FLOAT_TO_Q_Q610(1.3066f);  pl.getSubEq().setBand(1, lp);
-    pl.getSubEq().enable();
+    lp.Q = FLOAT_TO_Q_Q610(0.5412f);  sd.eq_bands[0] = lp;
+    lp.Q = FLOAT_TO_Q_Q610(1.3066f);  sd.eq_bands[1] = lp;
+
+    sd.deq_lowThresh  = -4000;
+    sd.deq_normThresh = -2000;
+    sd.deq_highThresh = -600;
+    sd.deq_attackMs      = 10;
+    sd.deq_releaseMs     = 100;
+    sd.deq_lookaheadMs10 = 0;
+
+    sd.drc_mode             = DRC_MODE_FULLBAND;
+    sd.drc_crossoverflttype = DRC_CF_BUTTERWORTH_1;
+    sd.drc_crossoverfreq[0] = 120;
+    sd.drc_crossoverfreq[1] = 6000;
+    sd.drc_Q[0] = 724;
+    sd.drc_Q[1] = 724;
+    for (int i = 0; i < 4; i++) {
+        sd.drc_thresholdDb[i] = -1500;
+        sd.drc_ratio[i]       = 400;
+        sd.drc_attackMs[i]    = 5;
+        sd.drc_releaseMs[i]   = 160;
+        sd.drc_pregain[i]     = 0;
+        sd.drc_lookaheadMs[i] = 0;
+    }
+    sd.vb_xoverHz = 90; sd.vb_intensity = 60; sd.vb_evenMix = 50; sd.vb_gainDb100 = 0; sd.vb_fundCutHz = 0;
+}
+
+// Slot without sub data (every preset saved before the sub tab existed, or never saved since): the
+// WHOLE sub chain goes back to its factory state, parameters AND enable flags, so nothing from the
+// previously loaded preset survives. Runs on the audio task inside the preset job.
+void PresetManager::applySubNone(DspPipeline& pl) {
+    static SubPresetData sd;          // the preset job is single-threaded; keeps ~500 B off the task stack
+    makeSubDefault(sd);
+    applySub(sd, pl);
 }
 
 bool PresetManager::readSub(uint8_t slot, SubPresetData& sd) {

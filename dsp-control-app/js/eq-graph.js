@@ -222,6 +222,9 @@ export class EQGraph {
     /** Returns the EQ state object this instance should read/write. */
     _getMyEqState() {
         switch (this._moduleId) {
+            case 'SUB_EQ':          return store.subEq;
+            case 'SUB_DYNEQ_LOW':   return store.subDynEq.eqLow;
+            case 'SUB_DYNEQ_HIGH':  return store.subDynEq.eqHigh;
             case 'DYNEQ_LOW':   return store.dynamicEq.eqLow;
             case 'DYNEQ_HIGH':  return store.dynamicEq.eqHigh;
             case 'EQ_LEFT':     return store.leftRightEq.eqLeft;
@@ -921,6 +924,7 @@ export class EQGraph {
         if (slot === -1) return null;
         Object.assign(eq.bands[slot], { enabled: true, freq, gain, q, type });
         this._eqCache.invalidateCombined();
+        if (this._notifySub(slot)) return slot;
         store.emit('eq:changed');
         store.emit('eq:structure-changed');
         return slot;
@@ -932,6 +936,7 @@ export class EQGraph {
         Object.assign(eq.bands[index], changes);
         this._eqCache.evictBand(index);
         this._eqCache.invalidateCombined();
+        if (this._notifySub(index)) return;
         store.emit('eq:changed');
         store.emit('eq:band-updated', index);
     }
@@ -943,8 +948,28 @@ export class EQGraph {
         Object.assign(eq.bands[index], { type: 0, freq: 1000, gain: 0, q: 0.707 });
         this._eqCache.evictBand(index);
         this._eqCache.invalidateCombined();
+        if (this._notifySub(index)) return;
         store.emit('eq:changed');
         store.emit('eq:structure-changed');
+    }
+
+    /**
+     * Sub-out graphs (moduleId 'SUB_*') report edits with their own event so the main app's
+     * handlers (which sync the ACTIVE main EQ) are not triggered. Returns true when handled.
+     */
+    _notifySub(index) {
+        if (typeof this._moduleId !== 'string' || !this._moduleId.startsWith('SUB_')) return false;
+        this.markDirty();
+        store.emit('sub:eq-edit', this._moduleId, index);
+        return true;
+    }
+
+    /** Redraw after the band data was changed from outside the graph (e.g. a table input). */
+    refresh(index = -1) {
+        if (index >= 0) this._eqCache.evictBand(index);
+        else this._eqCache = new CurveCache();
+        this._eqCache.invalidateCombined();
+        this.markDirty();
     }
 
     // ─── Resize ──────────────────────────────────────────────────

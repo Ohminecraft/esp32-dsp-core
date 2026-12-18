@@ -110,7 +110,7 @@ private:
     bool readSub(uint8_t slot, SubPresetData& sd);               // NVS only (Core 0)
     static void captureSub(SubPresetData& sd, DspPipeline& pl);  // snapshot of the sub chain
     static void applySub(const SubPresetData& sd, DspPipeline& pl);  // live DSP only (audio task)
-    static void applySubNone(DspPipeline& pl);                    // slot without sub data: sub off, LP restored
+    static void applySubNone(DspPipeline& pl);                    // slot without sub data: whole sub chain back to factory defaults
 #endif
     String getSlotKey(uint8_t slot);
     void saveDefault(uint8_t slot);
