@@ -76,6 +76,7 @@ void DRC::reset() {
             _xoverHp[c][s].reset();
         }
     }
+    _apComp.reset();
     // NOTE: the sub-band buffers live in the shared scratchpad and are fully rewritten every frame,
     // so they are deliberately NOT cleared here (clearing them could wipe another module's data).
 }
@@ -93,13 +94,45 @@ void DRC::recalcBand(uint8_t band) {
     b.attackCoeff  = DynamicsProcessor::calcCoeff(_sampleRate, b.attackMs);
     b.releaseCoeff = DynamicsProcessor::calcCoeff(_sampleRate, b.releaseMs);
 
-    // Lookahead: ms → samples
-    if (b.lookaheadMs <= 0.0f) {
-        b.lookaheadSamples = 0;
-    } else {
-        int s = (int)(b.lookaheadMs * 0.001f * (float)_sampleRate + 0.5f);
-        b.lookaheadSamples = (s > DRCBand::DRC_LOOKAHEAD_MAX) ? DRCBand::DRC_LOOKAHEAD_MAX : s;
+    updateLookahead();
+}
+
+// ============================================================================
+// updateLookahead — ms → samples
+//
+// In multi-band mode the bands run in parallel and are summed again, so they must all have the
+// same delay (otherwise they cancel around the crossovers). The longest setting wins.
+// ============================================================================
+void DRC::updateLookahead() {
+    const int n = getNumBands();
+    auto toSamples = [this](float ms) -> int {
+        if (ms <= 0.0f) return 0;
+        const int s = (int)(ms * 0.001f * (float)_sampleRate + 0.5f);
+        return (s > DRCBand::DRC_LOOKAHEAD_MAX) ? DRCBand::DRC_LOOKAHEAD_MAX : s;
+    };
+
+    int common = 0;
+    if (n > 1) {
+        for (int i = 1; i <= n; i++) {
+            const int s = toSamples(_bands[i].lookaheadMs);
+            if (s > common) common = s;
+        }
     }
+
+    for (int i = 0; i < MAX_BANDS; i++) {
+        DRCBand& b = _bands[i];
+        const int s = (n > 1 && i >= 1 && i <= n) ? common : toSamples(b.lookaheadMs);
+        if (s == b.lookaheadSamples) continue;
+        b.lookaheadSamples = s;
+        flushDelay(b);
+    }
+}
+
+void DRC::flushDelay(DRCBand& b) {
+    if (b.laDelayBuf) {
+        memset(b.laDelayBuf, 0, (DRCBand::DRC_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
+    }
+    b.laWriteIdx = 0;
 }
 
 // ============================================================================
@@ -118,6 +151,9 @@ void DRC::designCrossover(uint8_t idx) {
     const float fs  = (float)_sampleRate;
     const float qLp = (float)_qLp / 1024.0f;
     const float qHp = (float)_qHp / 1024.0f;
+
+    // All-pass matching crossover 2's LR4 (LP + HP): keeps the low band in phase in 3-band mode.
+    if (idx == 1) _apComp.designAllPass(fc, 0.7071f, fs);
 
     switch (_cfType) {
 
@@ -423,6 +459,8 @@ void IRAM_ATTR DRC::process(float* __restrict samples, size_t numSamples) {
             _xoverHp[1][1].processPlanar(b0L, b0R, N);        // HP2(b0)
             for (size_t i = 0; i < N; i++) { b0L[i] = tL[i] - b0L[i]; b0R[i] = tR[i] - b0R[i]; }
         }
+        // LR4 needs the same compensation; there it is a single all-pass biquad.
+        if (needsTwoStages) _apComp.processPlanar(b0L, b0R, N);
     }
 
     // Per-band compression
@@ -447,7 +485,10 @@ void DRC::setMode(DRCMode mode) {
     if (mode < DRC_MODE_FULLBAND || mode > DRC_MODE_3BAND) {
         mode = DRC_MODE_FULLBAND;
     }
+    if (mode == _mode) return;
     _mode = mode;
+    updateLookahead();
+    for (int i = 0; i < MAX_BANDS; i++) flushDelay(_bands[i]);   // drop audio left from the old mode
 }
 
 void DRC::setCrossoverType(DRCCrossoverType cfType) {
@@ -519,11 +560,6 @@ void DRC::setLookahead(uint8_t band, float ms) {
     if (_mode == DRC_MODE_FULLBAND) band = 0;
     DRCBand& b = _bands[band];
     b.lookaheadMs = (ms < 0.0f) ? 0.0f : ms;
-    recalcBand(band);
-    // Flush delay buffer
-    if (b.laDelayBuf) {
-        memset(b.laDelayBuf, 0, (DRCBand::DRC_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
-    }
-    b.laWriteIdx = 0;
+    recalcBand(band);     // updateLookahead() flushes every band whose delay changes
     b.state.reset();
 }

@@ -26,14 +26,15 @@
  *     as used by the original binary (identified via expf relocations in
  *     dynamic_eq_init and the constant 1000.0f in rodata.cst4).
  *
- *  6. RMS window uses a separate per-sample IIR (20 ms) so the squared RMS
- *     state _rmsEnergySq tracks the signal continuously, while the transition
- *     smoothing (attack / release) is applied per frame.
+ *  6. RMS window is a one-pole IIR (20 ms) updated once per sample frame with the mean
+ *     of the channels' squares; the transition smoothing (attack / release) is applied
+ *     once per DSP frame.
  */
 
 #include "dynamic_eq.h"
 #include "../utils/psram.h"
 #include "dsp_pipeline.h"
+#include "helper/stereo_delay.h"
 #include <string.h>
 
 // ---------------------------------------------------------------------------
@@ -60,8 +61,8 @@ void DynamicEQ::init(int32_t sampleRate, int32_t numChannels) {
     _attackMs  = 50;
     _releaseMs = 200;
 
-    if (_laFeedBuf == nullptr)
-        _laFeedBuf = (float*)PSRAM_MALLOC((DYNEQ_LOOKAHEAD_MAX + 1) * sizeof(float));
+    if (_laDelayBuf == nullptr)
+        _laDelayBuf = (float*)PSRAM_MALLOC((DYNEQ_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
     if (_lookaheadMs <= 0.0f) {
         _lookaheadSamples = 0;
     } else {
@@ -76,12 +77,13 @@ void DynamicEQ::init(int32_t sampleRate, int32_t numChannels) {
 // reset
 // ---------------------------------------------------------------------------
 void DynamicEQ::reset() {
-    if (_laFeedBuf) memset(_laFeedBuf, 0, (DYNEQ_LOOKAHEAD_MAX + 1) * sizeof(float));
+    if (_laDelayBuf) memset(_laDelayBuf, 0, (DYNEQ_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
     _laWriteIdx  = 0;
     _rmsEnergySq = 0.0f;
     _energyDb    = -96.0f;
     _alphaLow    = 0.0f;
     _alphaHigh   = 0.0f;
+    _prevAL = _prevAH = 0.0f;
     _eqLow .reset();
     _eqHigh.reset();
     _lowActive  = false;
@@ -113,11 +115,18 @@ float DynamicEQ::computeFrameRms(const float* buf, size_t total) const {
     // const_cast: we update internal IIR state — logically non-mutating to
     // the audio data, but we need to write _rmsEnergySq.
     float& state = const_cast<DynamicEQ*>(this)->_rmsEnergySq;
-    float  coeff = _rmsCoeff;
+    float  s     = state;
+    const float  coeff = _rmsCoeff;
+    const size_t nch   = (size_t)_numChannels;
+    const float  inv   = 1.0f / (float)nch;
 
-    for (size_t i = 0; i < total; i++) {
-        state = rms_update(state, buf[i], coeff);
+    // One update per sample frame, so the window really is 20 ms.
+    for (size_t i = 0; i + nch <= total; i += nch) {
+        float sq = 0.0f;
+        for (size_t ch = 0; ch < nch; ch++) sq += buf[i + ch] * buf[i + ch];
+        s += coeff * (sq * inv - s);
     }
+    state = s;
 
     float rms = (state > 0.0f) ? sqrtf(state) : 0.0f;
     return linear_to_db(rms);   // floors at -96 dBFS
@@ -195,28 +204,15 @@ void IRAM_ATTR DynamicEQ::process(float* __restrict samples, size_t numSamples) 
     const size_t totalSamples = numSamples * (size_t)_numChannels;
 
     // ------------------------------------------------------------------
-    // 1. Compute frame energy — với lookahead, feed mỗi sample qua
-    //    circular buffer mono trước, đọc sample cũ hơn N ms để detect.
-    //    Output signal không bị ảnh hưởng.
+    // 1. Energy of the current (undelayed) signal, then delay the audio by the
+    //    lookahead: the detector is ahead of what we output, so the EQ blend
+    //    starts moving before the transient arrives.
     // ------------------------------------------------------------------
     const float* watchSrc = (_watchBuf != nullptr) ? _watchBuf : samples;
-    if (_lookaheadSamples > 0 && _laFeedBuf != nullptr) {
-        // Ghi từng sample mono vào feed buffer, đọc delayed sample để RMS
-        float& state = _rmsEnergySq;
-        const int bufSz = DYNEQ_LOOKAHEAD_MAX + 1;
-        int wIdx = _laWriteIdx;
-        for (size_t i = 0; i < totalSamples; i++) {
-            _laFeedBuf[wIdx] = watchSrc[i];
-            int rIdx = wIdx - _lookaheadSamples;
-            if (rIdx < 0) rIdx += bufSz;
-            state = rms_update(state, _laFeedBuf[rIdx], _rmsCoeff);
-            if (++wIdx >= bufSz) wIdx = 0;
-        }
-        _laWriteIdx = wIdx;
-        float rms = (state > 0.0f) ? sqrtf(state) : 0.0f;
-        _energyDb = linear_to_db(rms);
-    } else {
-        _energyDb = computeFrameRms(watchSrc, totalSamples);
+    _energyDb = computeFrameRms(watchSrc, totalSamples);
+    if (_lookaheadSamples > 0 && _laDelayBuf != nullptr) {
+        stereoDelayInPlace(samples, numSamples, _numChannels, _laDelayBuf,
+                           DYNEQ_LOOKAHEAD_MAX + 1, _lookaheadSamples, _laWriteIdx);
     }
 
     // ------------------------------------------------------------------
@@ -249,8 +245,9 @@ void IRAM_ATTR DynamicEQ::process(float* __restrict samples, size_t numSamples) 
     //      2  always run both paths: state is always consistent, costs the
     //         CPU of both paths every frame
     // ------------------------------------------------------------------
-    const bool needLow  = (_alphaLow  > 1e-4f);
-    const bool needHigh = (_alphaHigh > 1e-4f);
+    // A path also runs while its blend is still ramping down from the previous frame.
+    const bool needLow  = (_alphaLow  > 1e-4f) || (_prevAL > 1e-4f);
+    const bool needHigh = (_alphaHigh > 1e-4f) || (_prevAH > 1e-4f);
 #if DYNEQ_WARM_MODE == 2
     const bool runLow = true, runHigh = true;
 #else
@@ -262,14 +259,10 @@ void IRAM_ATTR DynamicEQ::process(float* __restrict samples, size_t numSamples) 
 #endif
     _lowActive  = runLow;
     _highActive = runHigh;
-    if (!runLow && !runHigh) return;     // nothing to add, input passes untouched
-
-    // ------------------------------------------------------------------
-    // 5. Clamp alphaFlat to [0, 1] — prevents negative dry contribution
-    //    when both EQs are simultaneously active (e.g. transitions)
-    // ------------------------------------------------------------------
-    float alphaFlat = 1.0f - _alphaLow - _alphaHigh;
-    if (alphaFlat < 0.0f) alphaFlat = 0.0f;
+    if (!runLow && !runHigh) {           // nothing to add, input passes through
+        _prevAL = _prevAH = 0.0f;
+        return;
+    }
 
     // ------------------------------------------------------------------
     // 6. De-interleave ONCE into planar buffers (each scratch buffer holds
@@ -303,26 +296,32 @@ void IRAM_ATTR DynamicEQ::process(float* __restrict samples, size_t numSamples) 
 
     // ------------------------------------------------------------------
     // 8. Mix + re-interleave in one pass
-    //    A path that did not run contributes nothing (its alpha is < 1e-4).
+    //    out = dry·flat + eqLow·aL + eqHigh·aH, with flat = max(1 − aL − aH, 0).
+    //    The alphas ramp per sample from last frame's value to this frame's, so
+    //    there is no gain step (zipper noise) at frame boundaries.
     // ------------------------------------------------------------------
-    const float aL = runLow  ? _alphaLow  : 0.0f;
-    const float aH = runHigh ? _alphaHigh : 0.0f;
-    if (runLow && runHigh) {
-        for (size_t i = 0; i < N; i++) {
-            samples[2 * i]     = dryL[i] * alphaFlat + lowL[i] * aL + highL[i] * aH;
-            samples[2 * i + 1] = dryR[i] * alphaFlat + lowR[i] * aL + highR[i] * aH;
-        }
-    } else if (runLow) {
-        for (size_t i = 0; i < N; i++) {
-            samples[2 * i]     = dryL[i] * alphaFlat + lowL[i] * aL;
-            samples[2 * i + 1] = dryR[i] * alphaFlat + lowR[i] * aL;
-        }
-    } else {
-        for (size_t i = 0; i < N; i++) {
-            samples[2 * i]     = dryL[i] * alphaFlat + highL[i] * aH;
-            samples[2 * i + 1] = dryR[i] * alphaFlat + highR[i] * aH;
-        }
+    float aL = runLow  ? _prevAL : 0.0f;
+    float aH = runHigh ? _prevAH : 0.0f;
+    const float endH  = runHigh ? _alphaHigh : 0.0f;
+    // Attack and release differ, so the two blends can add up to more than 1 while the level
+    // moves between zones, which made the mix louder than the input. The loud-zone EQ wins.
+    const float endL  = runLow  ? fminf(_alphaLow, 1.0f - endH) : 0.0f;
+    const float stepL = (endL - aL) / (float)N;
+    const float stepH = (endH - aH) / (float)N;
+    for (size_t i = 0; i < N; i++) {
+        aL += stepL;
+        aH += stepH;
+        float flat = 1.0f - aL - aH;
+        if (flat < 0.0f) flat = 0.0f;
+        float outL = dryL[i] * flat;
+        float outR = dryR[i] * flat;
+        if (runLow)  { outL += lowL[i]  * aL; outR += lowR[i]  * aL; }
+        if (runHigh) { outL += highL[i] * aH; outR += highR[i] * aH; }
+        samples[2 * i]     = outL;
+        samples[2 * i + 1] = outR;
     }
+    _prevAL = endL;
+    _prevAH = endH;
 }
 
 // ---------------------------------------------------------------------------
@@ -357,8 +356,8 @@ void DynamicEQ::setLookahead(float ms) {
     } else {
         int s = (int)(_lookaheadMs * 0.001f * (float)_sampleRate + 0.5f);
         _lookaheadSamples = (s > DYNEQ_LOOKAHEAD_MAX) ? DYNEQ_LOOKAHEAD_MAX : s;
-        if (_laFeedBuf == nullptr)
-            _laFeedBuf = (float*)PSRAM_MALLOC((DYNEQ_LOOKAHEAD_MAX + 1) * sizeof(float));
+        if (_laDelayBuf == nullptr)
+            _laDelayBuf = (float*)PSRAM_MALLOC((DYNEQ_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
     }
     reset();
 }

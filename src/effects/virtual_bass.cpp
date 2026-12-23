@@ -155,17 +155,17 @@ void IRAM_ATTR VirtualBass::process(float* __restrict samples, size_t numSamples
 
         // ── Mix into each channel, guarded against overshoot ────────────────
         float xin[2] = { x0, x1 };
-        float inc[2];
+        float dry[2];
         float need = 1.0f;
         for (int ch = 0; ch < nch; ch++) {
-            const float dry = fundOn ? _dryHpf.processSample(xin[ch], ch) : xin[ch];
-            inc[ch] = (dry - xin[ch]) + h;
-            const float s = boost_headroom_scale(xin[ch], inc[ch], HEADROOM_CEIL);
+            dry[ch] = fundOn ? _dryHpf.processSample(xin[ch], ch) : xin[ch];
+            const float s = boost_headroom_scale(dry[ch], h, HEADROOM_CEIL);
             if (s < need) need = s;
         }
         guard = headroom_guard_step(guard, need, guardRel);
         for (int ch = 0; ch < nch; ch++) {
-            samples[base + ch] = sat_float(xin[ch] + guard * inc[ch]);
+            // The guard scales only the added harmonics: the fundamental cut always stays in.
+            samples[base + ch] = dry[ch] + guard * h;
         }
     }
 

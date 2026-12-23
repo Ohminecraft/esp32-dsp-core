@@ -96,9 +96,10 @@ public:
     void setHighEnergyThreshold  (int32_t db_001);
     void setAttackTime (int32_t ms);
     void setReleaseTime(int32_t ms);
-    // Lookahead: delay feed vào energy detector Nms.
-    // Output signal không bị delay — chỉ level detection nhìn trước.
+    // Lookahead: audio bị delay N ms, detector đo tín hiệu chưa delay nên phản ứng sớm hơn.
+    // 0 = tắt (không thêm latency). Tối đa 10 ms @ 96 kHz.
     void setLookahead(float ms);
+    int  latencySamples() const override { return _laDelayBuf ? _lookaheadSamples : 0; }
 
     // Convenience: read back current smoothed energy (dBFS) and blend factors
     float getEnergyDb()   const { return _energyDb;   }
@@ -130,6 +131,8 @@ private:
 
     float   _alphaLow  = 0.0f;     // [0..1]  contribution of eqLow
     float   _alphaHigh = 0.0f;     // [0..1]  contribution of eqHigh
+    float   _prevAL = 0.0f;        // alphas at the end of the last frame (ramped per sample)
+    float   _prevAH = 0.0f;
 
     // ---- Transition smoothing (frame-rate) --------------------------------
     float   _attackCoeff  = 0.0f;
@@ -144,12 +147,12 @@ private:
 
     // ---- Processing buffers (mapped dynamically from _scratchpad) ---------
 
-    // ---- Lookahead feed buffer (energy detector only) --------------------
+    // ---- Lookahead: stereo delay line on the AUDIO path (PSRAM) ----------
     static constexpr int DYNEQ_LOOKAHEAD_MAX = 960; // 10ms @ 96kHz
     float   _lookaheadMs      = 0.0f;
     int     _lookaheadSamples = 0;
     int     _laWriteIdx       = 0;
-    float*  _laFeedBuf        = nullptr; // PSRAM: mono squared, (MAX+1) floats
+    float*  _laDelayBuf       = nullptr; // PSRAM: (MAX+1) frames * 2 ch
 
     // ---- Internal helpers ------------------------------------------------
     void  recalcCoeffs();

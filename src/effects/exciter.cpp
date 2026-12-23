@@ -54,7 +54,7 @@ void IRAM_ATTR Exciter::process(float* __restrict samples, size_t numSamples) {
             float out = in
                       + mid * (_dryGain - 1.0f)   // < 0 when dry<1.0 → attenuates mid
                       + harmonic * _wetGain;       // adds treble harmonics
-            samples[idx] = sat_float(out);
+            samples[idx] = out;
         }
     }
 }

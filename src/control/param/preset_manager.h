@@ -103,6 +103,8 @@ private:
     AudioCmdQueue* _aq = nullptr;
 
     bool readSlot(uint8_t slot, PresetData& pd);                  // NVS only
+    /** Chain order of a slot (NVS key "order": module IDs of the movable slots). false = none saved (factory order). */
+    bool readOrder(uint8_t slot, uint8_t* ids, size_t cap, size_t& n, const char* key = "order");   // key "suborder" = sub chain
 
     void applyPresetData(const PresetData& pd, DspPipeline& pl);  // live DSP only
 

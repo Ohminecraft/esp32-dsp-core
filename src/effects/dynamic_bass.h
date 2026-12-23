@@ -93,6 +93,7 @@ public:
     // gain is already in place when a transient reaches the output. Adds N ms of latency.
     // 0 = disabled (no latency). Max = DYNBASS_LOOKAHEAD_MAX samples (10 ms @ 96 kHz).
     void setLookahead(float ms);
+    int  latencySamples() const override { return _laDelayBuf ? _lookaheadSamples : 0; }
 
     // -------------------------------------------------------------------------
     // Getters

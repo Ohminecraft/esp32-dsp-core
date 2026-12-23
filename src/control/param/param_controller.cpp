@@ -11,6 +11,9 @@
  */
 
 #include "param_controller.h"
+#include "../bt_at.h"
+#include "../chain_cmd.h"
+#include "../log_stream.h"
 #include "../../utils/debug_log.h"
 #include <string.h>
 
@@ -68,6 +71,7 @@ void ParamController::applyQueued(const UartCommand& cmd) {
         case CMD_SET_ISF_PRESET:         handleSetIsfCommonPresetParams(cmd);     break;
         case CMD_SET_ISF_BAND_PARAMS:    handleSetIsfBandParams(cmd);             break;
         case CMD_SET_ISF_CONFIG:         handleSetIsfConfig(cmd);                 break;
+        case CMD_SET_CHAIN_ORDER:        handleSetChainOrder(cmd);                break;
         default: break;
     }
 }
@@ -161,6 +165,17 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_GET_ISF_STATE:
             handleGetIsfState(cmd);
             break;
+        case CMD_LOG_CONTROL:                       // flags only, no DSP state
+            logStreamControl(cmd.data, cmd.dataLen);
+            break;
+        case CMD_SET_CHAIN_ORDER:
+            dispatchQueued(cmd);
+            break;
+        case CMD_GET_CHAIN_ORDER:
+            if (_aq) _aq->fence();          // a SET sent just before must be applied first
+            flushResults();
+            sendChainOrder(cmd.moduleId);
+            break;
         case CMD_GET_MODULE_METER: {
             if (cmd.dataLen < 1) break;
             const uint8_t modId = cmd.data[0];
@@ -251,6 +266,16 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             break;
         case CMD_GET_ALL_STATE:
             handleGetAllState(cmd);
+            break;
+
+        // ── Bluetooth AT passthrough (app tab "BT Passthrough") ─────────────────
+        case CMD_BT_AT_SEND:
+#ifdef USING_AT_COMMAND_FOR_BT
+            if (cmd.dataLen >= 1) BtAt::write(cmd.data, cmd.dataLen);   // raw bytes, no ACK (the BT module's reply is the answer)
+            else BtAt::reportCapability(*_uart);                        // empty payload = "is the passthrough there?"
+#else
+            { const uint8_t none = 0; _uart->sendFrame(CMD_REPORT_BT_AT, MODULE_ID_SYSTEM, &none, 1); }
+#endif
             break;
 
         case CMD_GET_REPORT_CPU_USAGE: {
@@ -431,6 +456,45 @@ void ParamController::handleSetIsfConfig(const UartCommand& cmd) {
         numPresets, rmsMs, slewMs, overrideDb, lookaheadMs);
 
     ack(cmd.moduleId, 0);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Chain order (see chain_cmd.h)
+// ─────────────────────────────────────────────────────────────────────────────
+
+void ParamController::handleSetChainOrder(const UartCommand& cmd) {
+#ifdef USING_SUB_OUT
+    if (cmd.moduleId == MODULE_ID_SUB_GAIN) {                // module 0x10 = the sub chain
+        const bool okSub = _pipeline->setSubChainOrder(cmd.data, cmd.dataLen);
+        if (!okSub) QLOG_WARN(TAG, "SET_CHAIN_ORDER (sub) rejected (%d ids)", cmd.dataLen);
+        ack(MODULE_ID_SYSTEM, okSub ? 0 : 1);   // SYSTEM ack: the app treats module 0x10 frames as sub-chain state
+        return;
+    }
+#endif
+    const bool ok = _pipeline->setChainOrder(cmd.data, cmd.dataLen);
+    if (!ok) QLOG_WARN(TAG, "SET_CHAIN_ORDER rejected (%d ids)", cmd.dataLen);
+    ack(MODULE_ID_SYSTEM, ok ? 0 : 1);
+}
+
+void ParamController::sendChainOrder(uint8_t moduleId) {
+#ifdef USING_SUB_OUT
+    if (moduleId == MODULE_ID_SUB_GAIN) {
+        uint8_t q[2 + 8];
+        q[0] = 0; q[1] = 1;                                 // nothing locked at the head, SubGain locked at the tail
+        size_t m = 0;
+        DspModule** sc = _pipeline->getSubChain();
+        for (size_t i = 0; i < _pipeline->getSubChainLength() && m < 8; i++) q[2 + m++] = sc[i]->getModuleId();
+        _uart->sendFrame(CMD_REPORT_CHAIN_ORDER, MODULE_ID_SUB_GAIN, q, (uint16_t)(2 + m));
+        return;
+    }
+#endif
+    uint8_t p[2 + 20];
+    p[0] = (uint8_t)DspPipeline::CHAIN_FIXED_HEAD;
+    p[1] = 1;                                       // Post Gain, last slot
+    size_t n = 0;
+    DspModule** chain = _pipeline->getChain();
+    for (size_t i = 0; i < _pipeline->getChainLength() && n < 20; i++) p[2 + n++] = chain[i]->getModuleId();
+    _uart->sendFrame(CMD_REPORT_CHAIN_ORDER, MODULE_ID_SYSTEM, p, (uint16_t)(2 + n));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -659,7 +723,7 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     sendParamF32(MODULE_ID_SUB_GAIN, 0, (float)_pipeline->getSubGain().getGainDb() / 256.0f);
     sendParamI32(MODULE_ID_SUB_GAIN, 1, _pipeline->getSubGain().isMuted() ? 1 : 0);
     {
-        // Sub enable mask (1 byte): bit0 = sub output (SubGain), bit1 = DynBass, bit2 = EQ, bit3 = DynEQ, bit4 = DRC, bit5 = VirtualBass.
+        // Sub enable mask (1 byte): bit0 = sub output (SubGain), bit1 = DynBass, bit2 = EQ, bit3 = DynEQ, bit4 = DRC, bit5 = VirtualBass, bit6 = ISF 2 (module ID 0x0C, its ISF frames are sent with the other ISF reports above).
         // 1-byte payload on purpose: older apps only accept the 2-byte main mask and ignore this.
         uint8_t subMask = _pipeline->getSubEnableMask();
         _uart->sendFrame(CMD_REPORT_ENABLE_MASK, MODULE_ID_SUB_GAIN, &subMask, 1);
@@ -674,6 +738,17 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     // --- Current preset index ---
     pkt[0] = _presetMgr->getCurrentPresetIndex();
     _uart->sendFrame(CMD_GET_CURRENT_PRESET_INDEX, MODULE_ID_SYSTEM, pkt, 1);
+
+    logStreamReportCapability(*_uart);      // the app shows the "Debug" tab only when it sees this
+
+    sendChainOrder();
+#ifdef USING_SUB_OUT
+    sendChainOrder(MODULE_ID_SUB_GAIN);
+#endif
+
+#ifdef USING_AT_COMMAND_FOR_BT
+    BtAt::reportCapability(*_uart);   // the app shows the "BT Passthrough" tab only when it sees this
+#endif
 
     _uart->sendAck(MODULE_ID_SYSTEM, 0);
     _uart->endBatch();

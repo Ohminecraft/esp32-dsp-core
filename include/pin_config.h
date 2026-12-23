@@ -55,7 +55,7 @@
 // I2S Output Subwoffer (WIP)
 #define I2S_SUB_BCK_PIN            I2S_IN_OUT_BCK_PIN      // BCK same as in/out full 
 #define I2S_SUB_WS_PIN             I2S_IN_OUT_WS_PIN       // WS same as in/out full
-#define I2S_SUB_DATA_OUT_PIN       -1                      // DOUT
+#define I2S_SUB_DATA_OUT_PIN       15                      // DOUT
 #define I2S_SUB_DATA_IN_PIN        I2S_IN_OUT_DATA_IN_PIN  // DIN
 
 #if defined(USE_MASTER_MODE)
@@ -164,8 +164,8 @@
 // AT Command UART Pin
 // ============================================================================
 
-#define AT_RX_PIN 16
-#define AT_TX_PIN 17
+#define AT_RX_PIN 21
+#define AT_TX_PIN 45
 
 // ============================================================================
 // Trigger GPIO Settings

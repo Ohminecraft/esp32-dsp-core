@@ -153,6 +153,11 @@ public:
     void designFromParams(const EQFilterParams& params, int32_t sampleRate);
 
     /**
+     * 2nd-order all-pass. With Q = 0.7071 it equals LR4 low-pass + high-pass at the same f0.
+     */
+    void designAllPass(float f0, float Q, float fs);
+
+    /**
      * Process two planar arrays (L and R separated) using ESP-DSP SIMD.
      * @param inOutL Left channel buffer (in-place)
      * @param inOutR Right channel buffer (in-place)
@@ -329,7 +334,7 @@ public:
      * @param state State array (w1, w2)
      * @param channel 0 for Left state, 1 for Right state
      */
-    inline void IRAM_ATTR processPlanarChannel(float* __restrict inOut, size_t numFrames, const float* coeffs, float* state,  int channel) {
+    inline void IRAM_ATTR processPlanarChannel(float* __restrict inOut, size_t numFrames, const float* coeffs, float* state, int channel) {
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             float *s = &state[channel * 2];
             for (size_t i = 0; i < numFrames; i++) {

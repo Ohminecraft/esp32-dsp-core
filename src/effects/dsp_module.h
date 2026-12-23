@@ -80,12 +80,26 @@ public:
      */
     bool isEnabled() const { return _enabled; }
 
+    // CPU profile (Debug tab): cycles spent in process(), written by the audio task, read and cleared by the control task
+    volatile uint32_t profSum = 0, profMax = 0, profN = 0;
+    void profAdd(uint32_t cycles) {
+        profSum = profSum + cycles;
+        if (cycles > profMax) profMax = cycles;
+        profN = profN + 1;
+    }
+
     /**
      * Reset all internal state (delay lines, envelope followers, etc.).
      * Called automatically when module is disabled.
      * Can also be called manually to clear state.
      */
     virtual void reset() = 0;
+
+    /**
+     * Delay (in frames) this module currently adds to the audio, e.g. by lookahead.
+     * The pipeline uses it to keep the sub output time-aligned with the mains.
+     */
+    virtual int latencySamples() const { return 0; }
 
     /**
      * Get human-readable module name for debug/logging.

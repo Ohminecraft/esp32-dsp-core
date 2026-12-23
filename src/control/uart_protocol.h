@@ -17,6 +17,9 @@
 class AsyncWebSocket;
 class AsyncWebSocketClient;
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+
 #ifdef USE_BUILTIN_SERIAL
 #define UART Serial
 #else
@@ -91,6 +94,9 @@ public:
    */
   void setWebSocket(AsyncWebSocket* ws) { _ws = ws; }
 
+  /** false while a WebSocket client's send queue is full (the log stream waits instead of piling up). */
+  bool txReady() const;
+
   /**
    * Start batching multiple frames into a single WebSocket packet.
    */
@@ -131,6 +137,7 @@ private:
   AsyncWebSocket* _ws = nullptr;
 
   // Batching support
+  SemaphoreHandle_t _txMux = nullptr;   // sendFrame() is used by the control task and by the async_tcp (WebSocket) task
   bool _isBatching = false;
   uint8_t _batchBuf[BATCH_CAPACITY]; 
   size_t _batchSize = 0;

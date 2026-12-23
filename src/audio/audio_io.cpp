@@ -142,9 +142,9 @@ void AudioIO::initI2S() {
     );
 
     // ── GPIO config ───────────────────────────────────────────────────────
-    // BCLK and WS are inputs (driven by QCC5125).
+    // BCLK and WS are inputs (driven by I2S input).
     // DOUT goes to PCM5102A DIN.
-    // DIN comes from QCC5125 DOUT.
+    // DIN comes from I2S input DOUT.
     // MCLK: PCM5102A does not need MCLK (uses BCK-derived internal clock).
     //       Set to UNUSED unless your PCM5102A board requires it.
     #if defined(USE_MASTER_MODE)
@@ -152,9 +152,9 @@ void AudioIO::initI2S() {
     #else
     std_cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
     #endif
-    std_cfg.gpio_cfg.bclk = (gpio_num_t)I2S_IN_OUT_BCK_PIN;      // shared BCLK from QCC5125
-    std_cfg.gpio_cfg.ws   = (gpio_num_t)I2S_IN_OUT_WS_PIN;       // shared LRCK from QCC5125
-    std_cfg.gpio_cfg.din  = (gpio_num_t)I2S_IN_OUT_DATA_IN_PIN;     // QCC5125 DOUT → ESP32 DIN
+    std_cfg.gpio_cfg.bclk = (gpio_num_t)I2S_IN_OUT_BCK_PIN;      // shared BCLK from I2S input
+    std_cfg.gpio_cfg.ws   = (gpio_num_t)I2S_IN_OUT_WS_PIN;       // shared LRCK from I2S input
+    std_cfg.gpio_cfg.din  = (gpio_num_t)I2S_IN_OUT_DATA_IN_PIN;     // I2S DOUT → ESP32 DIN
     std_cfg.gpio_cfg.dout = (gpio_num_t)I2S_IN_OUT_DATA_OUT_PIN;    // ESP32 DOUT → PCM5102A DIN
     std_cfg.gpio_cfg.invert_flags.mclk_inv = false;
     std_cfg.gpio_cfg.invert_flags.bclk_inv = false;

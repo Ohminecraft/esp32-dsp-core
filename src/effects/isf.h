@@ -100,10 +100,10 @@ public:
     static constexpr float ISF_OVERRIDE_AUTO = -9999.0f;
     void setOverrideDb(float db) { _overrideDb = db; }
 
-    // Lookahead: delay feed vào RMS detector Nms.
-    // Giúp slewIndex bắt đầu di chuyển trước khi transient thực sự đến.
-    // Output signal không bị delay.
+    // Lookahead: audio bị delay N ms, RMS detector đo tín hiệu chưa delay.
+    // Giúp slewIndex bắt đầu di chuyển trước khi transient thực sự đến. 0 = không latency.
     void setLookahead(float ms);
+    int  latencySamples() const override { return (_numPresets > 0 && _laDelayBuf) ? _lookaheadSamples : 0; }
 
     // ── Runtime state (read-only, for UI / UART reporting) ───────────────────
 
@@ -125,12 +125,12 @@ private:
     float   _currentLevelDb = -96.0f;
     float   _overrideDb    = ISF_OVERRIDE_AUTO;
 
-    // ── Lookahead feed buffer (RMS detector only) ─────────────────────────
+    // ── Lookahead: stereo delay line on the AUDIO path (PSRAM) ────────────
     static constexpr int ISF_LOOKAHEAD_MAX = 960; // 10ms @ 96kHz
     float   _lookaheadMs      = 0.0f;
     int     _lookaheadSamples = 0;
     int     _laWriteIdx       = 0;
-    float*  _laFeedBuf        = nullptr; // PSRAM: mono squared, (MAX+1) floats
+    float*  _laDelayBuf       = nullptr; // PSRAM: (MAX+1) frames * 2 ch
 
     // ── Smooth slew ──────────────────────────────────────────────────────────
     float   _slewIndex  = 0.0f;        // fractional, 0 .. numPresets-1

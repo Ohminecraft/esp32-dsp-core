@@ -22,6 +22,8 @@
 #include "audio/audio_sync.h"
 #include "effects/dsp_pipeline.h"
 #include "control/uart_protocol.h"
+#include "control/bt_at.h"
+#include "control/log_stream.h"
 #include "control/param/param_controller.h"
 #include "control/param/preset_manager.h"
 #include "control/param/settings_manager.h"
@@ -69,9 +71,10 @@ static volatile uint32_t g_currentSampleRate = DSP_SAMPLE_RATE_DEFAULT;
 static volatile uint32_t g_lastReinitSampleRate = 0;
 
 // Pipeline state — audioTask checks this each iteration
-// Use a simple flag + suspend/resume rather than a mutex to avoid
+// A flag plus an acknowledge (g_audioParked) rather than a mutex, to avoid
 // priority inversion between the high-priority audio task and the sync callback.
 static volatile bool g_pipelineReady = false;
+static volatile bool g_audioParked   = false;   // set by audioTask while it waits at the top of its loop
 
 // Check User execute save parameter
 volatile bool g_inNvsSaving = false;
@@ -129,13 +132,19 @@ static void stopAutoShutdownTimer() {
 // Pipeline Reinit — called from AudioSync callback (sync task context, Core 0)
 // ============================================================================
 
-static void reinitPipeline(uint32_t newRateHz) {
+// Stop the audio task at a safe point. It must not be suspended or deleted while it is inside
+// i2s_channel_read/write: the driver holds a semaphore there, and i2s_channel_disable() would
+// then wait for it forever.
+static void parkAudioTask() {
     g_pipelineReady = false;
-    vTaskDelay(pdMS_TO_TICKS(20));
-
-    if (g_audioTaskHandle && !g_isclockabsent) {
-        vTaskSuspend(g_audioTaskHandle);
+    g_audioParked   = false;
+    while (g_audioTaskHandle && !g_audioParked) {
+        vTaskDelay(1);
     }
+}
+
+static void reinitPipeline(uint32_t newRateHz) {
+    parkAudioTask();
 
     if (newRateHz > 0 && newRateHz != g_lastReinitSampleRate && !g_inNvsSaving) { // Prevent Click sound when save saving preset
         g_lastReinitSampleRate = newRateHz;
@@ -152,15 +161,12 @@ static void reinitPipeline(uint32_t newRateHz) {
         g_isclockabsent = false;
         stopAutoShutdownTimer();
         if (MUTE_PIN != 1) digitalWrite(MUTE_PIN, !MUTE_PIN_LOGIC);
-        if (g_audioTaskHandle) {
-            vTaskResume(g_audioTaskHandle);
-        }
         LOG_INFO("SYNC", "Pipeline reinit done: %lu Hz", (unsigned long)newRateHz);
     } else {
         g_isclockabsent = true;
         startAutoShutdownTimer();
         if (MUTE_PIN != 1) digitalWrite(MUTE_PIN, MUTE_PIN_LOGIC);
-        // audioTask stays suspended
+        // audioTask stays parked (g_pipelineReady == false)
         LOG_INFO("SYNC", "Pipeline stopped: clock absent");
     }
 }
@@ -201,10 +207,10 @@ void IRAM_ATTR audioTask(void* param) {
     size_t sampleReadSize = 0;
 
     while (true) {
-        // Pipeline not ready (reinit in progress or clock absent) — spin wait.
-        // vTaskSuspend/Resume handles this but this guard covers the window
-        // between g_pipelineReady=false and vTaskSuspend() being called.
+        // Pipeline not ready (reinit in progress or clock absent) — wait here. At this point the
+        // task holds no I2S driver lock, so the caller of parkAudioTask() may reconfigure.
         if (!g_pipelineReady) {
+            g_audioParked = true;
             vTaskDelay(1);
             continue;
         }
@@ -352,6 +358,7 @@ void IRAM_ATTR controlTask(void* param) {
                 LOG_INFO("SYS", "User requested WiFi ON");
                 g_usingWifi = true;
                 g_wifiMgr.init();
+                g_paramCtrl.setWifiManager(&g_wifiMgr);   // was only set at boot: WiFi turned on from the menu left the control commands without it (error 0x10)
                 g_webServer.init(&g_wifiMgr, &g_uart, &g_paramCtrl);
             }
         }
@@ -360,7 +367,11 @@ void IRAM_ATTR controlTask(void* param) {
         if (g_uart.poll()) {
             g_paramCtrl.handleCommand(g_uart.getCommand());
         }
+        #ifdef USING_AT_COMMAND_FOR_BT
+        BtAt::poll(g_uart);           // BT module -> app log (BT Passthrough tab)
+        #endif
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
+        logStreamPoll(g_uart, g_pipeline, g_isclockabsent ? 0 : (uint32_t)g_currentSampleRate);   // Debug tab
 
         if (g_usingWifi && g_webServer.isWsConnected()) {
             // Web server housekeeping
@@ -406,6 +417,7 @@ void IRAM_ATTR controlTask(void* param) {
                 LOG_INFO("SYS", "Mute pin set.");
             #endif
             LOG_INFO("SYS", "Initiating shutdown sequence...");
+            parkAudioTask();   // never delete it while it holds an I2S driver semaphore
             vTaskDelete(g_audioTaskHandle);
             LOG_INFO("SYS", "Audio task stopped.");
             vTaskDelete(g_syncTaskHandle);
@@ -470,11 +482,15 @@ void IRAM_ATTR controlTask(void* param) {
             #endif
 
             #ifndef DISABLE_PERF_LOG
-            LOG_INFO("PERF", "Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us, Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u, Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
-                g_lastFrameUs, s_usage, (unsigned long)s_fs,
-                g_maxFrameUs, ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), g_audioIO.getWriteTimeouts(), g_audioIO.getReadTimeouts(),
-                (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), (double)g_pipeline.takePeak(),
-                (unsigned long)g_audioCmdQ.takeMaxDrainUs(), (unsigned long)g_audioCmdQ.getApplied(), (unsigned long)g_audioCmdQ.getDropped(), (unsigned long)g_audioCmdQ.getSyncFallbacks());
+                #ifndef USING_OUTPUT_GUARD
+                LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable] \n - Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us \n - Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u \n - Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
+                #else
+                LOG_INFO("PERF", " - Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us \n - Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u \n - Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
+                #endif
+                    g_lastFrameUs, s_usage, (unsigned long)s_fs,
+                    g_maxFrameUs, ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), g_audioIO.getWriteTimeouts(), g_audioIO.getReadTimeouts(),
+                    (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), (double)g_pipeline.takePeak(),
+                    (unsigned long)g_audioCmdQ.takeMaxDrainUs(), (unsigned long)g_audioCmdQ.getApplied(), (unsigned long)g_audioCmdQ.getDropped(), (unsigned long)g_audioCmdQ.getSyncFallbacks());
             #endif
             g_maxFrameUs = 0;
         }
@@ -483,7 +499,7 @@ void IRAM_ATTR controlTask(void* param) {
         g_statusLED.update(s_usage, s_heapPct, g_currentSampleRate, g_isclockabsent);
 
         #if defined(USING_BATTERY_MON) && !defined(USING_DISPLAY)
-            if (g_battery && g_battery.isPresent()) {
+            if (g_battery.isPresent()) {
                 g_battery.update();
             }
         #endif
@@ -546,7 +562,7 @@ void setup() {
 
     // 1. Init DSP pipeline at default rate
     //    AudioSync will reinit within ~100ms when QCC5125 clock is detected.
-    LOG_INFO("INIT", "Initializing DSP pipeline (%d modules)...", DSP_MODULE_COUNT);
+    LOG_INFO("INIT", "Initializing DSP pipeline (%d modules)...", (int)(PIPELINE_MAIN_COUNT));
     g_pipeline.init(DSP_SAMPLE_RATE_DEFAULT, DSP_NUM_CHANNELS);
 
     // 2. Init audio I/O at default rate, output in master mode initially
@@ -557,6 +573,9 @@ void setup() {
     // 3. Init control layer
     LOG_INFO("INIT", "Initializing UART control...");
     g_uart.init();
+    #ifdef USING_AT_COMMAND_FOR_BT
+    BtAt::begin();                // Serial2 <-> BT module (shared with the display's CTRL buttons)
+    #endif
     g_settingsMgr.init();
     g_presetMgr.init();
     
@@ -622,8 +641,8 @@ void setup() {
     );
     #endif
 
-    // 6. Create audio task (Core 1) — starts suspended, AudioSync resumes it
-    //    after first clock detection.
+    // 6. Create audio task (Core 1) — it waits (parked) until AudioSync
+    //    reports the first clock.
     xTaskCreatePinnedToCore(
         audioTask,
         "AudioTask",
@@ -672,6 +691,7 @@ void setup() {
 
     LOG_INFO("INIT", "System Ready, CPU: %lu MHz, Free Heap: %lu bytes",
              (unsigned long)ESP.getCpuFreqMHz(), (unsigned long)ESP.getFreeHeap());
+    vTaskDelete(NULL); // Delete setup task to free memory
 }
 
 // ============================================================================

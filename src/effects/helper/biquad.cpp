@@ -167,6 +167,18 @@ void Biquad::designFromParams(const EQFilterParams& params, int32_t sampleRate) 
     design(type, f0, Q, gain_dB, (float)sampleRate);
 }
 
+void Biquad::designAllPass(float f0, float Q, float fs) {
+    const float w0    = 2.0f * (float)M_PI * f0 / fs;
+    const float cs    = cosf(w0);
+    const float alpha = sinf(w0) / (2.0f * Q);
+    const float inv   = 1.0f / (1.0f + alpha);
+    _coeffs[0] = (1.0f - alpha) * inv;
+    _coeffs[1] = -2.0f * cs * inv;
+    _coeffs[2] = 1.0f;
+    _coeffs[3] = _coeffs[1];
+    _coeffs[4] = _coeffs[0];
+}
+
 void Biquad::setState(float* state) {
     memcpy(_state, state, sizeof(_state));
 }

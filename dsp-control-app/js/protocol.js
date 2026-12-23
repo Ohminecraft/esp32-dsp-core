@@ -66,6 +66,17 @@ export const CMD = {
     GET_MODULE_METER: 0x49, // Request one meter report; data[0]=moduleId
     GET_BATTERY_STATUS: 0x4C, // Request battery status report
     REPORT_BATTERY: 0x4D,      // Push battery status (SoC, mAh, voltage, current, state)
+    // Bluetooth AT passthrough (firmware built with USING_AT_COMMAND_FOR_BT), MODULE.SYSTEM
+    BT_AT_SEND:   0x50,     // app -> device: raw bytes for the BT module's UART (<=64 B); empty = ask capability
+    BT_AT_RX:     0x51,     // device -> app: [direction(0 = from BT module)] + bytes
+    REPORT_BT_AT: 0x52,     // device -> app: [1][baud u32 LE] = passthrough present, [0] = absent
+    // Effects-chain order. Module SYSTEM = main chain, module SUB_GAIN (0x10) = sub chain. Payloads are module IDs, one byte each.
+    SET_CHAIN_ORDER:    0x53, // app -> device: IDs of the movable slots (all of them, each exactly once); ACK 0 = applied, 1 = refused
+    GET_CHAIN_ORDER:    0x54, // app -> device: no payload, answer is REPORT_CHAIN_ORDER
+    REPORT_CHAIN_ORDER: 0x55, // device -> app: [headLocked][tailLocked][IDs of the whole main chain, in order]
+    // Firmware log + CPU profile (Debug tab), MODULE.SYSTEM
+    LOG_CONTROL: 0x56,         // app -> device: [stream][profile]; expires after 10 s
+    LOG_DATA:    0x57,         // device -> app: log text (<=64 B per frame); empty = log supported
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };
@@ -248,6 +259,25 @@ export function buildSetOutputSource(src) { return buildFrame(CMD.SET_OUTPUT_SOU
 
 export function buildGetAllState() {
     return buildFrame(CMD.GET_ALL_STATE, MODULE.SYSTEM);
+}
+
+/** Bytes to write to the Bluetooth module's UART (1..64 bytes, terminator included by the caller). */
+export function buildBtAtSend(bytes) {
+    return buildFrame(CMD.BT_AT_SEND, MODULE.SYSTEM, Array.from(bytes));
+}
+
+/** New order of the movable modules of the main chain (module IDs, every movable module once). */
+export function buildSetChainOrder(ids, moduleId = MODULE.SYSTEM) { return buildFrame(CMD.SET_CHAIN_ORDER, moduleId, Array.from(ids)); }
+export function buildGetChainOrder(moduleId = MODULE.SYSTEM) { return buildFrame(CMD.GET_CHAIN_ORDER, moduleId, []); }
+
+/** Start/stop the firmware log stream; profile adds the per-module CPU report every 2 s. */
+export function buildLogControl(stream, profile) {
+    return buildFrame(CMD.LOG_CONTROL, MODULE.SYSTEM, [stream ? 1 : 0, profile ? 1 : 0]);
+}
+
+/** Ask whether the firmware has the BT passthrough (answer: REPORT_BT_AT). */
+export function buildBtAtProbe() {
+    return buildFrame(CMD.BT_AT_SEND, MODULE.SYSTEM, []);
 }
 
 /** Request a live meter snapshot for one dynamic module. */

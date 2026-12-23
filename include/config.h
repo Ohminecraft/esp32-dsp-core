@@ -28,14 +28,11 @@
 
 #define DSP_NUM_CHANNELS        2       // Stereo
 #define DSP_DMA_BUFFER_COUNT    8       // Number of DMA buffers in the I2S driver
-#if defined(CONFIG_IDF_TARGET_ESP32) // ESP32 can handle max 256 frame size because out of heap
 #define DSP_FRAME_SIZE          256     // Samples per frame per channel
-#else 
-#define DSP_FRAME_SIZE          512 
-#endif
 #define DSP_FRAME_SAMPLES       (DSP_FRAME_SIZE * DSP_NUM_CHANNELS)
 
 #define USING_SUB_OUT               // Enable separate sub out channel on I2S_NUM_0 (see txSubHandle in AudioIO) - requires wiring to separate DAC input and additional I2S channel init
+//#define USING_OUTPUT_GUARD          // Enable output guard to mute audio and reset module state on NaN/Inf detection (may slightly decrease performance, but prevents runaway DAC output)
 //#define USE_MASTER_MODE
 
 // ============================================================================
@@ -203,11 +200,12 @@
 // Misc Configs
 // ============================================================================
 
-#define USING_DISPLAY
-#define USING_BATTERY_MON
-#define DISABLE_PERF_LOG
-//#define ONLY_SERIAL
+//#define USING_DISPLAY
+//#define USING_BATTERY_MON
+//#define DISABLE_PERF_LOG
+#define ONLY_SERIAL
 #define USE_BUILTIN_SERIAL
+//#define SET_WIFI_ON_AS_DEFAULT
 
 #define AUTO_SHUTDOWN_TIMER_MS 1800000 // 30min
 #define SHUTDOWN_COUNTDOWN_MS 5000 // 5s

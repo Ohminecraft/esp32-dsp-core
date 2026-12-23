@@ -67,6 +67,10 @@ public:
     const char* getName() const override { return "DRC"; }
     uint8_t getModuleId() const override { return _moduleId; }
     void    setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DRC
+    int     latencySamples() const override {
+        const DRCBand& b = _bands[getNumBands() == 1 ? 0 : 1];   // multi-band: all bands share one delay
+        return b.laDelayBuf ? b.lookaheadSamples : 0;
+    }
 
     // ── Mode & Crossover ─────────────────────────────────────────────
     void setMode(DRCMode mode);
@@ -105,11 +109,14 @@ private:
     // LR4/QCTRL: 2 cascaded biquads per path
     Biquad _xoverLp[DRC_MAX_CROSSOVERS][2];  // LP stages [crossover][stage]
     Biquad _xoverHp[DRC_MAX_CROSSOVERS][2];  // HP stages [crossover][stage]
+    Biquad _apComp;                          // LR4 3-band: all-pass on the low band
 
     // ── Sub-band buffer pointers (mapped from SharedScratchpad) ────────
     float* _subBandPtr[DRC_MAX_BANDS - 1] = {nullptr, nullptr, nullptr};
 
     void recalcBand(uint8_t band);
+    void updateLookahead();
+    void flushDelay(DRCBand& b);
     void designCrossover(uint8_t idx);
     int  getNumBands() const;       // number of bands from mode (1, 2, or 3)
     void applyBandDRC(DRCBand& b, float* buf, size_t numSamples);

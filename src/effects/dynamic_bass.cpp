@@ -275,7 +275,7 @@ void IRAM_ATTR DynamicBass::process(float* __restrict samples, size_t numSamples
         // ── 6. Headroom guard (linked across channels) ───────────────────────
         guard = headroom_guard_step(guard, scaleNeeded, guardRel);
         for (int ch = 0; ch < nch; ch++) {
-            samples[base + ch] = sat_float(xd[ch] + guard * inc[ch]);
+            samples[base + ch] = xd[ch] + guard * inc[ch];
         }
     }
 

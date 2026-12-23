@@ -1,0 +1,84 @@
+/** @file log_stream.cpp */
+#include "log_stream.h"
+#include "uart_protocol.h"
+#include "../effects/dsp_pipeline.h"
+#include "../utils/log_buffer.h"
+#include <Arduino.h>
+#include <stdarg.h>
+#include <stdio.h>
+
+static constexpr uint32_t LOG_EXPIRE_MS = 10000;   // app stopped asking (closed / unplugged)
+static constexpr uint32_t LOG_SEND_MS   = 15;      // one 64-byte frame per period: ~4 KB/s, well inside 115200 baud
+static constexpr uint32_t PROF_MS       = 2000;
+
+static volatile bool     s_stream = false, s_profile = false;
+static volatile uint32_t s_lastCtrlMs = 0;
+
+void logStreamControl(const uint8_t* data, uint16_t len) {
+    s_stream     = (len >= 1) && data[0] != 0;
+    s_profile    = s_stream && (len >= 2) && data[1] != 0;
+    s_lastCtrlMs = millis();
+}
+
+void logStreamReportCapability(UartProtocol& uart) {
+    uart.sendFrame(CMD_LOG_DATA, MODULE_ID_SYSTEM, nullptr, 0);
+}
+
+static void profLine(const char* fmt, ...) {
+    char b[128];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    if (n > 0) logPush(b, ((size_t)n < sizeof(b)) ? (size_t)n : sizeof(b) - 1);
+}
+
+static void profModule(const char* chain, DspModule& m, float budget, uint32_t frameLen) {
+    const uint32_t n = m.profN, sum = m.profSum, mx = m.profMax;
+    m.profN = 0; m.profSum = 0; m.profMax = 0;       // the audio task may add in between: one sample of error
+    if (n == 0 || frameLen == 0) return;
+    const float avg = (float)sum / (float)n;
+    profLine("[PROF] %-4s %-18.18s 0x%02X  avg %5.1f%%  max %5.1f%%  %5.0f cyc/smp\n", chain, m.getName(), m.getModuleId(),
+             100.0f * avg / budget, 100.0f * (float)mx / budget, avg / (float)frameLen);
+}
+
+static void profReport(DspPipeline& pl, uint32_t fs) {
+    const uint32_t frameLen = pl.getProfFrameLen();
+    if (fs == 0 || frameLen == 0) { profLine("[PROF] no audio running\n"); return; }
+    const uint32_t mhz    = ESP.getCpuFreqMHz();
+    const float    budget = (float)frameLen / (float)fs * (float)mhz * 1.0e6f;   // cycles per frame
+
+    profLine("[PROF] fs=%lu frame=%lu cpu=%luMHz budget=%.0fus (%.0f cyc/smp)\n", (unsigned long)fs,
+             (unsigned long)frameLen, (unsigned long)mhz, (double)(budget / (float)mhz), (double)(budget / (float)frameLen));
+    profModule("main", pl.profMainTotal(), budget, frameLen);
+    for (size_t i = 0; i < pl.getChainLength(); i++) profModule(" -", *pl.getChain()[i], budget, frameLen);
+#ifdef USING_SUB_OUT
+    profModule("sub", pl.profSubTotal(), budget, frameLen);
+    for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(" -", *pl.getSubChain()[i], budget, frameLen);
+#endif
+}
+
+void logStreamPoll(UartProtocol& uart, DspPipeline& pipeline, uint32_t sampleRate) {
+    const uint32_t now = millis();
+    if (s_stream && (uint32_t)(now - s_lastCtrlMs) > LOG_EXPIRE_MS) { s_stream = false; s_profile = false; }
+    pipeline.setProfiling(s_profile);
+    if (!s_stream) return;
+
+    static uint32_t lastSend = 0, lastProf = 0;
+    if (s_profile && now - lastProf >= PROF_MS) {
+        lastProf = now;
+        profReport(pipeline, sampleRate);
+    }
+    if (now - lastSend >= LOG_SEND_MS && uart.txReady()) {   // Wi-Fi slower than the log: keep it in the ring
+        lastSend = now;
+        const uint32_t dropped = logTakeDropped();
+        if (dropped) {
+            char b[64];
+            const int n = snprintf(b, sizeof(b), "\n[LOG] ... %lu bytes dropped\n", (unsigned long)dropped);
+            uart.sendFrame(CMD_LOG_DATA, MODULE_ID_SYSTEM, (const uint8_t*)b, (uint16_t)n);
+        }
+        uint8_t chunk[UART_MAX_DATA_LEN];
+        const size_t n = logPop(chunk, sizeof(chunk));
+        if (n) uart.sendFrame(CMD_LOG_DATA, MODULE_ID_SYSTEM, chunk, (uint16_t)n);
+    }
+}

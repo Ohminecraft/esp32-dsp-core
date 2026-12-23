@@ -400,7 +400,7 @@ void PresetManager::saveDefault(uint8_t slot) {
 #ifdef USING_SUB_OUT
 
 struct SubPresetData {
-    uint8_t  en_mask;        // DspPipeline::getSubEnableMask(): bit0 SubGain (output on), bit1 DynBass, bit2 EQ, bit3 DynEQ, bit4 DRC, bit5 VirtualBass
+    uint8_t  en_mask;
     uint8_t  mute;
     int16_t  gain_db_q88;
 
@@ -748,6 +748,16 @@ bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
     nvs_handle_t nvssave;
     nvs_open_from_partition("nvs2", key.c_str(), NVS_READWRITE, &nvssave);
     nvs_set_blob(nvssave, "blob", &pd, sizeof(PresetData));
+    {
+        uint8_t ord[16];                                    // chain order (module IDs of the movable slots), see DspPipeline::setChainOrder
+        const size_t on = pipeline.getChainOrder(ord, sizeof(ord));
+        nvs_set_blob(nvssave, "order", ord, on);
+#ifdef USING_SUB_OUT
+        uint8_t sord[8];
+        const size_t son = pipeline.getSubChainOrder(sord, sizeof(sord));
+        nvs_set_blob(nvssave, "suborder", sord, son);
+#endif
+    }
 
 #ifdef USING_SUB_OUT
     {
@@ -897,21 +907,41 @@ void PresetManager::applyPresetData(const PresetData& pd, DspPipeline& pipeline)
     pipeline.applyEnableMask(pd.en_mask);
 }
 
+bool PresetManager::readOrder(uint8_t slot, uint8_t* ids, size_t cap, size_t& n, const char* orderKey) {
+    n = 0;
+    if (slot >= MAX_PRESET_SLOTS) return false;
+    String key = getSlotKey(slot);
+    nvs_handle_t h;
+    if (nvs_open_from_partition("nvs2", key.c_str(), NVS_READONLY, &h) != ESP_OK) return false;
+    size_t len = cap;
+    esp_err_t e = nvs_get_blob(h, orderKey, ids, &len);
+    nvs_close(h);
+    if (e != ESP_OK || len == 0) return false;
+    n = len;
+    return true;
+}
+
 bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline,
                                PresetPostApplyFn post, void* postCtx, bool viaQueue) {
     // NVS read stays on the caller's (non-RT) task.
     static PresetData pd;
     if (!readSlot(slot, pd)) return false;
+    uint8_t ord[16]; size_t ordN = 0;
+    const bool hasOrder = readOrder(slot, ord, sizeof(ord), ordN);   // no key (older slot) -> factory order
 #ifdef USING_SUB_OUT
     static SubPresetData sd;
     const bool hasSub = readSub(slot, sd);
+    uint8_t sord[8]; size_t sordN = 0;
+    const bool hasSubOrder = readOrder(slot, sord, sizeof(sord), sordN, "suborder");
 #endif
 
     // Everything that touches live DSP state runs on the audio task (when it is alive),
     // between two frames, as ONE job so the preset appears atomically.
     auto job = [&]() {
+        if (!(hasOrder && pipeline.setChainOrder(ord, ordN))) pipeline.resetChainOrder();
         applyPresetData(pd, pipeline);
 #ifdef USING_SUB_OUT
+        if (!(hasSubOrder && pipeline.setSubChainOrder(sord, sordN))) pipeline.resetSubChainOrder();
         if (hasSub) applySub(sd, pipeline);
         else        applySubNone(pipeline);
 #endif

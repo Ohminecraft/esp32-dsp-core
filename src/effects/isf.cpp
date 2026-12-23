@@ -10,12 +10,13 @@
  *   5. If blend == 0: only process filter A  (fast path)
  *      If blend >  0: process A and B in parallel, lerp output
  *   6. Apply pregain (interpolated between A and B pregains)
- *   7. NaN guard + hard clip output
+ *   7. NaN guard (no clipping here: the output stage clamps)
  */
 
 #include "isf.h"
 #include "../utils/psram.h"
 #include "dsp_pipeline.h"
+#include "helper/stereo_delay.h"
 #include <math.h>
 
 #ifndef M_PI
@@ -33,8 +34,17 @@ void IndexSelectableFilter::init(int32_t sampleRate, int32_t numChannels) {
 
     setRmsWindowMs(_rmsMs);
     setSlewMs(_slewMs);
-    if (_laFeedBuf == nullptr)
-        _laFeedBuf = (float*)PSRAM_MALLOC((ISF_LOOKAHEAD_MAX + 1) * sizeof(float));
+
+    // The preset EQ objects are DspModules of their own that nobody else initialises: give them
+    // the sample rate and recompute their coefficients (their init() would also wipe the params).
+    for (auto& p : _presets) {
+        p.filters.DspModule::init(sampleRate, numChannels);
+        for (int b = 0; b < MAX_EQ_BANDS; b++)
+            p.filters.setBand(b, p.filters.getBandParams(b));
+    }
+
+    if (_laDelayBuf == nullptr)
+        _laDelayBuf = (float*)PSRAM_MALLOC((ISF_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
     if (_lookaheadMs <= 0.0f) {
         _lookaheadSamples = 0;
     } else {
@@ -61,7 +71,7 @@ void IndexSelectableFilter::init(int32_t sampleRate, int32_t numChannels) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void IndexSelectableFilter::reset() {
-    if (_laFeedBuf) memset(_laFeedBuf, 0, (ISF_LOOKAHEAD_MAX + 1) * sizeof(float));
+    if (_laDelayBuf) memset(_laDelayBuf, 0, (ISF_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
     _laWriteIdx = 0;
     memset(_stateA, 0, sizeof(_stateA));
     memset(_stateB, 0, sizeof(_stateB));
@@ -102,10 +112,10 @@ void IndexSelectableFilter::setLookahead(float ms) {
     } else {
         int s = (int)(_lookaheadMs * 0.001f * (float)_sampleRate + 0.5f);
         _lookaheadSamples = (s > ISF_LOOKAHEAD_MAX) ? ISF_LOOKAHEAD_MAX : s;
-        if (_laFeedBuf == nullptr)
-            _laFeedBuf = (float*)PSRAM_MALLOC((ISF_LOOKAHEAD_MAX + 1) * sizeof(float));
+        if (_laDelayBuf == nullptr)
+            _laDelayBuf = (float*)PSRAM_MALLOC((ISF_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
     }
-    if (_laFeedBuf) memset(_laFeedBuf, 0, (ISF_LOOKAHEAD_MAX + 1) * sizeof(float));
+    if (_laDelayBuf) memset(_laDelayBuf, 0, (ISF_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
     _laWriteIdx = 0;
 }
 
@@ -175,12 +185,7 @@ void IRAM_ATTR IndexSelectableFilter::applyPreset(
     float* __restrict bufR,
     size_t numSamples)
 {   
-    if (preset.filters._pregain != 1.0f) {
-        for (int i = 0; i < numSamples; i++) {
-            bufL[i] *= preset.filters._pregain;
-            bufR[i] *= preset.filters._pregain;
-        }
-    }
+    // Preset pregain is applied once, by the per-sample ramp in process().
     for (int b = 0; b < MAX_EQ_BANDS; b++) {
         if (!preset.filters.getBandParams(b).enabled) continue;
         Biquad filter = preset.filters._filters[b];
@@ -207,33 +212,15 @@ void IRAM_ATTR IndexSelectableFilter::process(
         _currentLevelDb = levelDb;
     } else {
         // Frame-level energy: accumulate squared mono sum
-        // Với lookahead: push từng sample vào feed buffer,
-        // đọc sample cũ hơn N ms để feed vào _rmsSq.
         float frameSumSq = 0.0f;
-        if (_lookaheadSamples > 0 && _laFeedBuf != nullptr) {
-            const int bufSz = ISF_LOOKAHEAD_MAX + 1;
-            int wIdx = _laWriteIdx;
+        if (_numChannels > 1) {
             for (size_t i = 0; i < numSamples; i++) {
-                float mono = (_numChannels > 1)
-                    ? 0.5f * (samples[i * 2] + samples[i * 2 + 1])
-                    : samples[i];
-                _laFeedBuf[wIdx] = mono * mono;
-                int rIdx = wIdx - _lookaheadSamples;
-                if (rIdx < 0) rIdx += bufSz;
-                frameSumSq += _laFeedBuf[rIdx];
-                if (++wIdx >= bufSz) wIdx = 0;
+                float mono = 0.5f * (samples[i * 2] + samples[i * 2 + 1]);
+                frameSumSq += mono * mono;
             }
-            _laWriteIdx = wIdx;
         } else {
-            if (_numChannels > 1) {
-                for (size_t i = 0; i < numSamples; i++) {
-                    float mono = 0.5f * (samples[i * 2] + samples[i * 2 + 1]);
-                    frameSumSq += mono * mono;
-                }
-            } else {
-                for (size_t i = 0; i < numSamples; i++) {
-                    frameSumSq += samples[i] * samples[i];
-                }
+            for (size_t i = 0; i < numSamples; i++) {
+                frameSumSq += samples[i] * samples[i];
             }
         }
         float frameMeanSq = frameSumSq / (float)numSamples;
@@ -244,6 +231,12 @@ void IRAM_ATTR IndexSelectableFilter::process(
         _rmsSq = _rmsSq + frameCoeff * (frameMeanSq - _rmsSq);
         _currentLevelDb = fast_energy_sq_to_db(_rmsSq);
         levelDb = _currentLevelDb;
+    }
+
+    // Lookahead: delay the audio; the level above was measured on the undelayed signal.
+    if (_lookaheadSamples > 0 && _laDelayBuf != nullptr) {
+        stereoDelayInPlace(samples, numSamples, _numChannels, _laDelayBuf,
+                           ISF_LOOKAHEAD_MAX + 1, _lookaheadSamples, _laWriteIdx);
     }
 
     // ── 2. Slew index toward target ───────────────────────────────────────────
@@ -455,23 +448,25 @@ void IRAM_ATTR IndexSelectableFilter::process(
         }
     }
 
-    // ── 8. Reinterleave + NaN guard + hard clip ───────────────────────────────
+    // ── 8. Reinterleave + NaN guard (no clipping here: the output stage clamps) ──
+    bool bad = false;
     if (_numChannels > 1) {
         for (size_t i = 0; i < numSamples; i++) {
             float l = bufL[i];
             float r = bufR[i];
             if (!isfinite(l) || !isfinite(r)) {
-                reset();
+                bad = true;
                 l = r = 0.0f;
             }
-            samples[i * 2]     = sat_float(l);
-            samples[i * 2 + 1] = sat_float(r);
+            samples[i * 2]     = l;
+            samples[i * 2 + 1] = r;
         }
     } else {
         for (size_t i = 0; i < numSamples; i++) {
             float v = bufL[i];
-            if (!isfinite(v)) { reset(); v = 0.0f; }
-            samples[i] = sat_float(v);
+            if (!isfinite(v)) { bad = true; v = 0.0f; }
+            samples[i] = v;
         }
     }
+    if (bad) reset();   // once per frame, not once per bad sample
 }

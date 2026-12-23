@@ -12,6 +12,7 @@
 #include "../../effects/dsp_pipeline.h"
 #include "../../control/param/preset_manager.h"
 #include "../../utils/debug_log.h"
+#include "../bt_at.h"
 #include "battery_monitor.h"
 #include "assets/Century751BT_12pt_GFX.h"
 #include "assets/icon.h"
@@ -41,25 +42,77 @@ struct ModuleEntry {
     bool            isIsf;
 };
 
-static const ModuleEntry MODULE_LIST[] = {
-    { DisplayModuleID::PRE_GAIN,          "Pre Gain",          false, false, false, false },
-    { DisplayModuleID::COMPANDER,         "Compander",         false, false, false, false },
-    { DisplayModuleID::EXCITER,           "Exciter",           false, false, false, false },
-    { DisplayModuleID::DYNAMIC_BASS,      "Dynamic Bass",      false, false, false, false },
-    { DisplayModuleID::VIRTUAL_BASS,      "Virtual Bass",      false, false, false, false },
-    { DisplayModuleID::DYNAMIC_EQ_THRESH, "DynEQ Thresholds",  false, false, false, false },
-    { DisplayModuleID::DYNAMIC_EQ_LOW,    "DynEQ - Low",       true,  true,  false, false },
-    { DisplayModuleID::DYNAMIC_EQ_HIGH,   "DynEQ - High",      true,  true,  false, false },
-    { DisplayModuleID::EQ1,               "EQ 1",              true,  true,  false, false },
-    { DisplayModuleID::EQ2,               "EQ 2",              true,  true,  false, false },
-    { DisplayModuleID::LEFT_EQ,           "Left EQ",           true,  true,  false, false },
-    { DisplayModuleID::RIGHT_EQ,          "Right EQ",          true,  true,  false, false },
-    { DisplayModuleID::ISF1,              "ISF EQ 1",          true,  true,  false, true  },
-    { DisplayModuleID::ISF2,              "ISF EQ 2",          true,  true,  false, true  },
-    { DisplayModuleID::DRC,               "DRC",               true,  false, true,  false },
+#define MODULE_LIST_ROWS \
+    { DisplayModuleID::PRE_GAIN,          "Pre Gain",          false, false, false, false }, \
+    { DisplayModuleID::COMPANDER,         "Compander",         false, false, false, false }, \
+    { DisplayModuleID::EXCITER,           "Exciter",           false, false, false, false }, \
+    { DisplayModuleID::DYNAMIC_BASS,      "Dynamic Bass",      false, false, false, false }, \
+    { DisplayModuleID::VIRTUAL_BASS,      "Virtual Bass",      false, false, false, false }, \
+    { DisplayModuleID::DYNAMIC_EQ_THRESH, "DynEQ Thresholds",  false, false, false, false }, \
+    { DisplayModuleID::DYNAMIC_EQ_LOW,    "DynEQ - Low",       true,  true,  false, false }, \
+    { DisplayModuleID::DYNAMIC_EQ_HIGH,   "DynEQ - High",      true,  true,  false, false }, \
+    { DisplayModuleID::EQ1,               "EQ 1",              true,  true,  false, false }, \
+    { DisplayModuleID::EQ2,               "EQ 2",              true,  true,  false, false }, \
+    { DisplayModuleID::LEFT_EQ,           "Left EQ",           true,  true,  false, false }, \
+    { DisplayModuleID::RIGHT_EQ,          "Right EQ",          true,  true,  false, false }, \
+    { DisplayModuleID::ISF1,              "ISF EQ 1",          true,  true,  false, true  }, \
+    { DisplayModuleID::ISF2,              "ISF EQ 2",          true,  true,  false, true  }, \
+    { DisplayModuleID::DRC,               "DRC",               true,  false, true,  false }, \
     { DisplayModuleID::POST_GAIN,         "Post Gain",         false, false, false, false },
-};
-static constexpr uint8_t MODULE_COUNT = sizeof(MODULE_LIST) / sizeof(MODULE_LIST[0]);
+static const ModuleEntry MODULE_LIST_DEFAULT[] = { MODULE_LIST_ROWS };
+static constexpr uint8_t MODULE_COUNT = sizeof(MODULE_LIST_DEFAULT) / sizeof(MODULE_LIST_DEFAULT[0]);
+// The list the DSP menu shows. It follows the order of the effects chain set from the app (the display cannot change it):
+// rebuilt by syncModuleOrder() whenever DspPipeline::getChainOrderVersion() changes.
+static ModuleEntry MODULE_LIST[] = { MODULE_LIST_ROWS };
+static uint32_t s_moduleOrderVer = 0xFFFFFFFFu;
+
+static uint8_t chainIdOf(DisplayModuleID id) {
+    switch (id) {
+    case DisplayModuleID::PRE_GAIN:          return MODULE_ID_PRE_GAIN;
+    case DisplayModuleID::COMPANDER:         return MODULE_ID_COMPANDER;
+    case DisplayModuleID::EXCITER:           return MODULE_ID_EXCITER;
+    case DisplayModuleID::DYNAMIC_BASS:      return MODULE_ID_DYNAMIC_BASS;
+    case DisplayModuleID::VIRTUAL_BASS:      return MODULE_ID_VIRTUAL_BASS;
+    case DisplayModuleID::DYNAMIC_EQ_THRESH:
+    case DisplayModuleID::DYNAMIC_EQ_LOW:
+    case DisplayModuleID::DYNAMIC_EQ_HIGH:   return MODULE_ID_DYNAMIC_EQ;
+    case DisplayModuleID::EQ1:               return MODULE_ID_EQ_DSP_1;
+    case DisplayModuleID::EQ2:               return MODULE_ID_EQ_DSP_2;
+    case DisplayModuleID::LEFT_EQ:
+    case DisplayModuleID::RIGHT_EQ:          return MODULE_ID_LEFTRIGHT_EQ;
+    case DisplayModuleID::ISF1:              return MODULE_ID_ISF_1;
+    case DisplayModuleID::ISF2:              return MODULE_ID_ISF_2;
+    case DisplayModuleID::DRC:               return MODULE_ID_DRC;
+    case DisplayModuleID::POST_GAIN:         return MODULE_ID_POST_GAIN;
+    default:                                 return 0;
+    }
+}
+
+// Sort the menu rows by the position of their module in the chain (stable). A row whose module is not in the main chain
+// (ISF 2 when it runs in the sub chain) stays right after the row before it.
+static void syncModuleOrder(DspPipeline* pl) {
+    if (!pl) return;
+    const uint32_t v = pl->getChainOrderVersion();
+    if ((v & 1u) || v == s_moduleOrderVer) return;          // reorder in progress / nothing new
+    int key[MODULE_COUNT];
+    int prev = -1;
+    for (uint8_t i = 0; i < MODULE_COUNT; i++) {
+        int p = pl->getChainPos(chainIdOf(MODULE_LIST_DEFAULT[i].id));
+        if (p < 0) p = prev;
+        key[i] = prev = p;
+    }
+    ModuleEntry out[MODULE_COUNT];
+    bool used[MODULE_COUNT] = {};
+    for (uint8_t k = 0; k < MODULE_COUNT; k++) {            // selection of the smallest key, ties keep the default order
+        int best = -1;
+        for (uint8_t i = 0; i < MODULE_COUNT; i++) if (!used[i] && (best < 0 || key[i] < key[best])) best = i;
+        used[best] = true;
+        out[k] = MODULE_LIST_DEFAULT[best];
+    }
+    if (pl->getChainOrderVersion() != v) return;            // changed while sorting: try again on the next tick
+    memcpy(MODULE_LIST, out, sizeof(out));
+    s_moduleOrderVer = v;
+}
 static constexpr uint8_t DSP_LIST_PRESET_SAVE_IDX = MAX_PRESET_SLOTS;
 static constexpr uint8_t DSP_LIST_MODULE_START_IDX = MAX_PRESET_SLOTS + 1;
 
@@ -480,9 +533,7 @@ void Display::init() {
         ledcWrite(TFT_BACKLIGHT_PIN, 255);        // Full brightness on init
     #endif
 
-    #ifdef USING_AT_COMMAND_FOR_BT
-    Serial2.begin(AT_CMD_BAUD, SERIAL_8N1, AT_RX_PIN, AT_TX_PIN);
-    #else
+    #ifndef USING_AT_COMMAND_FOR_BT
     pinMode(TRIGGER_BT_KICK_GPIO_PIN, OUTPUT);
     pinMode(TRIGGER_VOL_UP_GPIO_PIN, OUTPUT);
     pinMode(TRIGGER_VOL_DOWN_GPIO_PIN, OUTPUT);
@@ -515,6 +566,7 @@ void Display::init() {
 
 void Display::setPipeline(DspPipeline* pipeline, PresetManager* presetMgr) {
     _pipeline  = pipeline;
+    syncModuleOrder(_pipeline);
     _presetMgr = presetMgr;
     if (_presetMgr && _presetMgr->hasMainMenuParam()) {
         _presetMgr->loadMainMenuParam(&_mmparam);
@@ -609,6 +661,7 @@ NavEntry& Display::currentNav() { return _navStack[_navTop]; }
 ScreenID  Display::currentScreen() const { return _navStack[_navTop].screen; }
 
 void Display::update(EncoderEvent enc) {
+    syncModuleOrder(_pipeline);    // the DSP menu follows the chain order set from the app
     if (g_timerShutdownTriggered) {
         _powerOffUserRequest = true;
         _powerOffScreenActive = true;

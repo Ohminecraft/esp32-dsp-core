@@ -16,6 +16,7 @@
 import { store } from './store.js';
 import { EQGraph } from './eq-graph.js';
 import { DRCGraph } from './drc-graph.js';
+import { registerOutTab, addOutTabView, setOutTabPresent, getActiveOutTab } from './out-tabs.js';
 import {
     MODULE, CMD,
     buildFrame, buildEnableModule, buildDisableModule,
@@ -32,7 +33,7 @@ const makeDrcBand = () => ({ threshold: -15, ratio: 4, attackMs: 5, releaseMs: 5
 
 export const sub = {
     present: false,
-    enabled: { gain: false, dynBass: false, vBass: false, eq: false, dynEq: false, drc: false },
+    enabled: { gain: false, dynBass: false, vBass: false, eq: false, dynEq: false, drc: false, isf: false },
     gain: { db: 0, mute: false },
     dynBass: { cutoff: 80, gainBoost: 6, enhanced: 0, boostThr: -24, neutralThr: -16, clipThr: -8,
                clipAttack: 5, clipRelease: 200, lookahead: 0 },
@@ -47,8 +48,7 @@ export const sub = {
 
 let sendFn = async () => {};
 let root = null;           // #sub-list
-let tabBar = null;
-let activeView = 'main';
+let gainRoot = null;       // #sub-gain-list: the Sub Post Gain / master switch, shown on the Main tab
 let meterTimer = null;
 const debounce = {};
 
@@ -60,22 +60,17 @@ export function initSubOut(api) {
     const list = document.getElementById('modules-list');
     if (!main || !list) return;
 
-    tabBar = document.createElement('div');
-    tabBar.id = 'out-tabs';
-    tabBar.className = 'out-tabs';
-    tabBar.style.display = 'none';
-    tabBar.innerHTML = '<button class="out-tab active" data-view="main">Main Out</button>' +
-                       '<button class="out-tab" data-view="sub">Sub Out</button>';
-    tabBar.addEventListener('click', (e) => {
-        const b = e.target.closest('.out-tab');
-        if (b) showView(b.dataset.view);
-    });
-    main.insertBefore(tabBar, list);
-
     root = document.createElement('div');
     root.id = 'sub-list';
     root.style.display = 'none';
     main.appendChild(root);
+    registerOutTab('sub', 'Sub Out', root, () => { renderSub(); });
+
+    // "Post Gain — Sub" (the Sub Output master switch + gain) sits on the Main tab next to the L/R Post Gain
+    gainRoot = document.createElement('div');
+    gainRoot.id = 'sub-gain-list';
+    main.appendChild(gainRoot);
+    addOutTabView('main', gainRoot);
 
     store.on('state:loaded', () => { renderSub(); });
     // Edits made on a sub EQ graph (drag / wheel / double-click): send the band and keep the band list in sync
@@ -86,6 +81,7 @@ export function initSubOut(api) {
 /** Called on (re)connect: forget the sub chain until the firmware reports it again. */
 export function resetSub() {
     sub.present = false;
+    subOrder = null;
     clearSubState();
     renderSub();
 }
@@ -94,10 +90,25 @@ export function resetSub() {
 // describe some of them) but keep the tab where it is.
 export function prepareSubSync() { clearSubState(); }
 
+/** True once the firmware has reported a sub chain (so ISF 2 and the Sub Post Gain live there). */
+export function isSubPresent() { return sub.present; }
+
+// Order of the sub modules as the chain editor / firmware reports it (module IDs, movable slots only)
+let subOrder = null;
+export function setSubOrder(ids) { subOrder = Array.from(ids); applySubOrder(); }
+function applySubOrder() {
+    if (!root || !subOrder) return;
+    const pos = new Map(subOrder.map((id, i) => [id, i]));
+    const accs = [...root.querySelectorAll(':scope > .accordion')];
+    const p = (a) => { const v = pos.get(parseInt(a.dataset.mod, 10)); return v === undefined ? 999 : v; };
+    accs.map((a, i) => ({ a, i })).sort((x, y) => (p(x.a) - p(y.a)) || (x.i - y.i)).forEach(x => root.appendChild(x.a));   // appendChild keeps open panels and graphs
+}
+
 // Like the main app on a preset change (every module switched off, then the state dump fills it in):
 // forget EVERY sub value so nothing from the previous preset can survive if the dump omits it.
 function clearSubState() {
-    Object.assign(sub.enabled, { gain: false, dynBass: false, vBass: false, eq: false, dynEq: false, drc: false });
+    Object.assign(sub.enabled, { gain: false, dynBass: false, vBass: false, eq: false, dynEq: false, drc: false, isf: false });
+    if (sub.present) store.setModuleEnabled(MODULE.ISF_2, false);   // ISF 2 runs in the sub chain on this firmware
     Object.assign(sub.gain, { db: 0, mute: false });
     Object.assign(sub.dynBass, { cutoff: 60, gainBoost: 6, enhanced: 0, boostThr: -24, neutralThr: -16, clipThr: -8,
                                  clipAttack: 5, clipRelease: 200, lookahead: 0 });
@@ -159,7 +170,8 @@ export function handleSubFrame(frame) {
             if (d.length === 1) {
                 sub.present = true;
                 const m = d[0];
-                sub.enabled = { gain: !!(m & 1), dynBass: !!(m & 2), eq: !!(m & 4), dynEq: !!(m & 8), drc: !!(m & 16), vBass: !!(m & 32) };
+                sub.enabled = { gain: !!(m & 1), dynBass: !!(m & 2), eq: !!(m & 4), dynEq: !!(m & 8), drc: !!(m & 16), vBass: !!(m & 32), isf: !!(m & 64) };
+                store.setModuleEnabled(MODULE.ISF_2, sub.enabled.isf);   // ISF 2 is module 0x0C: the main app's accordion reads store.modules
                 syncSwitches();
             }
             break;
@@ -627,21 +639,34 @@ function buildDrcBody(body) {
 
 export function renderSub() {
     if (!root) return;
-    tabBar.style.display = sub.present ? '' : 'none';
-    if (!sub.present) { if (activeView === 'sub') showView('main'); return; }
+    setOutTabPresent('sub', sub.present);
+    setPostGainTitle();
+    if (!sub.present) { if (gainRoot) gainRoot.innerHTML = ''; return; }
 
-    root.querySelectorAll('.accordion.open').forEach(a => openSections.add(a.dataset.sec));
-    root.querySelectorAll('.accordion:not(.open)').forEach(a => openSections.delete(a.dataset.sec));
+    // ISF 2 is built by the main app (same panel and graph as ISF 1) and adopted here
+    const isfAcc = document.querySelector('.accordion[data-module-id="' + MODULE.ISF_2 + '"]');
+    const all = [root, gainRoot].filter(Boolean);
+    all.forEach(r => r.querySelectorAll('.accordion.open').forEach(a => { if (a.dataset.sec) openSections.add(a.dataset.sec); }));
+    all.forEach(r => r.querySelectorAll('.accordion:not(.open)').forEach(a => { if (a.dataset.sec) openSections.delete(a.dataset.sec); }));
     destroyGraphs();
     root.innerHTML = '';
-    root.appendChild(section('Sub Output', '🔈', MODULE.SUB_GAIN, 'gain', 'gain', buildGainBody));
+    gainRoot.innerHTML = '';
+    gainRoot.appendChild(section('Post Gain — Sub', '🎚️', MODULE.SUB_GAIN, 'gain', 'gain', buildGainBody));
     root.appendChild(section('Dynamic Bass', '🔊', MODULE.SUB_DYNAMIC_BASS, 'dynBass', 'dynbass', buildDynBassBody));
     root.appendChild(section('Virtual Bass', '🎶', MODULE.SUB_VIRTUAL_BASS, 'vBass', 'vbass', buildVBassBody));
     root.appendChild(section('Parametric EQ', '📈', MODULE.SUB_EQ, 'eq', 'eq', buildEqBody));
     root.appendChild(section('Dynamic EQ — Thresholds', '⚡', MODULE.SUB_DYNAMIC_EQ, 'dynEq', 'deqt', buildDynEqThreshBody));
     root.appendChild(section('Dynamic EQ — Low', '🔉', MODULE.SUB_DYNAMIC_EQ, 'dynEq', 'deql', buildDynEqLowBody));
     root.appendChild(section('Dynamic EQ — High', '🔊', MODULE.SUB_DYNAMIC_EQ, 'dynEq', 'deqh', buildDynEqHighBody));
+    if (isfAcc) {
+        isfAcc.dataset.mod = String(MODULE.ISF_2);
+        isfAcc.dataset.group = 'sub';
+        const t = isfAcc.querySelector('.acc-title');
+        if (t) t.textContent = '🎛️  ISF EQ';
+        root.appendChild(isfAcc);
+    }
     root.appendChild(section('Dynamic Range Compression', '🛡️', MODULE.SUB_DRC, 'drc', 'drc', buildDrcBody));
+    applySubOrder();
     syncSwitches();
     paintMeters();
 }
@@ -654,24 +679,23 @@ function syncSwitches() {
     if (!root) return;
     const masterOn = !!sub.enabled.gain;
     root.classList.toggle('sub-off', !masterOn);
-    root.querySelectorAll('.accordion').forEach(acc => {
+    [root, gainRoot].filter(Boolean).forEach(r => r.querySelectorAll('.accordion').forEach(acc => {
         const mod = parseInt(acc.dataset.mod, 10);
         const t = acc.querySelector('.acc-toggle');
         if (t) {
-            t.checked = !!sub.enabled[SW_KEY[mod]];
+            // ISF 2 is a main-app accordion: its switch state lives in store.modules (kept in step with the sub mask)
+            t.checked = mod === MODULE.ISF_2 ? !!(store.modules[MODULE.ISF_2] && store.modules[MODULE.ISF_2].enabled)
+                                             : !!sub.enabled[SW_KEY[mod]];
             t.disabled = mod !== MODULE.SUB_GAIN && !masterOn;
         }
         if (mod !== MODULE.SUB_GAIN && !masterOn) acc.classList.remove('open');
-    });
+    }));
 }
 
-function showView(view) {
-    activeView = view;
-    const list = document.getElementById('modules-list');
-    if (list) list.style.display = view === 'main' ? '' : 'none';
-    if (root) root.style.display = view === 'sub' ? '' : 'none';
-    tabBar.querySelectorAll('.out-tab').forEach(b => b.classList.toggle('active', b.dataset.view === view));
-    if (view === 'sub') renderSub();
+// With a sub output the Main tab has two Post Gains: the stereo one (Left/Right) and the Sub one
+function setPostGainTitle() {
+    const t = document.querySelector('#modules-list .accordion[data-module-id="' + MODULE.POST_GAIN + '"] .acc-title');
+    if (t) t.textContent = sub.present ? '🎚️  Post Gain — Left/Right' : '🎚️  Post Gain';
 }
 
 // ─── Meters (same behaviour as the main app's renderDynBassMeter / renderDynEqMeter / renderDrcMeter) ──
@@ -723,7 +747,7 @@ function paintMeters() {
 }
 
 function pollMeters() {
-    if (activeView !== 'sub' || !sub.present || !sub.enabled.gain) return;
+    if (getActiveOutTab() !== 'sub' || !sub.present || !sub.enabled.gain) return;
     if (sub.enabled.dynBass) sendFn(buildGetModuleMeter(MODULE.SUB_DYNAMIC_BASS));
     if (sub.enabled.dynEq)   sendFn(buildGetModuleMeter(MODULE.SUB_DYNAMIC_EQ));
     if (sub.enabled.drc)     sendFn(buildGetModuleMeter(MODULE.SUB_DRC));

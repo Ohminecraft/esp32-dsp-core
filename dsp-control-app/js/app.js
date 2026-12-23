@@ -20,7 +20,10 @@ import {
 } from './protocol.js';
 import { EQGraph } from './eq-graph.js';
 import { DRCGraph } from './drc-graph.js';
-import { initSubOut, handleSubFrame, resetSub, prepareSubSync } from './sub-out.js';
+import { initSubOut, handleSubFrame, resetSub, prepareSubSync, isSubPresent, setSubOrder } from './sub-out.js';
+import { initBtAt, handleBtAtFrame, resetBtAt } from './bt-at.js';
+import { initDebugLog, handleDebugFrame, resetDebugLog } from './debug-log.js';
+import { initChainEdit, handleChainFrame, resetChainEdit, chainSortModules } from './chain-edit.js';
 
 // eqGraphs: Map<moduleId (string), EQGraph instance>
 // Multiple accordions can have their own graph open simultaneously.
@@ -137,6 +140,9 @@ function onConnected(port) {
     updateStatusUI();
     isFetchingState = true;
     resetSub();
+    resetBtAt();
+    resetDebugLog();
+    resetChainEdit();
     sendFrame(buildGetAllState());
     sendFrame(buildWifiGetStatus());
     sendFrame(buildWifiGetConfig());
@@ -233,6 +239,9 @@ function onConnectedWS(url) {
     updateStatusUI();
     isFetchingState = true;
     resetSub();
+    resetBtAt();
+    resetDebugLog();
+    resetChainEdit();
     sendFrame(buildGetAllState());
     sendFrame(buildWifiGetStatus());
     sendFrame(buildWifiGetConfig());
@@ -360,8 +369,12 @@ parser.onFrame((frame) => {
         return;
     }
 
+    // Chain-order reports first: the sub chain's report carries module ID 0x10 and must not reach the Sub Out handler
+    if (handleChainFrame(frame)) return;
     // Sub-out chain frames (module IDs 0x10..0x14) are handled by the Sub Out tab.
     if (handleSubFrame(frame)) return;
+    if (handleBtAtFrame(frame)) return;
+    if (handleDebugFrame(frame)) return;
 
     if (frame.cmd === CMD.ACK_RESPONSE && frame.data[0] === 0) {
         if (isFetchingState) {
@@ -383,15 +396,27 @@ parser.onFrame((frame) => {
         }
     }
     else if (frame.cmd === CMD.ERROR) {
-        showStatus(`Error: 0x${frame.data[0]?.toString(16)}`, 'error');
+        const errCode = frame.data[0];
+        // 0x10 = the device has no WiFi manager (WiFi switched off in its settings): the WiFi queries sent on connect are refused, not a fault
+        if (errCode === 0x10) showStatus('WiFi is off on the device: WiFi settings are unavailable', 'info');
+        else showStatus(`Error: 0x${errCode?.toString(16)}`, 'error');
     }
     else if (frame.cmd === CMD.REPORT_ENABLE_MASK && frame.data.length >= 2) {
         // Firmware sends enable mask after GET_ALL_STATE
         // Bits correspond to chain order: [0]=preGain ... [11]=postGain
         const mask = frame.data[0] | (frame.data[1] << 8);
         MODULE_ORDER.forEach((modId, chainIdx) => {
+            // A sub-output firmware runs ISF 2 in the sub chain: its flag is bit 6 of the sub mask, not bit 8 of this one
+            if (modId === MODULE.ISF_2 && isSubPresent()) return;
             const enabled = Boolean((mask >> chainIdx) & 1);
             store.setModuleEnabled(modId, enabled);
+        });
+        // Pre Gain, Pre EQ and Post Gain cannot be switched off from the app: if a preset (or the display) left one off, switch it back on
+        LOCKED_ON_MODULES.forEach(modId => {
+            if (!store.modules[modId]?.enabled) {
+                store.setModuleEnabled(modId, true);
+                sendFrame(buildEnableModule(modId));
+            }
         });
     }
     else if (frame.cmd === CMD.SET_PARAM && frame.data.length >= 5) {
@@ -694,25 +719,41 @@ parser.onFrame((frame) => {
 // ─── Accordion Builder ───────────────────────────────────────────────
 
 // Extended module list: split Dynamic EQ into DynEQ Thresh, DynEQ Low, DynEQ High
+// group: which tab shows the accordion — 'main' (Main tab) or 'lr' (Left Right tab), see out-tabs.js.
+// ISF 2 stays in the list (so firmware without a sub output still shows it on Left Right); when the firmware has a
+// sub output, sub-out.js moves its accordion to the Sub Out tab (that firmware runs ISF 2 in the sub chain).
 const ACCORDION_MODULES = [
-    { id: MODULE.PRE_GAIN, name: 'Pre Gain', icon: '🎚️' },
-    { id: MODULE.PRE_EQ, name: 'Pre EQ (Tone)', icon: '🎵' },
-    { id: MODULE.COMPANDER, name: 'Compander', icon: '⚡' },
-    { id: MODULE.EXCITER, name: 'Exciter', icon: '✨' },
-    { id: MODULE.DYNAMIC_BASS, name: 'Dynamic Bass', icon: '🔊' },
-    { id: MODULE.VIRTUAL_BASS, name: 'Virtual Bass', icon: '🎶' },
-    { id: 'DYNEQ_THRESH', name: 'Dynamic EQ — Thresholds', icon: '⚡', parentId: MODULE.DYNAMIC_EQ },
-    { id: 'DYNEQ_LOW', name: 'Dynamic EQ — Low', icon: '🔉', parentId: MODULE.DYNAMIC_EQ },
-    { id: 'DYNEQ_HIGH', name: 'Dynamic EQ — High', icon: '🔊', parentId: MODULE.DYNAMIC_EQ },
-    { id: MODULE.ISF_1, name: 'ISF 1 EQ', icon: '🎛️' },
-    { id: MODULE.ISF_2, name: 'ISF 2 EQ', icon: '🎛️' },
-    { id: MODULE.EQ_DSP_1, name: 'Parametric EQ 1', icon: '📈' },
-    { id: MODULE.EQ_DSP_2, name: 'Parametric EQ 2', icon: '📉' },
-    { id: 'EQ_LEFT', name: 'EQ Left', icon: '👈', parentId: MODULE.LEFTRIGHT_EQ },
-    { id: 'EQ_RIGHT', name: 'EQ Right', icon: '👉', parentId: MODULE.LEFTRIGHT_EQ },
-    { id: MODULE.DRC, name: 'Dynamic Range Compression', icon: '🛡️' },
-    { id: MODULE.POST_GAIN, name: 'Post Gain', icon: '🎚️' }
+    { id: MODULE.PRE_GAIN, name: 'Pre Gain', icon: '🎚️', group: 'main' },
+    { id: MODULE.PRE_EQ, name: 'Pre EQ (Tone)', icon: '🎵', group: 'main' },
+    { id: MODULE.COMPANDER, name: 'Compander', icon: '⚡', group: 'lr' },
+    { id: MODULE.EXCITER, name: 'Exciter', icon: '✨', group: 'lr' },
+    { id: MODULE.DYNAMIC_BASS, name: 'Dynamic Bass', icon: '🔊', group: 'lr' },
+    { id: MODULE.VIRTUAL_BASS, name: 'Virtual Bass', icon: '🎶', group: 'lr' },
+    { id: 'DYNEQ_THRESH', name: 'Dynamic EQ — Thresholds', icon: '⚡', parentId: MODULE.DYNAMIC_EQ, group: 'lr' },
+    { id: 'DYNEQ_LOW', name: 'Dynamic EQ — Low', icon: '🔉', parentId: MODULE.DYNAMIC_EQ, group: 'lr' },
+    { id: 'DYNEQ_HIGH', name: 'Dynamic EQ — High', icon: '🔊', parentId: MODULE.DYNAMIC_EQ, group: 'lr' },
+    { id: MODULE.ISF_1, name: 'ISF 1 EQ', icon: '🎛️', group: 'lr' },
+    { id: MODULE.ISF_2, name: 'ISF 2 EQ', icon: '🎛️', group: 'lr' },
+    { id: MODULE.EQ_DSP_1, name: 'Parametric EQ 1', icon: '📈', group: 'lr' },
+    { id: MODULE.EQ_DSP_2, name: 'Parametric EQ 2', icon: '📉', group: 'lr' },
+    { id: 'EQ_LEFT', name: 'EQ Left', icon: '👈', parentId: MODULE.LEFTRIGHT_EQ, group: 'lr' },
+    { id: 'EQ_RIGHT', name: 'EQ Right', icon: '👉', parentId: MODULE.LEFTRIGHT_EQ, group: 'lr' },
+    { id: MODULE.DRC, name: 'Dynamic Range Compression', icon: '🛡️', group: 'lr' },
+    { id: MODULE.POST_GAIN, name: 'Post Gain', icon: '🎚️', group: 'main' }
 ];
+
+// Modules that are always on (no switch shown): Pre Gain, Pre EQ, Post Gain (L/R). The Sub Post Gain keeps its switch: it is the sub output on/off.
+const LOCKED_ON_MODULES = [MODULE.PRE_GAIN, MODULE.PRE_EQ, MODULE.POST_GAIN];
+
+// Move the existing accordions into the chain order (state, open panels and graphs are kept: nodes are only re-appended)
+function applyChainOrderToDom() {
+    const container = document.getElementById('modules-list');
+    if (!container) return;
+    chainSortModules(ACCORDION_MODULES).forEach(mod => {
+        const acc = container.querySelector(`:scope > .accordion[data-module-id="${mod.id}"]`);
+        if (acc) container.appendChild(acc);
+    });
+}
 
 function buildAccordionModules() {
     const container = document.getElementById('modules-list');
@@ -722,12 +763,15 @@ function buildAccordionModules() {
         [...document.querySelectorAll('.accordion.open')].map(a => a.dataset.moduleId)
     );
     
+    // The ISF 2 accordion may currently live on the Sub Out tab: drop it (graph included), it is rebuilt below
+    document.querySelectorAll('#sub-list .accordion[data-module-id]').forEach(a => { unmountGraph(a); a.remove(); });
     container.innerHTML = '';
 
-    ACCORDION_MODULES.forEach(mod => {
+    chainSortModules(ACCORDION_MODULES).forEach(mod => {
         const acc = document.createElement('div');
         acc.className = 'accordion';
         acc.dataset.moduleId = mod.id;
+        acc.dataset.group = mod.group || 'lr';
 
         // Header
         const header = document.createElement('div');
@@ -737,6 +781,7 @@ function buildAccordionModules() {
         toggle.type = 'checkbox';
         toggle.className = 'acc-toggle';
         const realModId = mod.parentId || mod.id;
+        if (LOCKED_ON_MODULES.includes(realModId)) { toggle.disabled = true; toggle.style.display = 'none'; }   // always on: no switch to show
         if (typeof realModId === 'number') {
             toggle.checked = store.modules[realModId]?.enabled || false;
             toggle.addEventListener('change', (e) => {
@@ -3156,7 +3201,7 @@ function renderWifiList() {
 
 function buildPresetLoad(idx) {
     store.setActivePreset(idx);
-    MODULE_ORDER.forEach(id => store.setModuleEnabled(id, false));
+    MODULE_ORDER.forEach(id => { if (!LOCKED_ON_MODULES.includes(id)) store.setModuleEnabled(id, false); });   // locked modules are always on
     isFetchingState = true;
     prepareSubSync();
     sendFrame(buildLoadPreset(idx));
@@ -3460,6 +3505,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Build UI
     buildAccordionModules();
     initSubOut({ sendFrame });
+    initBtAt({ sendFrame });
+    initDebugLog({ sendFrame });
+    initChainEdit({ sendFrame, onMainOrder: applyChainOrderToDom, onSubOrder: setSubOrder });
     updateStatusUI();
 
     store.on('eq:band-selected', (index) => {

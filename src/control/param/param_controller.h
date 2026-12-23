@@ -127,6 +127,8 @@ private:
      * CMD_GET_ISF_STATE — firmware responds with REPORT_ISF for both instances.
      */
     void handleGetIsfState(const UartCommand& cmd);
+    void handleSetChainOrder(const UartCommand& cmd);   // audio task (queued)
+    void sendChainOrder(uint8_t moduleId = MODULE_ID_SYSTEM);   // REPORT_CHAIN_ORDER (MODULE_ID_SUB_GAIN = sub chain)
 
     /**
      * Send REPORT_ISF frame for one ISF instance.

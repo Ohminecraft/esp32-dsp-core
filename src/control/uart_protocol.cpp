@@ -14,6 +14,7 @@ void UartProtocol::init(uint32_t baud) {
     #endif
 
     UART.begin(115200);
+    if (!_txMux) _txMux = xSemaphoreCreateRecursiveMutex();
     resetParser();
 }
 
@@ -122,6 +123,7 @@ void UartProtocol::sendFrame(uint8_t cmd, uint8_t moduleId, const uint8_t* data,
     header[4] = dataLen & 0xFF;
     header[5] = (dataLen >> 8) & 0xFF;
 
+    if (_txMux) xSemaphoreTakeRecursive(_txMux, portMAX_DELAY);   // one frame at a time on the wire and in the batch
     UART.write(header, 6);
 
     uint8_t crc = cmd ^ moduleId ^ header[4] ^ header[5];
@@ -164,9 +166,18 @@ void UartProtocol::sendFrame(uint8_t cmd, uint8_t moduleId, const uint8_t* data,
         }
     }
     #endif
+    if (_txMux) xSemaphoreGiveRecursive(_txMux);
+}
+
+bool UartProtocol::txReady() const {
+    #ifndef ONLY_SERIAL
+    if (_ws && _ws->count() > 0) return _ws->availableForWriteAll();
+    #endif
+    return true;
 }
 
 void UartProtocol::startBatch() {
+    if (_txMux) xSemaphoreTakeRecursive(_txMux, portMAX_DELAY);   // held until endBatch(): other tasks wait, frames are not mixed
     _isBatching = true;
     _batchSize = 0;
 }
@@ -177,6 +188,7 @@ void UartProtocol::endBatch() {
     }
     _isBatching = false;
     _batchSize = 0;
+    if (_txMux) xSemaphoreGiveRecursive(_txMux);
 }
 
 void UartProtocol::sendAck(uint8_t moduleId, uint8_t status, const uint8_t* data, uint16_t dataLen) {

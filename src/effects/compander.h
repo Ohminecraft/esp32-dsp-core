@@ -34,6 +34,7 @@ public:
     // 0.0 = disabled (no latency). Typical: 3–8 ms.
     // Changing this value calls reset() internally to flush the delay buffer.
     void setLookahead(float ms);
+    int  latencySamples() const override { return _laDelayBuf ? _lookaheadSamples : 0; }
 
     // ---- Runtime state getters (for live meter) ----
     float getEnvLinear() const { return _state.envelope;   }  // 0..1 linear peak
