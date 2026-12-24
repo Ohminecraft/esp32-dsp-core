@@ -122,7 +122,7 @@ private:
     static constexpr float kCeilMult      = 4.0f;    // harmonic series limited to 4 x crossover
 
     // Block work buffers (members, so nothing big goes on the audio task's stack)
-    static constexpr int BLK = 64;          // frames filtered per block
+    static constexpr int BLK = 32;          // frames filtered per block
     float _inL[BLK],  _inR[BLK];            // input
     float _dryL[BLK], _dryR[BLK];           // input after the optional fundamental cut
     float _hBuf[BLK], _envBuf[BLK];         // mono bass / harmonic bus, and env per sample

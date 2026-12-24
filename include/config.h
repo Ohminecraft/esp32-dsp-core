@@ -35,6 +35,10 @@
 //#define USING_OUTPUT_GUARD          // Enable output guard to mute audio and reset module state on NaN/Inf detection (may slightly decrease performance, but prevents runaway DAC output)
 //#define USE_MASTER_MODE
 
+#ifdef CONFIG_IDF_TARGET_ESP32
+    #define USING_SUB_OUT_ASYNC       // Requires for ESP32 target due to DRAM limitations
+#endif
+
 // ============================================================================
 // EQ Configuration
 // ============================================================================

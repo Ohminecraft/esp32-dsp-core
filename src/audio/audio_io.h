@@ -127,7 +127,7 @@ private:
     // Only accessed from audioTask (single-threaded hot path)
     static int32_t s_rxBuf[DSP_FRAME_SAMPLES];
     static int32_t s_txBuf[DSP_FRAME_SAMPLES];
-    #ifdef USING_SUB_OUT
+    #if defined(USING_SUB_OUT) && !defined(USING_SUB_OUT_ASYNC)
     static int32_t s_txSubBuf[DSP_FRAME_SIZE];    // sub out: mono, one int32 per frame
     #endif
     static int32_t s_zeroBuf[DSP_FRAME_SAMPLES]; // all-zero buffer 

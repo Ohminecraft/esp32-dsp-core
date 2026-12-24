@@ -13,7 +13,7 @@ static const char* TAG = "AudioIO";
 
 int32_t AudioIO::s_rxBuf[DSP_FRAME_SAMPLES];
 int32_t AudioIO::s_txBuf[DSP_FRAME_SAMPLES];
-#ifdef USING_SUB_OUT
+#if defined(USING_SUB_OUT) && !defined(USING_SUB_OUT_ASYNC)
 int32_t AudioIO::s_txSubBuf[DSP_FRAME_SIZE];    // for sub out (mono)
 #endif
 int32_t AudioIO::s_zeroBuf[DSP_FRAME_SAMPLES] = {0}; // all-zero buffer for underrun muting
@@ -320,12 +320,21 @@ size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_
         if (v != v)               v = 0.0f;          // NaN -> silence
         else if (v >  0.9999999f) v =  0.9999999f;
         else if (v < -0.9999999f) v = -0.9999999f;
+        #ifdef USING_SUB_OUT_ASYNC
+        s_txBuf[i] = (int32_t)(v * 2147483648.0f);
+        #else
         s_txSubBuf[i] = (int32_t)(v * 2147483648.0f);
+        #endif
     }
 
     size_t bytesWritten = 0;
     esp_err_t err = i2s_channel_write(
-        _txSubHandle, s_txSubBuf,
+        _txSubHandle,
+        #ifdef USING_SUB_OUT_ASYNC
+        s_txBuf,
+        #else
+        s_txSubBuf,
+        #endif
         numSamples * sizeof(int32_t),
         &bytesWritten,
         pdMS_TO_TICKS(15)
