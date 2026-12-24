@@ -163,6 +163,14 @@ private:
     // Decimation factor: compute expensive dB/alpha every N samples
     static constexpr int DECIM_FACTOR = 16;
 
+    // ---- Block work buffers (members, so nothing big goes on the audio task's stack) ----
+    static constexpr int BLK = 64;   // frames filtered per block
+    float _inL[BLK], _inR[BLK];      // audio-path input (delayed when lookahead is on)
+    float _t0L[BLK], _t0R[BLK];      // detector band, then neutral curve
+    float _t1L[BLK], _t1R[BLK];      // quiet curve
+    float _t2L[BLK], _t2R[BLK];      // protect curve
+    float _wQ[BLK],  _wP[BLK];       // per-sample blend weights
+
     // ---- Tuning constants ------------------------------------------------------
     // Slope parameter of the low shelf (RBJ "S", passed through Biquad::design's Q argument).
     // 1.0 is the steepest shelf without overshoot. Host sweep (fc=80 Hz, +6 dB): S=1.0 leaves +0.84 dB

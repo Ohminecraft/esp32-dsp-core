@@ -72,6 +72,10 @@ private:
     int     _laWriteIdx       = 0;
     float*  _laDelayBuf       = nullptr; // PSRAM: (COMP_LOOKAHEAD_MAX+1)*2 floats
 
+    // Block work buffer: detector peak first, then the gain to apply (member, not on the stack)
+    static constexpr int BLK = 64;
+    float _blk[BLK];
+
     void recalcCoeffs();
 };
 

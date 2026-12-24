@@ -33,28 +33,32 @@ void Exciter::init(int32_t sampleRate, int32_t numChannels) {
 void IRAM_ATTR Exciter::process(float* __restrict samples, size_t numSamples) {
     if (!_enabled) return;
 
-    for (size_t i = 0; i < numSamples; i++) {
-        for (int ch = 0; ch < _numChannels; ch++) {
-            size_t idx = i * _numChannels + ch;
-            float in = samples[idx];
+    const int   step    = _numChannels;
+    const int   ofsR    = (_numChannels > 1) ? 1 : 0;
+    const float midGain = _dryGain - 1.0f;      // < 0 when dry<1.0 → attenuates mid
+    const float wetGain = _wetGain;
 
-            // 1. Extract bass (< BASS_FREQ) — always kept at 100%
-            float bass_mid = _midLpf.processSample(in, ch);    // LP at fCut  → bass + mid
-            float bass     = _bassLpf.processSample(in, ch);   // LP at 250Hz → bass only
-            float mid      = bass_mid - bass;                   // mid = everything between 250Hz and fCut
+    // Block processing: each crossover filter runs over a whole block, then one pass recombines.
+    for (size_t off = 0; off < numSamples; off += BLK) {
+        const size_t left = numSamples - off;
+        const int    n    = (left < (size_t)BLK) ? (int)left : BLK;
+        float* io = samples + off * (size_t)step;
 
-            // 2. Extract treble (> fCut) for harmonic generation
-            float treble   = _trebleHpf.processSample(in, ch);
-            float harmonic = soft_clip_cubic(treble * 0.9f);   // Soft saturation = sparkle
+        for (int i = 0; i < n; i++) {
+            _inL[i] = io[i * step];
+            _inR[i] = io[i * step + ofsR];
+        }
 
-            // 3. Recombine
-            //    - bass:    always 100% (not touched by any slider)
-            //    - mid:     reduced when dry < 100%  → (dryGain-1) is the cut amount
-            //    - treble:  wet adds harmonic sparkle on top of original
-            float out = in
-                      + mid * (_dryGain - 1.0f)   // < 0 when dry<1.0 → attenuates mid
-                      + harmonic * _wetGain;       // adds treble harmonics
-            samples[idx] = out;
+        _midLpf.processPlanarTo(_inL, _inR, _midL, _midR, n);       // LP at fCut  → bass + mid
+        _bassLpf.processPlanarTo(_inL, _inR, _bassL, _bassR, n);    // LP at 250Hz → bass only
+        _trebleHpf.processPlanarTo(_inL, _inR, _trbL, _trbR, n);    // HP at fCut  → treble
+
+        // Recombine: bass stays at 100%, mid is cut when dry < 100%, wet adds treble harmonics.
+        for (int i = 0; i < n; i++) {
+            io[i * step] = _inL[i] + (_midL[i] - _bassL[i]) * midGain
+                                   + soft_clip_cubic(_trbL[i] * 0.9f) * wetGain;
+            if (ofsR) io[i * step + 1] = _inR[i] + (_midR[i] - _bassR[i]) * midGain
+                                                 + soft_clip_cubic(_trbR[i] * 0.9f) * wetGain;
         }
     }
 }

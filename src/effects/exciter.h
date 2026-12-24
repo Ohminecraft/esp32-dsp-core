@@ -40,6 +40,13 @@ private:
 
     static constexpr float BASS_FREQ = 250.0f; // Fixed bass/mid crossover
 
+    // Block work buffers (members, so nothing big goes on the audio task's stack)
+    static constexpr int BLK = 64;      // frames filtered per block
+    float _inL[BLK],   _inR[BLK];
+    float _midL[BLK],  _midR[BLK];      // LP at fCut
+    float _bassL[BLK], _bassR[BLK];     // LP at BASS_FREQ
+    float _trbL[BLK],  _trbR[BLK];      // HP at fCut
+
     void recalcCoeffs();
 };
 

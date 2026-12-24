@@ -121,51 +121,81 @@ void IRAM_ATTR VirtualBass::process(float* __restrict samples, size_t numSamples
     float guard = _guardGain;
     int   dec  = 0;
 
-    for (size_t i = 0; i < numSamples; i++) {
-        const int base = (int)(i * (size_t)_numChannels);
-        const float x0 = samples[base];
-        const float x1 = samples[base + (nch - 1)];
+    const int step = _numChannels;          // interleave stride
+    const int ofsR = nch - 1;               // offset of the right sample (0 in mono)
+
+    // Block processing: the filters run over a whole block; the level detector, non-linearity and
+    // headroom guard stay sample by sample. Same result as doing everything per sample.
+    for (size_t off = 0; off < numSamples; off += BLK) {
+        const size_t left = numSamples - off;
+        const int    n    = (left < (size_t)BLK) ? (int)left : BLK;
+        float* io = samples + off * (size_t)step;
 
         // ── Sub-bass bus (mono) ──────────────────────────────────────────────
-        const float m  = (x0 + ((nch == 2) ? x1 : 0.0f)) * monoMul;
-        const float lo = _lpB.processSample(_lpA.processSample(m, 0), 0);
+        for (int i = 0; i < n; i++) {
+            const float x0 = io[i * step];
+            const float x1 = io[i * step + ofsR];
+            _inL[i]  = x0;
+            _inR[i]  = x1;
+            _hBuf[i] = (x0 + ((nch == 2) ? x1 : 0.0f)) * monoMul;
+        }
+        Biquad::processCascade2(_lpA, _lpB, _hBuf, n, 0);
 
-        // ── AGC: env = sqrt(2*ms) (peak of an equivalent sine) ───────────────
-        ms += msCoef * (lo * lo - ms);
-        if (ms < 1e-20f) ms = 0.0f;
-        if (++dec >= DECIM) {
-            dec = 0;
-            float a = 2.0f * ms;
-            if (a < kFloorSq) a = kFloorSq;
-            inv = fast_rsqrt(a);
-            env = a * inv;
+        for (int i = 0; i < n; i++) {
+            const float lo = _hBuf[i];
+
+            // ── AGC: env = sqrt(2*ms) (peak of an equivalent sine) ───────────
+            ms += msCoef * (lo * lo - ms);
+            if (ms < 1e-20f) ms = 0.0f;
+            if (++dec >= DECIM) {
+                dec = 0;
+                float a = 2.0f * ms;
+                if (a < kFloorSq) a = kFloorSq;
+                inv = fast_rsqrt(a);
+                env = a * inv;
+            }
+
+            // ── Non-linear device on the leveled signal ──────────────────────
+            const float u = drive * lo * inv;
+            const float o = soft_clip_cubic(u);                       // odd  : 3f, 5f
+            const float e = soft_clip_cubic(u < 0.0f ? -u : u);       // even : 2f, 4f (+DC, removed by HP)
+            _hBuf[i]   = mixO * o + mixE * e;
+            _envBuf[i] = env;
         }
 
-        // ── Non-linear device on the leveled signal ─────────────────────────
-        const float u = drive * lo * inv;
-        const float o = soft_clip_cubic(u);                       // odd  : 3f, 5f
-        const float e = soft_clip_cubic(u < 0.0f ? -u : u);       // even : 2f, 4f (+DC, removed by HP)
-        float h = mixO * o + mixE * e;
+        // ── Keep harmonics only, then restore level ──────────────────────────
+        Biquad::processCascade2(_hpA, _hpB, _hBuf, n, 0);
+        _hCeil.processPlanarChannel(_hBuf, n, 0);
+        for (int i = 0; i < n; i++) {
+            gSm += gCoef * (gTgt - gSm);
+            _hBuf[i] *= _envBuf[i] * gSm;
+        }
 
-        // ── Keep harmonics only, then restore level ─────────────────────────
-        h = _hpB.processSample(_hpA.processSample(h, 0), 0);
-        h = _hCeil.processSample(h, 0);
-        gSm += gCoef * (gTgt - gSm);
-        h *= env * gSm;
+        // ── Optional fundamental cut on the dry path ─────────────────────────
+        const float* dryL = _inL;
+        const float* dryR = _inR;
+        if (fundOn) {
+            _dryHpf.processPlanarTo(_inL, _inR, _dryL, _dryR, n);
+            dryL = _dryL;
+            dryR = _dryR;
+        }
 
-        // ── Mix into each channel, guarded against overshoot ────────────────
-        float xin[2] = { x0, x1 };
-        float dry[2];
-        float need = 1.0f;
-        for (int ch = 0; ch < nch; ch++) {
-            dry[ch] = fundOn ? _dryHpf.processSample(xin[ch], ch) : xin[ch];
-            const float s = boost_headroom_scale(dry[ch], h, HEADROOM_CEIL);
+        // ── Mix into each channel, guarded against overshoot ─────────────────
+        for (int i = 0; i < n; i++) {
+            const float h  = _hBuf[i];
+            const float dl = dryL[i];
+            const float dr = dryR[i];
+            float need = 1.0f;
+            float s = boost_headroom_scale(dl, h, HEADROOM_CEIL);
             if (s < need) need = s;
-        }
-        guard = headroom_guard_step(guard, need, guardRel);
-        for (int ch = 0; ch < nch; ch++) {
+            if (nch == 2) {
+                s = boost_headroom_scale(dr, h, HEADROOM_CEIL);
+                if (s < need) need = s;
+            }
+            guard = headroom_guard_step(guard, need, guardRel);
             // The guard scales only the added harmonics: the fundamental cut always stays in.
-            samples[base + ch] = dry[ch] + guard * h;
+            io[i * step] = dl + guard * h;
+            if (nch == 2) io[i * step + 1] = dr + guard * h;
         }
     }
 

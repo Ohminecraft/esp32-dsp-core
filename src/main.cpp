@@ -483,9 +483,9 @@ void IRAM_ATTR controlTask(void* param) {
 
             #ifndef DISABLE_PERF_LOG
                 #ifndef USING_OUTPUT_GUARD
-                LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable] \n - Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us \n - Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u \n - Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
+                LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable] Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us, Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u, Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
                 #else
-                LOG_INFO("PERF", " - Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us \n - Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u \n - Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
+                LOG_INFO("PERF", "Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us, Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u, Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
                 #endif
                     g_lastFrameUs, s_usage, (unsigned long)s_fs,
                     g_maxFrameUs, ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), g_audioIO.getWriteTimeouts(), g_audioIO.getReadTimeouts(),

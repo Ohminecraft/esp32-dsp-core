@@ -165,23 +165,7 @@ public:
      */
     inline void IRAM_ATTR processPlanar(float* __restrict inOutL, float* __restrict inOutR, size_t numFrames) {
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32) // ESP32 not have SIMD-optimized biquad, so use interleaved processing as fallback
-            const float b0 = _coeffs[0], b1 = _coeffs[1], b2 = _coeffs[2];
-            const float a1 = _coeffs[3], a2 = _coeffs[4];
-            float *sL = &_state[0], *sR = &_state[2];
-
-            for (size_t i = 0; i < numFrames; i++) {
-                float inL  = inOutL[i];
-                float outL = b0 * inL + sL[0];
-                sL[0]      = b1 * inL - a1 * outL + sL[1];
-                sL[1]      = b2 * inL - a2 * outL;
-                inOutL[i] = outL;
-
-                float inR  = inOutR[i];
-                float outR = b0 * inR + sR[0];
-                sR[0]      = b1 * inR - a1 * outR + sR[1];
-                sR[1]      = b2 * inR - a2 * outR;
-                inOutR[i] = outR;
-            }
+            processPlanarTo(inOutL, inOutR, inOutL, inOutR, numFrames);
         #elif defined(CONFIG_IDF_TARGET_ESP32S3)// Use AES3-optimized biquad for best performance on ESP32-S3
             dsps_biquad_f32_aes3(inOutL, inOutL, numFrames, _coeffs, &_state[0]);
             dsps_biquad_f32_aes3(inOutR, inOutR, numFrames, _coeffs, &_state[2]);
@@ -192,6 +176,64 @@ public:
     }
 
     /**
+     * Stereo block filter, out of place (in == out is allowed). Coefficients and state live in
+     * registers for the whole block: the per-sample form reloads them from memory every sample.
+     */
+    inline void IRAM_ATTR processPlanarTo(const float* inL, const float* inR, float* outL, float* outR, size_t numFrames) {
+        #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
+            const float b0 = _coeffs[0], b1 = _coeffs[1], b2 = _coeffs[2];
+            const float a1 = _coeffs[3], a2 = _coeffs[4];
+            float l0 = _state[0], l1 = _state[1];
+            float r0 = _state[2], r1 = _state[3];
+            for (size_t i = 0; i < numFrames; i++) {
+                const float xl = inL[i], xr = inR[i];
+                const float yl = b0 * xl + l0;
+                const float yr = b0 * xr + r0;
+                l0 = b1 * xl - a1 * yl + l1;
+                r0 = b1 * xr - a1 * yr + r1;
+                l1 = b2 * xl - a2 * yl;
+                r1 = b2 * xr - a2 * yr;
+                outL[i] = yl;
+                outR[i] = yr;
+            }
+            _state[0] = l0; _state[1] = l1;
+            _state[2] = r0; _state[3] = r1;
+        #else   // DF-II kernels (ESP-DSP) work in place only
+            if (outL != inL) memcpy(outL, inL, numFrames * sizeof(float));
+            if (outR != inR) memcpy(outR, inR, numFrames * sizeof(float));
+            processPlanar(outL, outR, numFrames);
+        #endif
+    }
+
+    /**
+     * Two sections in series on one mono block, in ONE loop, so the FPU has two recursions to
+     * overlap (one section alone stalls on its own feedback). Same result as a then b.
+     */
+    static inline void IRAM_ATTR processCascade2(Biquad& a, Biquad& b, float* __restrict buf, size_t numFrames, int channel) {
+#if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
+        const float a0 = a._coeffs[0], a1 = a._coeffs[1], a2 = a._coeffs[2], a3 = a._coeffs[3], a4 = a._coeffs[4];
+        const float b0 = b._coeffs[0], b1 = b._coeffs[1], b2 = b._coeffs[2], b3 = b._coeffs[3], b4 = b._coeffs[4];
+        float p0 = a._state[channel * 2], p1 = a._state[channel * 2 + 1];
+        float q0 = b._state[channel * 2], q1 = b._state[channel * 2 + 1];
+        for (size_t i = 0; i < numFrames; i++) {
+            const float x = buf[i];
+            const float y = a0 * x + p0;
+            p0 = a1 * x - a3 * y + p1;
+            p1 = a2 * x - a4 * y;
+            const float z = b0 * y + q0;
+            q0 = b1 * y - b3 * z + q1;
+            q1 = b2 * y - b4 * z;
+            buf[i] = z;
+        }
+        a._state[channel * 2] = p0; a._state[channel * 2 + 1] = p1;
+        b._state[channel * 2] = q0; b._state[channel * 2 + 1] = q1;
+#else
+        a.processPlanarChannel(buf, numFrames, channel);
+        b.processPlanarChannel(buf, numFrames, channel);
+#endif
+    }
+
+    /**
      * Process a single planar array (e.g. just Left or just Right).
      * @param inOut Buffer to process
      * @param numFrames Number of samples
@@ -199,14 +241,17 @@ public:
      */
     inline void IRAM_ATTR processPlanarChannel(float* __restrict inOut, size_t numFrames, int channel) {
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
-            float *s = &_state[channel * 2];
+            const float b0 = _coeffs[0], b1 = _coeffs[1], b2 = _coeffs[2];
+            const float a1 = _coeffs[3], a2 = _coeffs[4];
+            float s0 = _state[channel * 2], s1 = _state[channel * 2 + 1];
             for (size_t i = 0; i < numFrames; i++) {
-                float in  = inOut[i];
-                float out = _coeffs[0] * in + s[0];
-                s[0]      = _coeffs[1] * in - _coeffs[3] * out + s[1];
-                s[1]      = _coeffs[2] * in - _coeffs[4] * out;
+                const float in  = inOut[i];
+                const float out = b0 * in + s0;
+                s0        = b1 * in - a1 * out + s1;
+                s1        = b2 * in - a2 * out;
                 inOut[i]  = out;
             }
+            _state[channel * 2] = s0; _state[channel * 2 + 1] = s1;
         #elif defined(CONFIG_IDF_TARGET_ESP32S3)
             dsps_biquad_f32_aes3(inOut, inOut, numFrames, _coeffs, &_state[channel * 2]);
         #else // Support for other variant in future: use default dsps_biquad_f32 which may be optimized for that target

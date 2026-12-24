@@ -57,80 +57,45 @@ void IRAM_ATTR Compander::process(float* __restrict samples, size_t numSamples) 
     const float releaseCoeff = _releaseCoeff;
     const int   numCh        = _numChannels;
 
-    // ── Lookahead path ────────────────────────────────────────────────────────
-    // Khi lookahead > 0: level detection trên tín hiệu HIỆN TẠI,
-    // gain áp lên tín hiệu ĐÃ DELAY đọc từ circular buffer.
-    // Khi lookahead = 0: path giống cũ, không overhead buffer.
-    const int lookahead = _lookaheadSamples;
-    const int bufSize   = COMP_LOOKAHEAD_MAX + 1;
+    // The block is handled in three passes: peak of the CURRENT input, envelope + gain, then apply.
+    // With lookahead the gain goes on the DELAYED signal from the circular buffer.
+    const int  lookahead = _lookaheadSamples;
+    const int  bufSize   = COMP_LOOKAHEAD_MAX + 1;
+    const bool delayed   = (lookahead > 0 && _laDelayBuf != nullptr);
+    int writeIdx = _laWriteIdx;
 
-    if (lookahead > 0 && _laDelayBuf != nullptr) {
-        int writeIdx = _laWriteIdx;
+    for (size_t off = 0; off < numSamples; off += BLK) {
+        const size_t left = numSamples - off;
+        const int    n    = (left < (size_t)BLK) ? (int)left : BLK;
+        float* io = samples + off * (size_t)numCh;
 
-        for (size_t i = 0; i < numSamples; i++) {
-            const int base = (int)(i * numCh);
-
-            // 1. Ghi sample HIỆN TẠI vào delay buffer
-            _laDelayBuf[writeIdx * 2]     = samples[base];
-            _laDelayBuf[writeIdx * 2 + 1] = (numCh > 1) ? samples[base + 1] : samples[base];
-
-            // 2. Đọc sample ĐÃ DELAY (lookahead samples trước)
-            int readIdx = writeIdx - lookahead;
-            if (readIdx < 0) readIdx += bufSize;
-            const float dL = _laDelayBuf[readIdx * 2];
-            const float dR = _laDelayBuf[readIdx * 2 + 1];
-
-            // 3. Pregain + peak detection trên tín hiệu HIỆN TẠI
-            float peak = 0.0f;
-            for (int ch = 0; ch < numCh; ch++) {
-                float a = fast_abs(samples[base + ch]) * pregain;
-                if (a > peak) peak = a;
+        // 1. Pregain + peak detection (stereo written out: no inner channel loop)
+        if (numCh == 2) {
+            for (int i = 0; i < n; i++) {
+                const float al = fast_abs(io[2 * i])     * pregain;
+                const float ar = fast_abs(io[2 * i + 1]) * pregain;
+                float peak = 0.0f;
+                if (al > peak) peak = al;
+                if (ar > peak) peak = ar;
+                _blk[i] = peak;
             }
-
-            // 4. Envelope follower
-            const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
-            envelope = envelope_follow(envelope, peak, coeff);
-
-            // 5. Decimated gain computation
-            if (++decimCount >= COMP_DECIM) {
-                decimCount = 0;
-                const float envClamped = (envelope < 1.58e-5f) ? 1.58e-5f : envelope;
-                const float envDb = fast_linear_to_db(envClamped);
-                float gainDb = (envDb > thresholdDb)
-                    ? (thresholdDb - envDb) * slopeAbove
-                    : (thresholdDb - envDb) * slopeBelow;
-                if (gainDb >  36.0f) gainDb =  36.0f;
-                if (gainDb < -96.0f) gainDb = -96.0f;
-                gainLinear = fast_db_to_gain(gainDb);
+        } else {
+            for (int i = 0; i < n; i++) {
+                float peak = 0.0f;
+                for (int ch = 0; ch < numCh; ch++) {
+                    float a = fast_abs(io[i * numCh + ch]) * pregain;
+                    if (a > peak) peak = a;
+                }
+                _blk[i] = peak;
             }
-
-            // 6. Apply gain lên tín hiệu ĐÃ DELAY
-            const float totalGain = pregain * gainLinear;
-            samples[base]     = dL * totalGain;
-            if (numCh > 1) samples[base + 1] = dR * totalGain;
-
-            if (++writeIdx >= bufSize) writeIdx = 0;
         }
 
-        _laWriteIdx = writeIdx;
-
-    } else {
-        // ── No-lookahead path (original behaviour, zero overhead) ────────────
-        for (size_t i = 0; i < numSamples; i++) {
-            const int base = (int)(i * numCh);
-
-            // 1. Pregain + peak detection
-            float peak = 0.0f;
-            for (int ch = 0; ch < numCh; ch++) {
-                float a = fast_abs(samples[base + ch]) * pregain;
-                if (a > peak) peak = a;
-            }
-
-            // 2. Envelope follower
+        // 2. Envelope follower + decimated gain computation
+        for (int i = 0; i < n; i++) {
+            const float peak  = _blk[i];
             const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
             envelope = envelope_follow(envelope, peak, coeff);
 
-            // 3. Decimated gain computation
             if (++decimCount >= COMP_DECIM) {
                 decimCount = 0;
                 const float envClamped = (envelope < 1.58e-5f) ? 1.58e-5f : envelope;
@@ -142,14 +107,36 @@ void IRAM_ATTR Compander::process(float* __restrict samples, size_t numSamples) 
                 if (gainDb < -96.0f) gainDb = -96.0f;
                 gainLinear = fast_db_to_gain(gainDb);
             }
+            _blk[i] = pregain * gainLinear;
+        }
 
-            // 4. Apply gain
-            const float totalGain = pregain * gainLinear;
-            for (int ch = 0; ch < numCh; ch++) {
-                samples[base + ch] *= totalGain;
+        // 3. Apply gain
+        if (delayed) {
+            for (int i = 0; i < n; i++) {
+                const int base = i * numCh;
+                _laDelayBuf[writeIdx * 2]     = io[base];
+                _laDelayBuf[writeIdx * 2 + 1] = (numCh > 1) ? io[base + 1] : io[base];
+
+                int readIdx = writeIdx - lookahead;
+                if (readIdx < 0) readIdx += bufSize;
+                io[base] = _laDelayBuf[readIdx * 2] * _blk[i];
+                if (numCh > 1) io[base + 1] = _laDelayBuf[readIdx * 2 + 1] * _blk[i];
+
+                if (++writeIdx >= bufSize) writeIdx = 0;
+            }
+        } else if (numCh == 2) {
+            for (int i = 0; i < n; i++) {
+                const float g = _blk[i];
+                io[2 * i]     *= g;
+                io[2 * i + 1] *= g;
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                for (int ch = 0; ch < numCh; ch++) io[i * numCh + ch] *= _blk[i];
             }
         }
     }
+    _laWriteIdx = writeIdx;
 
     // ── Persist state ──
     _state.envelope   = envelope;

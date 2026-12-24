@@ -2,8 +2,8 @@
  * @file dynamic_bass.cpp
  * @brief Dynamic Bass — level-dependent bass boost (3-zone), ESP32 Float32
  *
- * Cost per sample per channel: 5 biquads (detector LP, shelf, extra, sub, +1 if Enhanced) plus a
- * handful of multiply-adds. The expensive parts (energy -> dB -> zone -> alpha target) run once
+ * Cost per sample per channel: 4 biquads (detector LP, shelf, extra, sub; +1 if Enhanced), run block
+ * by block, plus a handful of multiply-adds. The expensive parts (energy -> dB -> zone -> alpha target) run once
  * every DECIM_FACTOR samples; only the cheap alpha smoothing runs per sample.
  * No sqrtf, no log10f, no division and no allocation in process() (the division inside the
  * headroom guard only runs on the rare overshoot path).
@@ -214,68 +214,88 @@ void IRAM_ATTR DynamicBass::process(float* __restrict samples, size_t numSamples
     float targetAlpha = computeTargetAlpha(_energyDb);
     int   decimCount  = 0;
 
-    for (size_t i = 0; i < numSamples; i++) {
-        const int base = (int)(i * (size_t)_numChannels);
+    // The signal is handled in blocks: every filter runs over a whole block at once, then one
+    // scalar pass blends the curves. All filters are fed whatever the zone is, so their state is
+    // never stale, and the result is the same as running them sample by sample.
+    const int step = _numChannels;          // interleave stride
+    const int ofsR = nch - 1;               // offset of the right sample (0 in mono)
+
+    for (size_t off = 0; off < numSamples; off += BLK) {
+        const size_t left = numSamples - off;
+        const int    n    = (left < (size_t)BLK) ? (int)left : BLK;
+        float* io = samples + off * (size_t)step;
+
+        for (int i = 0; i < n; i++) {
+            _inL[i] = io[i * step];
+            _inR[i] = io[i * step + ofsR];
+        }
 
         // ── 1. Detector on the CURRENT input (bass band RMS) ─────────────────
-        float sqSum = 0.0f;
-        for (int ch = 0; ch < nch; ch++) {
-            const float b = _flp1.processSample(samples[base + ch], ch);
-            sqSum += b * b;
+        _flp1.processPlanarTo(_inL, _inR, _t0L, _t0R, n);
+        for (int i = 0; i < n; i++) {
+            const float bL = _t0L[i], bR = _t0R[i];
+            const float sqSum = (nch > 1) ? bL * bL + bR * bR : bL * bL;
+            rmsEnergySq += rmsCoeff * (sqSum * invCh - rmsEnergySq);
+            if (rmsEnergySq < 1e-20f) rmsEnergySq = 0.0f;   // never sit in the denormal range
+
+            // ── 2. Decimated: energy -> dB -> zone -> target alpha ───────────
+            if (++decimCount >= DECIM_FACTOR) {
+                decimCount  = 0;
+                targetAlpha = computeTargetAlpha(fast_energy_sq_to_db(rmsEnergySq));
+            }
+
+            // ── 3. Per-sample alpha smoothing ────────────────────────────────
+            //   alpha falling  = bass level rising  -> protect must engage    -> ATTACK
+            //   alpha rising   = bass level falling -> boost may come back    -> RELEASE
+            const float coeff = (targetAlpha < alpha) ? envAtk : envRel;
+            alpha += coeff * (targetAlpha - alpha);
+
+            _wQ[i] = (alpha > 0.0f) ?  alpha : 0.0f;
+            _wP[i] = (alpha < 0.0f) ? -alpha : 0.0f;
         }
-        rmsEnergySq += rmsCoeff * (sqSum * invCh - rmsEnergySq);
-        if (rmsEnergySq < 1e-20f) rmsEnergySq = 0.0f;       // never sit in the denormal range
-
-        // ── 2. Decimated: energy -> dB -> zone -> target alpha ───────────────
-        if (++decimCount >= DECIM_FACTOR) {
-            decimCount  = 0;
-            targetAlpha = computeTargetAlpha(fast_energy_sq_to_db(rmsEnergySq));
-        }
-
-        // ── 3. Per-sample alpha smoothing ────────────────────────────────────
-        //   alpha falling  = bass level rising  -> protect must engage    -> ATTACK
-        //   alpha rising   = bass level falling -> boost may come back    -> RELEASE
-        const float coeff = (targetAlpha < alpha) ? envAtk : envRel;
-        alpha += coeff * (targetAlpha - alpha);
-
-        const float wQuiet   = (alpha > 0.0f) ?  alpha : 0.0f;
-        const float wProtect = (alpha < 0.0f) ? -alpha : 0.0f;
 
         // ── 4. Audio path source: current input, or delayed by the lookahead ─
-        float xd[2];
         if (la > 0) {
-            _laDelayBuf[laW * 2]     = samples[base];
-            _laDelayBuf[laW * 2 + 1] = samples[base + (nch - 1)];
-            int r = laW - la;
-            if (r < 0) r += laSize;
-            xd[0] = _laDelayBuf[r * 2];
-            xd[1] = _laDelayBuf[r * 2 + 1];
-            if (++laW >= laSize) laW = 0;
-        } else {
-            xd[0] = samples[base];
-            xd[1] = samples[base + (nch - 1)];
+            for (int i = 0; i < n; i++) {
+                _laDelayBuf[laW * 2]     = _inL[i];
+                _laDelayBuf[laW * 2 + 1] = _inR[i];
+                int r = laW - la;
+                if (r < 0) r += laSize;
+                _inL[i] = _laDelayBuf[r * 2];
+                _inR[i] = _laDelayBuf[r * 2 + 1];
+                if (++laW >= laSize) laW = 0;
+            }
         }
 
-        // ── 5. Target curves in series, blended by alpha ─────────────────────
-        // All three filters are always fed so their state is never stale when the zone changes.
-        float y[2], inc[2];
-        float scaleNeeded = 1.0f;
-        for (int ch = 0; ch < nch; ch++) {
-            float t0 = _fshelf.processSample(xd[ch], ch);              // neutral
-            if (enhanced) t0 = _fenh.processSample(t0, ch);
-            const float t1 = _fextra.processSample(t0, ch);            // quiet
-            const float t2 = _fsub.processSample(t0, ch);              // protect
-            y[ch]   = t0 + wQuiet * (t1 - t0) + wProtect * (t2 - t0);
-            inc[ch] = y[ch] - xd[ch];
+        // ── 5. Target curves ─────────────────────────────────────────────────
+        _fshelf.processPlanarTo(_inL, _inR, _t0L, _t0R, n);                 // neutral
+        if (enhanced) _fenh.processPlanarTo(_t0L, _t0R, _t0L, _t0R, n);
+        _fextra.processPlanarTo(_t0L, _t0R, _t1L, _t1R, n);                 // quiet
+        _fsub.processPlanarTo(_t0L, _t0R, _t2L, _t2R, n);                   // protect
 
-            const float s = boost_headroom_scale(xd[ch], inc[ch], HEADROOM_CEIL);
+        // ── 6. Blend by alpha + headroom guard (linked across channels) ──────
+        for (int i = 0; i < n; i++) {
+            const float wQuiet = _wQ[i], wProtect = _wP[i];
+
+            const float xl   = _inL[i];
+            const float yl   = _t0L[i] + wQuiet * (_t1L[i] - _t0L[i]) + wProtect * (_t2L[i] - _t0L[i]);
+            const float incL = yl - xl;
+            float scaleNeeded = 1.0f;
+            float s = boost_headroom_scale(xl, incL, HEADROOM_CEIL);
             if (s < scaleNeeded) scaleNeeded = s;
-        }
 
-        // ── 6. Headroom guard (linked across channels) ───────────────────────
-        guard = headroom_guard_step(guard, scaleNeeded, guardRel);
-        for (int ch = 0; ch < nch; ch++) {
-            samples[base + ch] = xd[ch] + guard * inc[ch];
+            float xr = 0.0f, incR = 0.0f;
+            if (nch > 1) {
+                xr = _inR[i];
+                const float yr = _t0R[i] + wQuiet * (_t1R[i] - _t0R[i]) + wProtect * (_t2R[i] - _t0R[i]);
+                incR = yr - xr;
+                s = boost_headroom_scale(xr, incR, HEADROOM_CEIL);
+                if (s < scaleNeeded) scaleNeeded = s;
+            }
+
+            guard = headroom_guard_step(guard, scaleNeeded, guardRel);
+            io[i * step] = xl + guard * incL;
+            if (nch > 1) io[i * step + 1] = xr + guard * incR;
         }
     }
 
