@@ -50,11 +50,27 @@ static void profReport(DspPipeline& pl, uint32_t fs) {
 
     profLine("[PROF] fs=%lu frame=%lu cpu=%luMHz budget=%.0fus (%.0f cyc/smp)\n", (unsigned long)fs,
              (unsigned long)frameLen, (unsigned long)mhz, (double)(budget / (float)mhz), (double)(budget / (float)frameLen));
+#if DSP_DUAL_CORE
+    // Split pipeline: "c0" = stage A on core 0, "c1" = stage B on core 1 (each total includes its part of the
+    // sub chain). A module line shows the core it is on: c0/c1 main chain, sc0/sc1 sub chain.
+    // If the worker could not be started everything runs as one stage: the c0 total stays empty.
+    const bool   two      = pl.profStageATotal().profN != 0;
+    const size_t split    = two ? pl.getSplit() : 0;
+    profModule("c0", pl.profStageATotal(), budget, frameLen);
+    profModule("c1", pl.profMainTotal(), budget, frameLen);
+    for (size_t i = 0; i < pl.getChainLength(); i++) profModule(i < split ? " c0" : " c1", *pl.getChain()[i], budget, frameLen);
+#else
     profModule("main", pl.profMainTotal(), budget, frameLen);
     for (size_t i = 0; i < pl.getChainLength(); i++) profModule(" -", *pl.getChain()[i], budget, frameLen);
+#endif
 #ifdef USING_SUB_OUT
-    profModule("sub", pl.profSubTotal(), budget, frameLen);
+    profModule("sub", pl.profSubTotal(), budget, frameLen);      // one-core path only (empty when split)
+#if DSP_DUAL_CORE
+    const size_t subSplit = two ? pl.getSubSplit() : 0;
+    for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(i < subSplit ? "sc0" : "sc1", *pl.getSubChain()[i], budget, frameLen);
+#else
     for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(" -", *pl.getSubChain()[i], budget, frameLen);
+#endif
 #endif
 }
 

@@ -38,6 +38,7 @@
 #include "drc.h"
 #include "volume.h"
 #include "leftrighteq.h"
+#include "dsp_split_cfg.h"
 
 struct SharedScratchpad {
     float __attribute__((aligned(16))) buf1[DSP_FRAME_SAMPLES];
@@ -55,6 +56,28 @@ struct SharedScratchpad {
 #define PIPELINE_MAIN_COUNT DSP_MODULE_COUNT
 #endif
 
+#define PIPELINE_SUB_COUNT 7      // modules in the sub chain
+
+#if DSP_DUAL_CORE
+// One block travelling through the two stages of the split pipeline (see dsp_split.h).
+struct DspFrame {
+    float __attribute__((aligned(16))) buf[DSP_FRAME_SAMPLES];
+    size_t     n = 0;
+    DspModule* a[PIPELINE_MAIN_COUNT];      // stage A modules (core 0), captured when the frame entered
+    DspModule* b[PIPELINE_MAIN_COUNT];      // stage B modules (core 1), run one frame later
+    size_t     nA = 0, nB = 0;
+#ifdef USING_SUB_OUT
+    float __attribute__((aligned(16))) tap[DSP_FRAME_SIZE];
+    float __attribute__((aligned(16))) sub[DSP_FRAME_SAMPLES];   // sub audio (dual mono), stage A then B
+    DspModule* sa[PIPELINE_SUB_COUNT];      // sub chain: stage A part (core 0)
+    DspModule* sb[PIPELINE_SUB_COUNT];      // sub chain: stage B part (core 1)
+    size_t     tapN = 0, nSa = 0, nSb = 0;
+    int        subDelay = 0;                // alignment delay, fixed when the frame entered
+    bool       subOn = false;
+#endif
+};
+#endif
+
 class DspPipeline {
 public:
     SharedScratchpad scratchpad;
@@ -62,6 +85,25 @@ public:
     void init(int32_t sampleRate, int32_t numChannels);
 
     void processFrame(float* __restrict samples, size_t numSamples);
+
+#if DSP_DUAL_CORE
+    // ── Split pipeline (used by DspSplit). planStages/rebalance/serviceGuard: only while stage A is idle. ──
+    void planStages(DspFrame& f, size_t numSamples);
+    void runStageA(DspFrame& f);            // core 0
+    void runStageB(DspFrame& f);            // core 1
+    static bool stagesShareModule(const DspFrame& next, const DspFrame& pending);   // next.a ∩ pending.b
+    void rebalance(size_t numSamples);      // move the split so both cores get a similar load
+    bool takeGuardReset();                  // true: stage B saw NaN/Inf, state has now been cleared
+    // k = main modules on core 0, j = sub modules on core 0. k = 0: both automatic (default).
+    void setFixedSplit(size_t k, size_t j = 0) { _fixedSplit = k; _fixedSubSplit = j; if (k) { _split = k; _subSplit = j; } }
+    size_t getSplit() const      { return _split; }
+    size_t getSubSplit() const   { return _subSplit; }
+    DspModule& profStageATotal() { return _profStageA; }
+#ifdef USING_SUB_OUT
+    const float* processSubFrame(DspFrame& f);     // nullptr while the sub output is off
+    const float* silentSub(size_t numSamples);     // same, but silence instead of audio
+#endif
+#endif
 
     // ── Module Accessors ──────────────────────────────────────────────────────
 
@@ -165,6 +207,27 @@ private:
     // DSP_MODULE_COUNT (config.h) stays 15 = all modules; with USING_SUB_OUT ISF 2 runs in the sub chain instead.
     static const size_t CHAIN_LENGTH = PIPELINE_MAIN_COUNT;
 
+    void runModules(DspModule* const* list, size_t count, float* samples, size_t numSamples,
+                    SharedScratchpad* pad, float* tap, size_t* tapN);
+    bool outputIsBad(const float* samples, size_t total);   // USING_OUTPUT_GUARD scan, tracks the peak
+#ifdef USING_SUB_OUT
+    const float* runSubChain(const float* tap, size_t tapN, size_t numSamples);
+    void resetSubState();                                    // before the sub runs again after being off
+    void loadSub(const float* tap, size_t numSamples, int delay, float* out);   // delayed tap -> dual mono
+    void runSubModules(DspModule* const* list, size_t count, float* buf, size_t numSamples, SharedScratchpad* pad);
+    bool guardSub(float* buf, size_t numSamples);            // true: NaN/Inf found, buffer muted
+#endif
+
+#if DSP_DUAL_CORE
+    SharedScratchpad _padA;                 // stage A runs at the same time as stage B + sub: own buffers
+    size_t   _split      = 2;               // stage A = _chain[0 .. _split-1]
+    size_t   _fixedSplit = 0;
+    size_t   _subSplit      = 0;            // stage A also runs _subChain[0 .. _subSplit-1]
+    size_t   _fixedSubSplit = 0;
+    float    _cycPerSample = 0.0f;          // CPU cycles available per sample frame
+    bool     _guardPending = false;
+#endif
+
     VolumeControl           _mmparamGain;   // [00]
     VolumeControl           _preGain;       // [01]
     ParametricEQ            _preeq;         // [02]
@@ -187,7 +250,7 @@ private:
     bool _chainBuilt = false;               // init() ran before (a sample-rate change re-inits: keep the user's order)
 
 #ifdef USING_SUB_OUT
-    static const size_t SUB_CHAIN_LENGTH = 7;
+    static const size_t SUB_CHAIN_LENGTH = PIPELINE_SUB_COUNT;
     DynamicBass   _subDynBass;   // [0] MODULE_ID_SUB_DYNAMIC_BASS
     VirtualBass   _subVBass;     // [1] MODULE_ID_SUB_VIRTUAL_BASS
     ParametricEQ  _subEq;        // [2] MODULE_ID_SUB_EQ (default: 4th-order Butterworth LP @ 80 Hz)
@@ -218,7 +281,10 @@ private:
         const char* getName() const override { return "TOTAL chain"; }
         uint8_t getModuleId() const override { return 0; }
     };
-    ProfTotal         _profMain;
+    ProfTotal         _profMain;            // split pipeline: stage B (core 1) only
+#if DSP_DUAL_CORE
+    ProfTotal         _profStageA;          // split pipeline: stage A (core 0)
+#endif
 #ifdef USING_SUB_OUT
     ProfTotal         _profSub;
 #endif

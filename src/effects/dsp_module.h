@@ -29,6 +29,10 @@ class DspModule {
 public:
     virtual ~DspModule() = default;
 
+    // Running average of the cycles process() takes per frame. Used to place the core split (dsp_split.h).
+    // Written by whichever task runs the module, read only while that task is idle.
+    uint32_t loadCyc = 0;
+
     SharedScratchpad* _scratchpad = nullptr;
     void setScratchpad(SharedScratchpad* pad) { _scratchpad = pad; }
 

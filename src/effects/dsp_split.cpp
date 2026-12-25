@@ -1,0 +1,125 @@
+/** @file dsp_split.cpp — see dsp_split.h */
+#include "dsp_split.h"
+
+#if DSP_DUAL_CORE
+
+#include <Arduino.h>
+#include <string.h>
+
+#ifdef DSP_SPLIT_HOST
+  #define SEM_GIVE(s) (s).give()
+  #define SEM_TAKE(s) (s).take()
+
+bool DspSplit::begin(DspPipeline* pipeline) {
+    _p = pipeline;
+    _thread = std::thread([this] { workerLoop(); });
+    _active = true;
+    return true;
+}
+
+DspSplit::~DspSplit() {
+    if (!_active) return;
+    waitIdle();
+    _stop = true;
+    SEM_GIVE(_kick);
+    _thread.join();
+}
+#else
+  #define SEM_GIVE(s) xSemaphoreGive(s)
+  #define SEM_TAKE(s) xSemaphoreTake(s, portMAX_DELAY)
+
+bool DspSplit::begin(DspPipeline* pipeline) {
+    _p = pipeline;
+    _kick = xSemaphoreCreateBinary();
+    _done = xSemaphoreCreateBinary();
+    if (!_kick || !_done) return false;
+    if (xTaskCreatePinnedToCore(taskEntry, "DspWorker", DSP_WORKER_STACK_SIZE, this,
+                                DSP_WORKER_PRIORITY, &_task, DSP_WORKER_CORE) != pdPASS) return false;
+    _active = true;
+    return true;
+}
+
+void IRAM_ATTR DspSplit::taskEntry(void* self) { static_cast<DspSplit*>(self)->workerLoop(); }
+#endif
+
+void IRAM_ATTR DspSplit::workerLoop() {
+    for (;;) {
+        SEM_TAKE(_kick);
+#ifdef DSP_SPLIT_HOST
+        if (_stop) return;
+#endif
+        const uint32_t t0 = micros();
+        _p->runStageA(*_job);
+        const uint32_t dt = micros() - t0;
+        _usA = dt;
+        if (dt > _maxA) _maxA = dt;
+        SEM_GIVE(_done);
+    }
+}
+
+void IRAM_ATTR DspSplit::kick(DspFrame& f) {
+    _job  = &f;
+    _busy = true;
+    SEM_GIVE(_kick);
+}
+
+void IRAM_ATTR DspSplit::waitIdle() {
+    if (!_busy) return;
+    SEM_TAKE(_done);
+    _busy = false;
+}
+
+void DspSplit::flush() {
+    waitIdle();
+    _havePrev = false;
+}
+
+DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples) {
+    DspFrame& cur  = _frame[_w];
+    DspFrame& prev = _frame[_w ^ 1];
+    const uint32_t lastA = _usA;                   // the worker is idle here
+
+    if (_p->takeGuardReset() && _havePrev) {       // NaN in the last block: the pending one is tainted too
+        memset(prev.buf, 0, sizeof(prev.buf));
+#ifdef USING_SUB_OUT
+        memset(prev.sub, 0, sizeof(prev.sub));
+#endif
+    }
+    if (++_count % REBALANCE_EVERY == 0) _p->rebalance(numSamples);
+    _p->planStages(cur, numSamples);
+
+    const bool serial = _havePrev && DspPipeline::stagesShareModule(cur, prev);
+    if (!serial) kick(cur);
+
+    Out out;
+    out.sub = nullptr;
+    const uint32_t t0 = micros();
+    if (_havePrev) {
+        _p->runStageB(prev);
+#ifdef USING_SUB_OUT
+        out.sub = _p->processSubFrame(prev);
+#endif
+        out.n = prev.n;
+    } else {
+        // First block after start/flush: nothing to play yet. Write silence so that the TX queues
+        // are filled exactly as with one core (one block per block read, main and sub alike).
+        memset(prev.buf, 0, numSamples * DSP_NUM_CHANNELS * sizeof(float));
+#ifdef USING_SUB_OUT
+        out.sub = _p->silentSub(numSamples);
+#endif
+        out.n = numSamples;
+    }
+    const uint32_t dt = micros() - t0;
+    _usB = dt;
+    if (dt > _maxB) _maxB = dt;
+
+    if (serial) { _serial = _serial + 1; kick(cur); }
+
+    out.main   = prev.buf;
+    out.busyUs = serial ? dt + lastA : (dt > lastA ? dt : lastA);
+    _havePrev = true;
+    _w ^= 1;
+    return out;
+}
+
+#endif // DSP_DUAL_CORE

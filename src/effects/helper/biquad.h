@@ -158,7 +158,7 @@ public:
     void designAllPass(float f0, float Q, float fs);
 
     /**
-     * Process two planar arrays (L and R separated) using ESP-DSP SIMD.
+     * Process two planar arrays (L and R separated)
      * @param inOutL Left channel buffer (in-place)
      * @param inOutR Right channel buffer (in-place)
      * @param numFrames Number of samples per channel
@@ -178,6 +178,11 @@ public:
     /**
      * Stereo block filter, out of place (in == out is allowed). Coefficients and state live in
      * registers for the whole block: the per-sample form reloads them from memory every sample.
+     * @param inL Left channel input
+     * @param inR Right channel input
+     * @param outL Left channel output
+     * @param outR Right channel output
+     * @param numFrames Number of samples per channel
      */
     inline void IRAM_ATTR processPlanarTo(const float* inL, const float* inR, float* outL, float* outR, size_t numFrames) {
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
@@ -208,6 +213,11 @@ public:
     /**
      * Two sections in series on one mono block, in ONE loop, so the FPU has two recursions to
      * overlap (one section alone stalls on its own feedback). Same result as a then b.
+     * @param a First Biquad section
+     * @param b Second Biquad section
+     * @param buf Buffer to process (in-place)
+     * @param numFrames Number of samples
+     * @param channel Channel index (0 for Left, 1 for Right)
      */
     static inline void IRAM_ATTR processCascade2(Biquad& a, Biquad& b, float* __restrict buf, size_t numFrames, int channel) {
 #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)

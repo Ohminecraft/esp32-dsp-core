@@ -21,6 +21,7 @@
 #include "audio/audio_io.h"
 #include "audio/audio_sync.h"
 #include "effects/dsp_pipeline.h"
+#include "effects/dsp_split.h"
 #include "control/uart_protocol.h"
 #include "control/bt_at.h"
 #include "control/log_stream.h"
@@ -59,6 +60,9 @@ static BatteryMonitor  g_battery;
 
 // Audio processing buffer (16-byte aligned for SIMD)
 static float __attribute__((aligned(16))) g_audioBuf[DSP_FRAME_SAMPLES];
+#if DSP_DUAL_CORE
+static DspSplit g_split;   // main chain split over both cores (effects/dsp_split.h); unused if begin() fails
+#endif
 
 // Task handles
 static TaskHandle_t g_audioTaskHandle   = NULL;
@@ -207,9 +211,17 @@ void IRAM_ATTR audioTask(void* param) {
     size_t sampleReadSize = 0;
 
     while (true) {
+#if DSP_DUAL_CORE
+        // Stage A of the previous block must be finished before anything below touches DSP state.
+        if (g_split.active()) g_split.waitIdle();
+#endif
         // Pipeline not ready (reinit in progress or clock absent) — wait here. At this point the
         // task holds no I2S driver lock, so the caller of parkAudioTask() may reconfigure.
         if (!g_pipelineReady) {
+            g_audioIO.holdTx();                      // stopped on purpose: missed blocks are not counted
+#if DSP_DUAL_CORE
+            if (g_split.active()) g_split.flush();   // do not replay a block from before the restart
+#endif
             g_audioParked = true;
             vTaskDelay(1);
             continue;
@@ -219,6 +231,27 @@ void IRAM_ATTR audioTask(void* param) {
         //    Runs before the blocking I2S read, i.e. in the slack of the frame period,
         //    so the audio task is the only thread that ever mutates live DSP state.
         g_audioCmdQ.drain();
+
+#if DSP_DUAL_CORE
+        if (g_split.active()) {
+            // Both cores: core 0 runs the first part of the chain on the new block while this core runs the
+            // rest of the chain (and the sub chain) on the previous one. One block of extra latency.
+            float* in = g_split.inputBuffer();
+            sampleReadSize = g_audioIO.readFrame(in, DSP_FRAME_SIZE);
+            if (sampleReadSize == 0) continue;
+
+            const DspSplit::Out out = g_split.process(sampleReadSize);
+            g_lastFrameUs = out.busyUs;                       // the busier core: that is what limits the load
+            if (out.busyUs > g_maxFrameUs) g_maxFrameUs = out.busyUs;
+
+            g_audioIO.writeFrame(out.main, out.n);
+#ifdef USING_SUB_OUT
+            if (out.sub) g_audioIO.writeSub(out.sub, out.n);
+            else         g_audioIO.holdSub();
+#endif
+            continue;
+        }
+#endif
 
         // 1. Read input frame from Source (I2S or USB) into g_audioBuf
         sampleReadSize = g_audioIO.readFrame(g_audioBuf, DSP_FRAME_SIZE);
@@ -242,6 +275,7 @@ void IRAM_ATTR audioTask(void* param) {
         g_audioIO.writeFrame(g_audioBuf, sampleReadSize);
 #ifdef USING_SUB_OUT
         if (subOut) g_audioIO.writeSub(subOut, sampleReadSize);
+        else        g_audioIO.holdSub();
 #endif
     }
 }
@@ -483,16 +517,30 @@ void IRAM_ATTR controlTask(void* param) {
 
             #ifndef DISABLE_PERF_LOG
                 #ifndef USING_OUTPUT_GUARD
-                LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable] Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us, Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u, Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
-                #else
-                LOG_INFO("PERF", "Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us, Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u, Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f, CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu",
+                LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable]");
                 #endif
-                    g_lastFrameUs, s_usage, (unsigned long)s_fs,
-                    g_maxFrameUs, ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), g_audioIO.getWriteTimeouts(), g_audioIO.getReadTimeouts(),
-                    (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), (double)g_pipeline.takePeak(),
-                    (unsigned long)g_audioCmdQ.takeMaxDrainUs(), (unsigned long)g_audioCmdQ.getApplied(), (unsigned long)g_audioCmdQ.getDropped(), (unsigned long)g_audioCmdQ.getSyncFallbacks());
+                LOG_INFO("PERF", "Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us", g_lastFrameUs, s_usage, (unsigned long)s_fs, g_maxFrameUs);
+                LOG_INFO("PERF", "Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u", ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                LOG_INFO("PERF", "Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f", (unsigned long)g_audioIO.getWriteTimeouts(), (unsigned long)g_audioIO.getReadTimeouts(), (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), (double)g_pipeline.takePeak());
+                LOG_INFO("PERF", "CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu", (unsigned long)g_audioCmdQ.takeMaxDrainUs(), (unsigned long)g_audioCmdQ.getApplied(), (unsigned long)g_audioCmdQ.getDropped(), (unsigned long)g_audioCmdQ.getSyncFallbacks());
             #endif
             g_maxFrameUs = 0;
+
+            #ifndef DISABLE_PERF_LOG
+                // Running totals: a number that goes up while audio plays is a dropout.
+                LOG_INFO("PERF", "I2S: TX miss main %lu, sub %lu, RX overflow %lu",
+                    (unsigned long)g_audioIO.getTxMisses(), (unsigned long)g_audioIO.getSubTxMisses(),
+                    (unsigned long)g_audioIO.getRxOverflows());
+            #endif
+            #if DSP_DUAL_CORE && !defined(DISABLE_PERF_LOG)
+                if (g_split.active() && !g_isclockabsent) {
+                    LOG_INFO("PERF", "Dual core: core0 %lu us (max %lu), core1 %lu us (max %lu), on core0: %u main + %u sub modules, serial blocks: %lu",
+                        (unsigned long)g_split.stageAUs(), (unsigned long)g_split.takeMaxAUs(),
+                        (unsigned long)g_split.stageBUs(), (unsigned long)g_split.takeMaxBUs(),
+                        (unsigned)g_pipeline.getSplit(), (unsigned)g_pipeline.getSubSplit(),
+                        (unsigned long)g_split.serialFrames());
+                }
+            #endif
         }
 
         // Smooth RGB LED update (Core 0)
@@ -640,6 +688,14 @@ void setup() {
         DISPLAY_TASK_CORE
     );
     #endif
+
+#if DSP_DUAL_CORE
+    if (g_split.begin(&g_pipeline)) {
+        LOG_INFO("INIT", "Dual-core DSP: chain split over core %d and core %d", DSP_WORKER_CORE, AUDIO_TASK_CORE);
+    } else {
+        LOG_ERROR("INIT", "Dual-core DSP: worker task not created, running on one core");
+    }
+#endif
 
     // 6. Create audio task (Core 1) — it waits (parked) until AudioSync
     //    reports the first clock.

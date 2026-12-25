@@ -34,6 +34,7 @@
 #define USING_SUB_OUT               // Enable separate sub out channel on I2S_NUM_0 (see txSubHandle in AudioIO) - requires wiring to separate DAC input and additional I2S channel init
 //#define USING_OUTPUT_GUARD          // Enable output guard to mute audio and reset module state on NaN/Inf detection (may slightly decrease performance, but prevents runaway DAC output)
 //#define USE_MASTER_MODE
+//#define DISABLE_DUAL_CORE_DSP      // Disable dual-core DSP pipeline
 
 #ifdef CONFIG_IDF_TARGET_ESP32
     #define USING_SUB_OUT_ASYNC       // Requires for ESP32 target due to DRAM limitations

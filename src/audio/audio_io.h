@@ -97,6 +97,14 @@ public:
     uint32_t getSubWriteTimeouts() const { return _subWriteTimeouts; }
 #endif
 
+    // DMA periods that went by while audio was running but no block had been handed over in time. Counted by
+    // the I2S driver: a TX miss is one period of silence at the DAC, an RX overflow is one block of input lost.
+    uint32_t getTxMisses()    const { return _txMiss; }
+    uint32_t getSubTxMisses() const { return _subMiss; }
+    uint32_t getRxOverflows() const { return _rxOvf; }
+    void holdTx()  { _txLive = false; _subLive = false; }   // audio stopped on purpose: do not count
+    void holdSub() { _subLive = false; }                    // sub output switched off
+
     uint32_t getReadTimeouts()  const { return _readTimeouts;  }
     uint32_t getWriteTimeouts() const { return _writeTimeouts; }
     uint32_t getClipSamples()   const { return _clipSamples;   }   // samples hard-clipped at the DAC stage
@@ -105,6 +113,13 @@ public:
 
 private:
     void initI2S();
+
+    static bool onTxMiss(i2s_chan_handle_t, i2s_event_data_t*, void* self);
+    static bool onSubMiss(i2s_chan_handle_t, i2s_event_data_t*, void* self);
+    static bool onRxOverflow(i2s_chan_handle_t, i2s_event_data_t*, void* self);
+
+    volatile uint32_t _txMiss = 0, _subMiss = 0, _rxOvf = 0;     // written by the I2S ISR
+    volatile bool     _txLive = false, _subLive = false;         // written by the audio task
 
     i2s_chan_handle_t _rxHandle = nullptr;
     i2s_chan_handle_t _txHandle = nullptr;
@@ -127,7 +142,7 @@ private:
     // Only accessed from audioTask (single-threaded hot path)
     static int32_t s_rxBuf[DSP_FRAME_SAMPLES];
     static int32_t s_txBuf[DSP_FRAME_SAMPLES];
-    #if defined(USING_SUB_OUT) && !defined(USING_SUB_OUT_ASYNC)
+    #ifdef USING_SUB_OUT
     static int32_t s_txSubBuf[DSP_FRAME_SIZE];    // sub out: mono, one int32 per frame
     #endif
     static int32_t s_zeroBuf[DSP_FRAME_SAMPLES]; // all-zero buffer 

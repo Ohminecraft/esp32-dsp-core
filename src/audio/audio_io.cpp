@@ -19,6 +19,26 @@ int32_t AudioIO::s_txSubBuf[DSP_FRAME_SIZE];    // for sub out (mono)
 int32_t AudioIO::s_zeroBuf[DSP_FRAME_SAMPLES] = {0}; // all-zero buffer for underrun muting
 
 // ---------------------------------------------------------------------------
+// Deadline counters (I2S ISR)
+// ---------------------------------------------------------------------------
+
+bool IRAM_ATTR AudioIO::onTxMiss(i2s_chan_handle_t, i2s_event_data_t*, void* self) {
+    AudioIO* io = static_cast<AudioIO*>(self);
+    if (io->_txLive) io->_txMiss = io->_txMiss + 1;
+    return false;
+}
+bool IRAM_ATTR AudioIO::onSubMiss(i2s_chan_handle_t, i2s_event_data_t*, void* self) {
+    AudioIO* io = static_cast<AudioIO*>(self);
+    if (io->_subLive) io->_subMiss = io->_subMiss + 1;
+    return false;
+}
+bool IRAM_ATTR AudioIO::onRxOverflow(i2s_chan_handle_t, i2s_event_data_t*, void* self) {
+    AudioIO* io = static_cast<AudioIO*>(self);
+    if (io->_txLive) io->_rxOvf = io->_rxOvf + 1;
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // Init / Deinit
 // ---------------------------------------------------------------------------
 
@@ -184,6 +204,19 @@ void AudioIO::initI2S() {
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txSubHandle, &std_cfg));
     #endif
 
+    // Deadline counters: must be registered before the channels are enabled
+    i2s_event_callbacks_t rxCbs = {};
+    rxCbs.on_recv_q_ovf = onRxOverflow;
+    i2s_channel_register_event_callback(_rxHandle, &rxCbs, this);
+    i2s_event_callbacks_t txCbs = {};
+    txCbs.on_send_q_ovf = onTxMiss;
+    i2s_channel_register_event_callback(_txHandle, &txCbs, this);
+    #ifdef USING_SUB_OUT
+    i2s_event_callbacks_t subCbs = {};
+    subCbs.on_send_q_ovf = onSubMiss;
+    i2s_channel_register_event_callback(_txSubHandle, &subCbs, this);
+    #endif
+
     // Enable RX first so DMA starts filling before TX drains
     ESP_ERROR_CHECK(i2s_channel_enable(_rxHandle));
     ESP_ERROR_CHECK(i2s_channel_enable(_txHandle));
@@ -307,6 +340,7 @@ size_t IRAM_ATTR AudioIO::writeFrame(const float* __restrict buffer, size_t numS
         return 0;
     }
     if (err != ESP_OK) return 0;
+    _txLive = true;
 
     return bytesWritten / (sizeof(int32_t) * (size_t)_numChannels);
 }
@@ -344,6 +378,7 @@ size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_
         return 0;
     }
     if (err != ESP_OK) return 0;
+    _subLive = true;
     return bytesWritten / sizeof(int32_t);
 }
 #endif
