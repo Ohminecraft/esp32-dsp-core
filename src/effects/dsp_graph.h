@@ -77,7 +77,9 @@ enum GraphError : uint8_t {
     GRAPH_ERR_LOCKED,            // a fixed block is not in its place
     GRAPH_ERR_SUB_MONO,          // no Mono block that every way from the main path to OUT_SUB goes through
     GRAPH_ERR_BUFFERS,           // too many parallel branches
-    GRAPH_ERR_STEPS
+    GRAPH_ERR_STEPS,
+    GRAPH_ERR_DATA,              // transfer incomplete or damaged
+    GRAPH_ERR_MEMORY
 };
 struct GraphResult { GraphError err; uint8_t node; };         // node: ID of the block to look at (0xFF: none)
 
@@ -125,6 +127,19 @@ GraphResult compileGraph(const DspGraph& g, const GraphLimits& lim, GraphProgram
 
 /** The graph of two plain chains (module IDs in order); the sub leaves the main chain after main[1] (Pre EQ). nSub 0: no sub. */
 void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds, size_t nSub, DspGraph& g);
+
+/** Reads two plain chains back from any drawing of them. false: the graph is something else (blocks left out, another
+ *  sub source, parallel branches). Both arrays need GRAPH_MAX_MODULES entries. */
+bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub);
+
+// Storage and transfer format, little-endian:
+//   header 8 bytes  [version][nodes][wires][0][0][0][CRC-16 of all other bytes]
+//   node   4 bytes  [id][kind][x][y]
+//   wire   5 bytes  [source][destination][input pin, bit 7 = inverted][gain int16, dB*256]
+#define GRAPH_BLOB_VERSION 1
+#define GRAPH_BLOB_MAX     (8 + 4 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)
+size_t graphPack(const DspGraph& g, uint8_t* out);                       // returns the size, at most GRAPH_BLOB_MAX
+bool   graphUnpack(const uint8_t* in, size_t len, DspGraph& g);          // false: damaged. The graph itself is not checked
 
 /** Limit a wanted core split to one that is allowed: k main modules (at least 2) and j sub modules on core 0. */
 void graphClampCut(const GraphProgram& p, size_t& k, size_t& j);

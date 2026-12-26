@@ -9,6 +9,8 @@
 
 #include "preset_manager.h"
 #include <stddef.h>
+#include <memory>
+#include <new>
 #include "../../utils/debug_log.h"
 
 #define TAG "PRESET"
@@ -644,7 +646,18 @@ bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
     if (slot >= MAX_PRESET_SLOTS) return false;
 
     // Make sure every queued parameter change has reached the modules before we snapshot them.
-    if (_aq) _aq->fence();
+    // The graph is copied by the audio task, the only one that changes it.
+    uint8_t graph[GRAPH_BLOB_MAX], ord[16], sord[16];
+    size_t  graphN = 0, ordN = 0, sordN = 0;
+    auto copyGraph = [&]() {
+        const DspGraph* g = pipeline.getGraph();
+        if (!g) return;
+        graphN = graphPack(*g, graph);
+        ordN   = pipeline.getOrder(*g, false, ord);
+        sordN  = pipeline.getOrder(*g, true, sord);
+    };
+    if (_aq) _aq->runSync(copyGraph);
+    else     copyGraph();
 
     g_inNvsSaving = true;
 
@@ -756,13 +769,13 @@ bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
     nvs_open_from_partition("nvs2", key.c_str(), NVS_READWRITE, &nvssave);
     nvs_set_blob(nvssave, "blob", &pd, sizeof(PresetData));
     {
-        uint8_t ord[16];                                    // chain order (module IDs of the movable slots), see DspPipeline::setChainOrder
-        const size_t on = pipeline.getChainOrder(ord, sizeof(ord));
-        nvs_set_blob(nvssave, "order", ord, on);
+        // Older firmware knows chain orders only: they are stored as long as the graph is two plain chains.
+        if (graphN) nvs_set_blob(nvssave, "graph", graph, graphN);
+        if (ordN)  nvs_set_blob(nvssave, "order", ord, ordN);
+        else       nvs_erase_key(nvssave, "order");
 #ifdef USING_SUB_OUT
-        uint8_t sord[8];
-        const size_t son = pipeline.getSubChainOrder(sord, sizeof(sord));
-        nvs_set_blob(nvssave, "suborder", sord, son);
+        if (sordN) nvs_set_blob(nvssave, "suborder", sord, sordN);
+        else       nvs_erase_key(nvssave, "suborder");
 #endif
     }
 
@@ -914,18 +927,40 @@ void PresetManager::applyPresetData(const PresetData& pd, DspPipeline& pipeline)
     pipeline.applyEnableMask(pd.en_mask);
 }
 
-bool PresetManager::readOrder(uint8_t slot, uint8_t* ids, size_t cap, size_t& n, const char* orderKey) {
-    n = 0;
-    if (slot >= MAX_PRESET_SLOTS) return false;
+size_t PresetManager::readKey(uint8_t slot, const char* name, uint8_t* out, size_t cap) {
+    if (slot >= MAX_PRESET_SLOTS) return 0;
     String key = getSlotKey(slot);
     nvs_handle_t h;
-    if (nvs_open_from_partition("nvs2", key.c_str(), NVS_READONLY, &h) != ESP_OK) return false;
+    if (nvs_open_from_partition("nvs2", key.c_str(), NVS_READONLY, &h) != ESP_OK) return 0;
     size_t len = cap;
-    esp_err_t e = nvs_get_blob(h, orderKey, ids, &len);
+    esp_err_t e = nvs_get_blob(h, name, out, &len);
     nvs_close(h);
-    if (e != ESP_OK || len == 0) return false;
-    n = len;
-    return true;
+    return e == ESP_OK ? len : 0;
+}
+
+bool PresetManager::readGraph(uint8_t slot, const DspPipeline& pipeline, DspPipeline::GraphUpdate& u) {
+    uint8_t blob[GRAPH_BLOB_MAX];
+    const size_t blobN = readKey(slot, "graph", blob, sizeof(blob));
+    bool use = blobN && graphUnpack(blob, blobN, u.graph);
+    if (blobN && !use) LOG_WARN(TAG, "Slot %d: damaged effect graph", slot);
+
+    // A chain order next to it: the slot is two plain chains. When the two differ, older firmware saved the slot last,
+    // so the order counts.
+    uint8_t ord[2][16], have[16];
+    const size_t n[2] = { readKey(slot, "order", ord[0], sizeof(ord[0])), readKey(slot, "suborder", ord[1], sizeof(ord[1])) };
+    for (int sub = 0; sub < 2; sub++)
+        if (n[sub] && use) use = pipeline.getOrder(u.graph, sub, have) == n[sub] && memcmp(have, ord[sub], n[sub]) == 0;
+
+    if (!use) {
+        pipeline.factoryGraph(u.graph);             // a list that does not fit leaves the factory order
+        for (int sub = 0; sub < 2; sub++)
+            if (n[sub]) pipeline.setOrder(u.graph, sub, ord[sub], n[sub]);
+    }
+    const GraphResult r = pipeline.prepareGraph(u);
+    if (r.err == GRAPH_OK) return true;
+    LOG_WARN(TAG, "Slot %d: effect graph refused (error %d, block %d), using the factory graph", slot, (int)r.err, r.node);
+    pipeline.factoryGraph(u.graph);
+    return pipeline.prepareGraph(u).err == GRAPH_OK;
 }
 
 bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline,
@@ -933,30 +968,34 @@ bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline,
     // NVS read stays on the caller's (non-RT) task.
     static PresetData pd;
     if (!readSlot(slot, pd)) return false;
-    uint8_t ord[16]; size_t ordN = 0;
-    const bool hasOrder = readOrder(slot, ord, sizeof(ord), ordN);   // no key (older slot) -> factory order
+    std::unique_ptr<DspPipeline::GraphUpdate> graph(new (std::nothrow) DspPipeline::GraphUpdate);
+    if (!graph) LOG_ERROR(TAG, "No memory for the effect graph of slot %d, keeping the current one", slot);
+    else if (!readGraph(slot, pipeline, *graph)) graph.reset();
 #ifdef USING_SUB_OUT
     static SubPresetData sd;
     const bool hasSub = readSub(slot, sd);
-    uint8_t sord[8]; size_t sordN = 0;
-    const bool hasSubOrder = readOrder(slot, sord, sizeof(sord), sordN, "suborder");
 #endif
+    const bool queued = viaQueue && _aq;
+    if (queued && graph && !pipeline.isRunning(*graph)) {
+        // Another graph: fade out before the new parameters, so that they are not heard on the old graph.
+        pipeline.requestSilence();
+        for (int ms = 0; ms < 60 && !pipeline.isSilent() && !_aq->audioIdlePublic(); ms += 2) delay(2);
+    }
 
     // Everything that touches live DSP state runs on the audio task (when it is alive),
     // between two frames, as ONE job so the preset appears atomically.
     auto job = [&]() {
-        if (!(hasOrder && pipeline.setChainOrder(ord, ordN))) pipeline.resetChainOrder();
+        if (graph) pipeline.useGraph(*graph);
         applyPresetData(pd, pipeline);
 #ifdef USING_SUB_OUT
-        if (!(hasSubOrder && pipeline.setSubChainOrder(sord, sordN))) pipeline.resetSubChainOrder();
         if (hasSub) applySub(sd, pipeline);
         else        applySubNone(pipeline);
 #endif
         if (post) post(postCtx, pipeline);
         currentpresetidx = slot;
     };
-    if (viaQueue && _aq) _aq->runSync(job);
-    else                 job();
+    if (queued) _aq->runSync(job);
+    else        job();
 
     LOG_INFO(TAG, "Loaded preset from slot %d", slot);
     return true;

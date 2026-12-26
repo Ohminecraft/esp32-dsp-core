@@ -8,6 +8,7 @@
  *
  *   get [<group|path>]                 set <path> <value>          set <group> key=value key=value ...
  *   enable|disable <module>            save <1-5>   load <1-5>     chain [sub] [set a,b,c | move <m> <pos|up|down>]
+ *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | remove <block> | apply | revert | factory]
  *   sys   wifi on|off   reboot         help [<group>|set]          log on|off   prof on|off   clear
  */
 
@@ -16,6 +17,7 @@ import {
     buildSetIsfPreset, buildSetIsfBandParams, buildSetIsfConfig, buildSetChainOrder,
     buildEnableModule, buildDisableModule, floatToLE, leToFloat
 } from './protocol.js';
+import { graphCore } from './graph-core.js';
 
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
@@ -233,6 +235,7 @@ function emptyModel() {
         isf: { [MODULE.ISF_1]: { presets: [] }, [MODULE.ISF_2]: { presets: [] } },
         mask: null, subMask: null, preset: null,
         chain: { main: null, sub: null },
+        graph: null, graphRx: graphCore.createReceiver(),
         sys: {}
     };
 }
@@ -308,8 +311,11 @@ function updateModel(model, frame) {
             if (d.length >= 1) model.preset = d[0];
             return;
         case CMD.REPORT_CHAIN_ORDER:
-            if (d.length >= 3) model.chain[mod === MODULE.SUB_GAIN ? 'sub' : 'main'] =
-                { head: d[0], tail: d[1], ids: Array.from(d).slice(2) };
+            if (d.length >= 2) model.chain[mod === MODULE.SUB_GAIN ? 'sub' : 'main'] =
+                { head: d[0], tail: d[1], ids: Array.from(d).slice(2) };     // no IDs: the graph is not two plain chains
+            return;
+        case CMD.REPORT_GRAPH:
+            model.graph = model.graphRx.push(d) || model.graph;
             return;
         case CMD.SYS_REPORT:
             if (d.length >= 5) model.sys[d[0]] = f(1);
@@ -338,6 +344,7 @@ function createCli(io, opts = {}) {
     let acks = null;            // collecting ACKs: { want, list, resolve }
     let queue = Promise.resolve();
     let pendingOv = {};         // ISF override given on the line being planned
+    let draft = null;           // edited graph that is not applied yet: { graph, base = the device's graph it started from }
 
     const print = (t, c = '') => io.print(t, c);
 
@@ -350,7 +357,8 @@ function createCli(io, opts = {}) {
             }
         }
         if (acks && (frame.cmd === CMD.ACK_RESPONSE || frame.cmd === CMD.ERROR)) {
-            acks.list.push({ mod: frame.moduleId, code: frame.cmd === CMD.ERROR ? 0x100 + frame.data[0] : frame.data[0] });
+            acks.list.push({ mod: frame.moduleId, code: frame.cmd === CMD.ERROR ? 0x100 + frame.data[0] : frame.data[0],
+                             data: Array.from(frame.data) });
             if (acks.list.length >= acks.want) { const a = acks; acks = null; a.resolve(a.list); }
         }
     }
@@ -439,7 +447,8 @@ function createCli(io, opts = {}) {
         const g = groupOf(name);
         if (g.kind === 'sys') return showSys();
         const on = enabledOf(g);
-        print(`# ${g.title}${g.locked ? '  (always on)' : `  — ${on === undefined ? '?' : on ? 'ENABLED' : 'disabled'}`}`, 'cli-dim');
+        print(`# ${g.title}${g.locked ? '  (always on)' : `  — ${on === undefined ? '?' : on ? 'ENABLED' : 'disabled'}`}` +
+              (model.graph && !model.graph.nodes.some(n => n.kind === g.mod) ? '  (not in the effect graph)' : ''), 'cli-dim');
         if (g.kind === 'flat') {
             for (const [k, spec] of Object.entries(g.params)) print(`${name}.${k} = ${formatValue(spec, flatValue(g, spec))}`);
         } else if (g.kind === 'eq') {
@@ -896,12 +905,13 @@ function createCli(io, opts = {}) {
         const show = () => {
             const c = model.chain[chain];
             if (!c) fail(chain === 'sub' ? 'this firmware has no sub chain' : 'the device did not report its chain order');
+            if (!c.ids.length) fail('the effect graph is not two plain chains: use the graph commands (graph factory brings the chains back)');
             const fixed = (i) => i < c.head || i >= c.ids.length - c.tail;
             print(`${chain} chain: ` + c.ids.map((id, i) => fixed(i) ? `[${chainName(chain, id)}]` : chainName(chain, id)).join(' > '));
         };
         if (!args.length) { show(); print('[..] = fixed.   chain [sub] move <module> <position|up|down>   chain [sub] set a,b,c,...', 'cli-dim'); return; }
         const c = model.chain[chain];
-        if (!c) show();
+        if (!c || !c.ids.length) show();
         const movable = c.ids.slice(c.head, c.ids.length - c.tail);
         const idOf = (n) => {
             const id = CHAIN_IDS[chain][String(n).toLowerCase()];
@@ -932,6 +942,70 @@ function createCli(io, opts = {}) {
             print('note: DRC is no longer the last effect — peaks after it are not limited', 'cli-err');
     }
 
+    // ── Effect graph ───────────────────────────────────────────────────────
+
+    const GRAPH_USAGE = 'graph connect <a> <b>   graph cut <a> <b>   graph add <block> [before <block>]   graph remove <block>   ' +
+                        'graph apply | revert | factory';
+
+    function showGraph() {
+        graphCore.describe(draft ? draft.graph : model.graph).forEach(l => print(l));
+        if (draft) print('draft: graph apply sends it to the device, graph revert drops it', 'cli-dim');
+    }
+
+    async function sendGraph(graph) {
+        // One frame at a time: a refused one ends the transfer
+        for (const f of graphCore.buildFrames(graph)) {
+            const [r] = await sendAndWait([f]);
+            if (!r) fail('no answer to the graph command');
+            if (r.code !== 0) fail(`the device refused the graph: ${graph ? graphCore.errorText(graph, r.data) : `error ${r.data[1]}`}`);
+        }
+        if (!(await sync(true))) fail('sent, but reading the state back timed out');
+        if (graph && !graphCore.same(graph, model.graph)) fail('the device holds another graph than the one sent');
+    }
+
+    async function graphCommand(args) {
+        await refreshed();
+        if (!model.graph) fail('this firmware has no effect graph (update the firmware)');
+        if (draft && !graphCore.same(draft.base, model.graph)) {
+            draft = null;
+            print('the graph on the device has changed: the draft was dropped', 'cli-dim');
+        }
+        const word = (args.shift() || '').toLowerCase();
+        const names = args.map(a => a.toLowerCase());
+        const count = (...n) => { if (!n.includes(names.length)) fail(`usage: ${GRAPH_USAGE}`); };
+        let edit;
+        switch (word) {
+            case '': showGraph(); print(GRAPH_USAGE, 'cli-dim'); return;
+            case 'connect': count(2); edit = (g) => graphCore.connect(g, names[0], names[1]); break;
+            case 'cut':     count(2); edit = (g) => graphCore.cut(g, names[0], names[1]); break;
+            case 'remove':  count(1); edit = (g) => graphCore.remove(g, names[0]); break;
+            case 'add':
+                count(1, 3);
+                if (names.length === 3 && names[1] !== 'before') fail(`usage: ${GRAPH_USAGE}`);
+                edit = (g) => graphCore.add(g, names[0], names[2]);
+                break;
+            case 'revert': count(0); draft = null; return showGraph();
+            case 'factory':
+                count(0);
+                draft = null;
+                await sendGraph(null);
+                print('ok  factory graph in use', 'cli-ok');
+                return showGraph();
+            case 'apply':
+                count(0);
+                if (!draft) fail('nothing to apply');
+                await sendGraph(draft.graph);
+                draft = null;
+                print('ok  graph in use (save <1-5> keeps it in a preset)', 'cli-ok');
+                return showGraph();
+            default: fail(`usage: ${GRAPH_USAGE}`);
+        }
+        const g = graphCore.clone(draft ? draft.graph : model.graph);
+        try { edit(g); } catch (e) { fail(e.message); }
+        draft = { graph: g, base: model.graph };
+        showGraph();
+    }
+
     const HELP = [
         'get                               list the groups',
         'get <group|path>                  show values        e.g. get comp    get eq1.b3    get sys',
@@ -940,6 +1014,9 @@ function createCli(io, opts = {}) {
         'enable <module> / disable <module>',
         'save <1-5> / load <1-5>           device presets (changes are not saved until you save)',
         'chain [sub] [move <m> <pos> | set a,b,c]',
+        'graph                             show the effect graph',
+        'graph connect|cut <a> <b>         graph add <block> [before <block>]      graph remove <block>',
+        'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
         'wifi on|off      sys defaults      reboot',
         'log on|off       prof on|off       clear',
@@ -950,6 +1027,12 @@ function createCli(io, opts = {}) {
         if (!args.length) { HELP.forEach(l => print(l)); print('groups: ' + Object.keys(GROUPS).join(' '), 'cli-dim'); return; }
         const name = args[0].toLowerCase();
         if (name === 'set') { HELP.slice(2, 4).forEach(l => print(l)); return; }
+        if (name === 'graph') {
+            HELP.filter(l => l.startsWith('graph')).forEach(l => print(l));
+            print('blocks: ' + graphCore.blockNames().join(' '), 'cli-dim');
+            print('sub source: graph connect <block> mono', 'cli-dim');
+            return;
+        }
         const g = GROUPS[name];
         if (!g) fail(`no help for "${args[0]}"`);
         print(`# ${g.title}`, 'cli-dim');
@@ -1053,6 +1136,8 @@ function createCli(io, opts = {}) {
             }
             case 'chain':
                 return chainCommand(args);
+            case 'graph':
+                return graphCommand(args);
             default:
                 fail(`unknown command "${word}" (help)`);
         }
@@ -1072,8 +1157,11 @@ function createCli(io, opts = {}) {
         const words = text.split(/\s+/);
         const last = words[words.length - 1].toLowerCase();
         let list;
-        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'chain', 'sys', 'wifi', 'reboot', 'log', 'prof', 'help', 'clear'];
-        else {
+        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'chain', 'graph', 'sys', 'wifi', 'reboot', 'log', 'prof', 'help', 'clear'];
+        else if (words[0].toLowerCase() === 'graph') {
+            list = words.length === 2 ? ['connect', 'cut', 'add', 'remove', 'apply', 'revert', 'factory']
+                 : words.length === 4 && words[1] === 'add' ? ['before'] : graphCore.blockNames();
+        } else {
             list = [];
             for (const [name, g] of Object.entries(GROUPS)) {
                 list.push(name);

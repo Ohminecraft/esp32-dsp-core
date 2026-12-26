@@ -40,6 +40,7 @@
 #include "leftrighteq.h"
 #include "dsp_split_cfg.h"
 #include "dsp_graph.h"
+#include <string.h>
 
 struct SharedScratchpad {
     float __attribute__((aligned(16))) buf1[DSP_FRAME_SAMPLES];
@@ -138,7 +139,7 @@ public:
     // Peak |sample| seen since the last call (post-chain, pre-DAC). Values > 1.0 will be hard-clipped.
     float    takePeak()           { float p = _peak; _peak = 0.0f; return p; }
 
-    DspModule* getModuleById(uint8_t moduleId);
+    DspModule* getModuleById(uint8_t moduleId) const;
 
 #ifdef USING_SUB_OUT
     // ── Sub-out chain ─────────────────────────────────────────────────────────
@@ -175,25 +176,38 @@ public:
     uint8_t getSubEnableMask() const;
     void    applySubEnableMask(uint8_t mask);   // modules first, the output switch (bit0) last
 
-    /** Sub chain order (edited from the app only): the last slot (SubGain, the output switch) is locked, the six
-     *  modules before it can be permuted. Same rules as the main chain: audio task only, permutation by module ID. */
-    size_t  getSubMovableCount() const { return SUB_CHAIN_LENGTH - 1; }
-    size_t  getSubChainOrder(uint8_t* ids, size_t cap) const;
-    bool    setSubChainOrder(const uint8_t* ids, size_t n);
-    void    resetSubChainOrder();
 #endif
 
-    // ── Chain order (edited from the control app only) ───────────────────────────
-    // _chain[0..2] (MM Param Gain, Pre EQ, Pre Gain) and the LAST slot (Post Gain) are locked; the modules in
-    // between can be permuted. The enable mask is keyed by module ID, so reordering never changes its bits.
+    // ── Effect graph (dsp_graph.h) ───────────────────────────────────────────────
+    // What runs is a drawing of blocks and wires. Core 0 checks and compiles a new one, the audio task takes it over:
+    //   prepareGraph() (any task) -> useGraph() (audio task) -> serviceGraph() switches once the output is silent.
+    // While graphBusy() the audio task keeps the output faded out, so a change is not heard as a click.
+    struct GraphUpdate { DspGraph graph; GraphProgram prog; };      // about 2 KB: allocate it on the heap
+    /** Compile u.graph into u.prog. Touches nothing that is running. */
+    GraphResult prepareGraph(GraphUpdate& u) const;
+    /** Audio task, between blocks. `u` must have been accepted by prepareGraph(). */
+    void     useGraph(const GraphUpdate& u);
+    /** Audio task, every block before processing, stage A idle. `silent`: the block written next is silent. */
+    void     serviceGraph(bool silent);
+    bool     graphBusy() const { return _graphPending || _settle > 0 || _wantSilence; }
+    /** Any task: fade out ahead of a useGraph() that comes together with other changes (preset load). useGraph() ends it. */
+    void     requestSilence()  { _isSilent = false; _wantSilence = true; }
+    bool     isSilent() const  { return _isSilent; }
+    bool     isRunning(const GraphUpdate& u) const { return memcmp(&u.prog, &_prog[_active], sizeof(GraphProgram)) == 0; }
+    /** The graph asked for last (the switch may still be waiting for silence). nullptr: no memory for it at start. */
+    const DspGraph* getGraph() const { return _graph; }
+    void     factoryGraph(DspGraph& g) const;
+
+    // Chain order: only for a graph that is still two plain chains with every module in them. MM Param Gain, Pre EQ and
+    // Pre Gain at the head, Post Gain and Sub Gain at the end are locked; `ids` are the modules in between.
     static const size_t CHAIN_FIXED_HEAD = 3;
-    size_t   getMovableCount() const { return CHAIN_LENGTH - CHAIN_FIXED_HEAD - 1; }
-    /** Module IDs of the movable slots in processing order; returns how many were written (<= cap). */
-    size_t   getChainOrder(uint8_t* ids, size_t cap) const;
-    /** Apply a new order: `ids` must be a permutation of the movable modules. Audio task only (between frames).
-     *  Returns false (chain untouched) when the list is not such a permutation. */
-    bool     setChainOrder(const uint8_t* ids, size_t n);
-    void     resetChainOrder();              // factory order (the one init() builds)
+    /** All module IDs in processing order (CHAIN_LENGTH and SUB_CHAIN_LENGTH entries). false: not two plain chains. */
+    bool     getChains(const DspGraph& g, uint8_t* mainIds, uint8_t* subIds) const;
+    /** IDs of the movable modules; returns how many, 0 = not two plain chains. */
+    size_t   getOrder(const DspGraph& g, bool sub, uint8_t* ids) const;
+    /** false (graph untouched) when `ids` is not a permutation of the movable modules. */
+    bool     setOrder(DspGraph& g, bool sub, const uint8_t* ids, size_t n) const;
+
     /** Position of a module in _chain[] or -1 (e.g. ISF 2 when it runs in the sub chain). */
     int      getChainPos(uint8_t moduleId) const;
     /** Even = stable. Odd while a reorder is in progress; changes with every reorder (display polls it). */
@@ -209,9 +223,8 @@ private:
     // DSP_MODULE_COUNT (config.h) stays 15 = all modules; with USING_SUB_OUT ISF 2 runs in the sub chain instead.
     static const size_t CHAIN_LENGTH = PIPELINE_MAIN_COUNT;
 
-    // The chains below are turned into a graph and compiled into steps (dsp_graph.h) when their order changes.
-    const GraphProgram& program() { if (_orderDirty) buildProgram(); return _prog[_active]; }   // between blocks only
-    bool buildProgram();
+    void swapGraph();                                        // the prepared program takes over
+    void resetModules(uint8_t use);                          // GRAPH_USE_MAIN: all on the main path, GRAPH_USE_SUB: sub only
     void runSteps(const GraphProgram& p, uint64_t mask, float* const* buf, size_t numSamples, SharedScratchpad* pad, int subDelay);
     bool outputIsBad(const float* samples, size_t total);   // output guard scan, tracks the peak
 #ifdef USING_SUB_OUT
@@ -247,16 +260,18 @@ private:
     DRC                     _drc;           // [13]
     VolumeControl           _postGain;      // [14]
 
-    DspModule* _chain[CHAIN_LENGTH];
-    DspModule* _defaultChain[CHAIN_LENGTH];
+    DspModule* _chain[CHAIN_LENGTH];        // sorted by their place in the graph; blocks that are not in it at the end
+    DspModule* _defaultChain[CHAIN_LENGTH]; // factory order
     volatile uint32_t _orderVer = 0;
+    DspGraph*    _graph = nullptr;          // allocated by init(): static RAM is nearly full on the classic ESP32
     GraphProgram _prog[2] = {};             // [_active] is in use, the other one is free once the block in flight is out
-    uint8_t      _active = 0;
-    bool         _orderDirty = false;
+    volatile uint8_t _active = 0;
+    volatile bool _graphPending = false;    // the program that is not active waits for its turn
+    volatile int  _settle = 0;              // frames to stay silent after a switch: old audio in delay lines and core 1's block
+    volatile bool _wantSilence = false, _isSilent = false;
 #if GRAPH_MAX_BUFFERS > 1
     float __attribute__((aligned(16))) _buf[GRAPH_MAX_BUFFERS - 1][DSP_FRAME_SAMPLES];   // one core: buffers after `samples`
 #endif
-    bool _chainBuilt = false;               // init() ran before (a sample-rate change re-inits: keep the user's order)
 
 #ifdef USING_SUB_OUT
     static const size_t SUB_CHAIN_LENGTH = PIPELINE_SUB_COUNT;
@@ -269,7 +284,6 @@ private:
     VolumeControl _subGain;      // [6] MODULE_ID_SUB_GAIN (also the sub master switch)
     DspModule*    _subChain[SUB_CHAIN_LENGTH];
     DspModule*    _subDefaultChain[SUB_CHAIN_LENGTH];
-    bool          _subChainBuilt = false;
     float*        _mainIn  = nullptr;           // one core: block of the last processFrame()
     size_t        _subTapN = 0;                 // one core: frames waiting for processSub(), 0 = none
     static const int SUB_ALIGN_MAX = 5 * 960;   // compander, dyn bass, dyn EQ, ISF, DRC: 10 ms each @ 96 kHz

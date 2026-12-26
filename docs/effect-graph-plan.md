@@ -3,8 +3,9 @@
 Trạng thái: **đã duyệt** với các đề xuất ở mục 9 (2026-12-26). Branch `feature/effect-graph`, tách từ `Dev` (`a91c573`).
 
 - Giai đoạn 1: code xong, host test đạt, build đạt cả hai chip. Đã chạy 110 giây trên board (26/12/2026, sub tắt): lõi mới không tốn thêm CPU, mọi bộ đếm lỗi đứng yên. Sau đó người dùng chạy 90 giây với sub bật và đổi thứ tự khi đang phát, báo không có vấn đề (không có log).
-- ESP32 thường gần hết RAM tĩnh, nên chương trình trên chip đó giới hạn 32 bước (S3: 48). Giai đoạn 2 phải cấp phát phần thêm trong `init()`, không thêm biến tĩnh lớn.
-- Giai đoạn 2 đến 5: chưa làm.
+- ESP32 thường gần hết RAM tĩnh, nên chương trình trên chip đó giới hạn 32 bước (S3: 48). Phần thêm của giai đoạn 2 nằm trên heap.
+- Giai đoạn 2: code xong, host test đạt, build đạt cả hai chip. Người dùng đã chạy trên board (26/12/2026), báo log không có vấn đề (tôi không xem log). Mixer còn bị từ chối tới giai đoạn 4, vì trộn hai nhánh khác lookahead khi chưa bù trễ sẽ bị comb.
+- Giai đoạn 3 đến 5: chưa làm.
 
 ## 1. Mục tiêu
 
@@ -65,13 +66,14 @@ Tab mới **Schematic**, chỉ hiện khi firmware báo có tính năng này.
 - Giới hạn: 32 node, 40 dây, 4 buffer stereo sống cùng lúc. Có sub thì 21 module + 3 cổng = 24 node, còn 8 chỗ cho Mixer/Mono.
 - **Khoá**: `IN → MM Param Gain → Pre EQ` ở đầu, `Post Gain` ngay trước OUT L/R, `Sub Gain` ngay trước OUT SUB. Lý do: volume và tone trên TFT phải tác động lên cả hai đầu ra, và Sub Gain đang là công tắc của sub. `Pre Gain` được mở khoá.
 - **Đường sub phải đi qua Mono**: mọi đường từ main tới OUT SUB phải qua chung một block Mono, delay căn sub đặt ở đó. Block stereo đứng trước Mono vẫn được.
+- Vị trí mặc định theo hình người dùng vẽ: IN, MM Gain, Pre EQ nằm một hàng, phần còn lại của main đi xuống từ Pre EQ tới OUT, sub ở cột bên cạnh.
 - Sơ đồ mặc định giống hệt chuỗi v20: sub rẽ ra sau Pre EQ qua Mono, nên EQ/DRC của main vẫn không ảnh hưởng tới sub.
 
 ### 4.2 Từ hình vẽ sang code chạy
 
 1. App gửi sơ đồ. Core 0 nhận, kiểm tra rồi dịch thành **danh sách bước** đã sắp theo thứ tự: chạy module trên buffer x, copy, trộn, mono, delay.
 2. Kiểm tra sai thì từ chối kèm mã lỗi và node gây lỗi; sơ đồ đang chạy không đổi. Các lỗi bắt: vòng lặp, chân vào hở, trùng module, sai khoá, quá 4 buffer, CRC sai.
-3. Danh sách mới nằm ở ô nhớ thứ hai. Audio task chỉ việc đổi con trỏ giữa hai frame: fade ra khoảng 5 ms, đổi, reset các module mới thêm vào, fade lại.
+3. Danh sách mới nằm ở ô nhớ thứ hai. Audio task chỉ việc đổi con trỏ giữa hai frame: fade ra 512 frame (5 ms ở 96 kHz), đổi, reset các module mới thêm vào, chờ âm cũ ra khỏi các đường delay, fade lại 2048 frame. Sơ đồ dịch ra giống hệt cái đang chạy (chỉ dời vị trí) thì không ngắt tiếng.
 
 Audio task không phải dịch, không cấp phát bộ nhớ. Lệnh `chain` cũ cũng đi qua đường này, nên xử lý luôn mục đang mở "Reordering a chain during playback has no fade".
 
@@ -97,7 +99,7 @@ Dùng chung code chạy, nhưng giới hạn 2 buffer: đổi thứ tự, bỏ b
 
 **Preset**: thêm key `graph` cho mỗi slot. `PresetData` và `SubPresetData` không đổi, nên **không slot nào bị reset**.
 
-- Slot cũ chưa có `graph`: dựng sơ đồ từ `order`/`suborder`, nghe như cũ.
+- Slot cũ chưa có `graph`: dựng sơ đồ từ `order`/`suborder`, nghe như cũ. Có cả hai mà khác nhau thì `order` thắng, vì slot đó được firmware cũ lưu sau cùng.
 - `graph` hỏng hoặc sai: dùng sơ đồ mặc định.
 - Vẫn ghi `order`/`suborder` khi sơ đồ còn là hai chuỗi thẳng, để hạ về v20 không mất thứ tự. Nếu có nhánh song song thì v20 sẽ chạy thứ tự mặc định.
 - Dung lượng: một slot hiện khoảng 3,2 KB, thêm tối đa 0,3 KB; `nvs2` có 44 KB cho 5 slot.

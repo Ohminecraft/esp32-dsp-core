@@ -238,7 +238,8 @@ void IRAM_ATTR audioTask(void* param) {
         // (17 blocks; at once without a clock), then wait here. At this point the task holds no I2S driver
         // lock, so the caller of parkAudioTask() may reconfigure.
         const bool ready = g_pipelineReady;
-        g_audioIO.setOutputOn(ready && !g_system.holding());
+        const bool graphBusy = g_pipeline.graphBusy();   // another effect graph: switched while the output is silent
+        g_audioIO.setOutputOn(ready && !g_system.holding() && !graphBusy, graphBusy);
         if (!ready && g_audioIO.outputDrained()) {
             g_audioIO.holdTx();                      // stopped on purpose: missed blocks are not counted
 #if DSP_DUAL_CORE
@@ -253,6 +254,7 @@ void IRAM_ATTR audioTask(void* param) {
         //    Runs before the blocking I2S read, i.e. in the slack of the frame period,
         //    so the audio task is the only thread that ever mutates live DSP state.
         g_audioCmdQ.drain();
+        g_pipeline.serviceGraph(g_audioIO.silent());
 
 #if DSP_DUAL_CORE
         const bool useSplit = g_split.active() && g_system.dualCore();    // switchable from the CLI

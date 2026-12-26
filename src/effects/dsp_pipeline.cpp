@@ -8,17 +8,11 @@
 #include "../utils/fixed_math.h"
 #include "../utils/psram.h"
 #include <math.h>
+#include <new>
 #include <string.h>
 #include <esp_cpu.h>      // esp_cpu_get_cycle_count() for the CPU profile
 
 void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
-    uint8_t keepOrder[CHAIN_LENGTH];
-    const size_t keepN = _chainBuilt ? getChainOrder(keepOrder, CHAIN_LENGTH) : 0;
-#ifdef USING_SUB_OUT
-    uint8_t keepSub[SUB_CHAIN_LENGTH];
-    const size_t keepSubN = _subChainBuilt ? getSubChainOrder(keepSub, SUB_CHAIN_LENGTH) : 0;
-#endif
-
     _chain[0]  = &_mmparamGain;
     _chain[1]  = &_preeq;
     _chain[2]  = &_preGain;
@@ -57,8 +51,6 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
     _isf2.setModuleId(MODULE_ID_ISF_2);
 
     memcpy(_defaultChain, _chain, sizeof(_chain));
-    if (keepN) setChainOrder(keepOrder, keepN);   // re-init (sample-rate change) keeps the order set from the app
-    _chainBuilt = true;
 
 #if DSP_DUAL_CORE
     _cycPerSample = sampleRate > 0 ? (float)ESP.getCpuFreqMHz() * 1.0e6f / (float)sampleRate : 0.0f;
@@ -99,8 +91,6 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
     _subGain.setModuleId(MODULE_ID_SUB_GAIN);
 
     memcpy(_subDefaultChain, _subChain, sizeof(_subChain));
-    if (keepSubN) setSubChainOrder(keepSub, keepSubN);    // re-init keeps the order set from the app
-    _subChainBuilt = true;
 
     for (size_t i = 0; i < SUB_CHAIN_LENGTH; i++) {
         _subChain[i]->setScratchpad(&scratchpad);   // shared scratchpad: the sub chain runs after the main chain, same task
@@ -127,30 +117,180 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
         _subDelay = (float*)PSRAM_MALLOC((SUB_ALIGN_MAX + 1) * sizeof(float));
 #endif
 
-    if (!buildProgram()) LOG_ERROR("DSP", "Effect graph refused, audio passes unprocessed");
+    // A re-init (sample-rate change) keeps the graph
+    if (!_graph && (_graph = new (std::nothrow) DspGraph)) factoryGraph(*_graph);
+    GraphUpdate* u = new (std::nothrow) GraphUpdate;
+    if (u && _graph) u->graph = *_graph;
+    if (u && _graph && prepareGraph(*u).err == GRAPH_OK) {
+        _prog[_active ^ 1] = u->prog;
+        swapGraph();
+    } else {
+        LOG_ERROR("DSP", "No effect graph, audio passes unprocessed");
+    }
+    delete u;
+    _settle = 0;                    // the output starts from silence anyway
+    _wantSilence = false;
 }
 
-// Two permuted chains always compile (test/host/test_graph.cpp). On an error the program in use stays.
-bool DspPipeline::buildProgram() {
-    _orderDirty = false;
+// ── Effect graph ────────────────────────────────────────────────────────────
+
+GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
+    // Mixers are for parallel branches, which need delay compensation first: branches with different lookahead would
+    // comb-filter each other.
+    for (size_t i = 0; i < u.graph.nNodes && i < GRAPH_MAX_NODES; i++)
+        if (u.graph.node[i].kind == GRAPH_KIND_MIXER) return { GRAPH_ERR_BUFFERS, u.graph.node[i].id };
+
+    GraphLimits lim = { 0, GRAPH_MAX_BUFFERS, false };
+    for (size_t i = 0; i < CHAIN_LENGTH; i++) lim.modules |= 1u << _defaultChain[i]->getModuleId();
+#ifdef USING_SUB_OUT
+    for (size_t i = 0; i < SUB_CHAIN_LENGTH; i++) lim.modules |= 1u << _subDefaultChain[i]->getModuleId();
+    lim.sub = true;
+#endif
+    const GraphResult r = compileGraph(u.graph, lim, u.prog);
+    if (r.err != GRAPH_OK) return r;
+    for (size_t i = 0; i < u.prog.nSteps; i++)
+        if (u.prog.step[i].op == GRAPH_OP_MODULE) u.prog.step[i].m = getModuleById(u.prog.step[i].module);
+    return r;
+}
+
+void DspPipeline::useGraph(const GraphUpdate& u) {
+    if (_graph) *_graph = u.graph;
+    const bool change = !isRunning(u);              // blocks only moved in the drawing: nothing to switch
+    if (change) _prog[_active ^ 1] = u.prog;        // free: at most one switch per block (after a clock gap a silent block may still use it)
+    _graphPending = change;
+    _wantSilence  = false;
+}
+
+void IRAM_ATTR DspPipeline::serviceGraph(bool silent) {
+    _isSilent = silent;
+    if (!silent) return;
+    if (_graphPending)    swapGraph();
+    else if (_settle > 0) _settle = _settle - DSP_FRAME_SIZE;
+}
+
+void DspPipeline::swapGraph() {
+    const GraphProgram& old  = _prog[_active];
+    const GraphProgram& next = _prog[_active ^ 1];
+#ifdef USING_SUB_OUT
+    const bool subRuns = _subWasActive;
+#else
+    const bool subRuns = false;
+#endif
+    // Blocks that were not running hold old audio
+    uint32_t ran = 0;
+    for (size_t i = 0; i < old.nSteps; i++)
+        if (old.step[i].op == GRAPH_OP_MODULE && (subRuns || (old.step[i].use & GRAPH_USE_MAIN))) ran |= 1u << old.step[i].module;
+    int mainLat = 0, subLat = 0;
+    for (size_t i = 0; i < next.nSteps; i++) {
+        const GraphStep& s = next.step[i];
+        if (s.op != GRAPH_OP_MODULE) continue;
+        if (!((ran >> s.module) & 1u)) s.m->reset();
+        if (!s.m->isEnabled()) continue;
+        if (s.use & GRAPH_USE_MAIN) mainLat += s.m->latencySamples();
+        if (s.use & GRAPH_USE_SUB)  subLat  += s.m->latencySamples();
+    }
+    _settle = (mainLat > subLat ? mainLat : subLat) + 2 * DSP_FRAME_SIZE;
+
+    // The display and the CPU profile list the modules in this order
+    auto place = [&](DspModule* m) {
+        size_t i = 0;
+        while (i < next.nSteps && next.step[i].m != m) i++;
+        return i;
+    };
+    auto sort = [&](DspModule** chain, size_t n) {
+        for (size_t i = 1; i < n; i++)
+            for (size_t k = i; k > 0 && place(chain[k]) < place(chain[k - 1]); k--) {
+                DspModule* t = chain[k]; chain[k] = chain[k - 1]; chain[k - 1] = t;
+            }
+    };
+    _orderVer = _orderVer + 1;                      // odd: reorder in progress
+    sort(_chain, CHAIN_LENGTH);
+#ifdef USING_SUB_OUT
+    sort(_subChain, SUB_CHAIN_LENGTH);
+#endif
+    _orderVer = _orderVer + 1;                      // even: stable
+
+    _active = _active ^ 1;
+    _graphPending = false;
+}
+
+void DspPipeline::resetModules(uint8_t use) {
+    const GraphProgram& p = _prog[_active];
+    for (size_t i = 0; i < p.nSteps; i++) {
+        const GraphStep& s = p.step[i];
+        if (s.op == GRAPH_OP_MODULE && ((s.use & GRAPH_USE_MAIN) ? GRAPH_USE_MAIN : GRAPH_USE_SUB) == use) s.m->reset();
+    }
+}
+
+void DspPipeline::factoryGraph(DspGraph& g) const {
     uint8_t mainIds[CHAIN_LENGTH];
-    uint32_t have = 0;
-    for (size_t i = 0; i < CHAIN_LENGTH; i++) { mainIds[i] = _chain[i]->getModuleId(); have |= 1u << mainIds[i]; }
-    DspGraph g;
+    for (size_t i = 0; i < CHAIN_LENGTH; i++) mainIds[i] = _defaultChain[i]->getModuleId();
 #ifdef USING_SUB_OUT
     uint8_t subIds[SUB_CHAIN_LENGTH];
-    for (size_t i = 0; i < SUB_CHAIN_LENGTH; i++) { subIds[i] = _subChain[i]->getModuleId(); have |= 1u << subIds[i]; }
+    for (size_t i = 0; i < SUB_CHAIN_LENGTH; i++) subIds[i] = _subDefaultChain[i]->getModuleId();
     graphFromChains(mainIds, CHAIN_LENGTH, subIds, SUB_CHAIN_LENGTH, g);
-    const GraphLimits lim = { have, GRAPH_MAX_BUFFERS, true };
 #else
     graphFromChains(mainIds, CHAIN_LENGTH, nullptr, 0, g);
-    const GraphLimits lim = { have, GRAPH_MAX_BUFFERS, false };
 #endif
-    GraphProgram& next = _prog[_active ^ 1];
-    if (compileGraph(g, lim, next).err != GRAPH_OK) return false;
-    for (size_t i = 0; i < next.nSteps; i++)
-        if (next.step[i].op == GRAPH_OP_MODULE) next.step[i].m = getModuleById(next.step[i].module);
-    _active ^= 1;
+}
+
+// Every module of `chain` once, the first `head` and the last one in their place?
+static bool isOrderOf(const uint8_t* ids, DspModule* const* chain, size_t n, size_t head) {
+    uint32_t want = 0, got = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t id = chain[i]->getModuleId();
+        if (ids[i] >= 32 || ((i < head || i + 1 == n) && ids[i] != id)) return false;
+        want |= 1u << id;
+        got  |= 1u << ids[i];
+    }
+    return want == got;
+}
+
+bool DspPipeline::getChains(const DspGraph& g, uint8_t* mainIds, uint8_t* subIds) const {
+    uint8_t m[GRAPH_MAX_MODULES], s[GRAPH_MAX_MODULES];
+    size_t  nMain, nSub;
+    if (!graphToChains(g, m, nMain, s, nSub) || nMain != CHAIN_LENGTH || !isOrderOf(m, _defaultChain, CHAIN_LENGTH, CHAIN_FIXED_HEAD)) return false;
+#ifdef USING_SUB_OUT
+    if (nSub != SUB_CHAIN_LENGTH || !isOrderOf(s, _subDefaultChain, SUB_CHAIN_LENGTH, 0)) return false;
+#else
+    if (nSub != 0) return false;
+#endif
+    memcpy(mainIds, m, nMain);
+    memcpy(subIds, s, nSub);
+    return true;
+}
+
+size_t DspPipeline::getOrder(const DspGraph& g, bool sub, uint8_t* ids) const {
+    uint8_t m[GRAPH_MAX_MODULES], s[GRAPH_MAX_MODULES];
+    if (!getChains(g, m, s)) return 0;
+#ifdef USING_SUB_OUT
+    if (sub) { memcpy(ids, s, SUB_CHAIN_LENGTH - 1); return SUB_CHAIN_LENGTH - 1; }
+#endif
+    if (sub) return 0;
+    memcpy(ids, m + CHAIN_FIXED_HEAD, CHAIN_LENGTH - CHAIN_FIXED_HEAD - 1);
+    return CHAIN_LENGTH - CHAIN_FIXED_HEAD - 1;
+}
+
+bool DspPipeline::setOrder(DspGraph& g, bool sub, const uint8_t* ids, size_t n) const {
+    uint8_t m[GRAPH_MAX_MODULES], s[GRAPH_MAX_MODULES];
+    if (!getChains(g, m, s)) return false;
+#ifdef USING_SUB_OUT
+    if (sub) {
+        if (n != SUB_CHAIN_LENGTH - 1) return false;
+        memcpy(s, ids, n);
+        if (!isOrderOf(s, _subDefaultChain, SUB_CHAIN_LENGTH, 0)) return false;
+    }
+    const size_t nSub = SUB_CHAIN_LENGTH;
+#else
+    if (sub) return false;
+    const size_t nSub = 0;
+#endif
+    if (!sub) {
+        if (n != CHAIN_LENGTH - CHAIN_FIXED_HEAD - 1) return false;
+        memcpy(m + CHAIN_FIXED_HEAD, ids, n);
+        if (!isOrderOf(m, _defaultChain, CHAIN_LENGTH, CHAIN_FIXED_HEAD)) return false;
+    }
+    graphFromChains(m, CHAIN_LENGTH, s, nSub, g);
     return true;
 }
 
@@ -201,7 +341,7 @@ float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples)
     const uint32_t profT0 = prof ? esp_cpu_get_cycle_count() : 0;
     _profFrameLen = (uint32_t)numSamples;
 
-    const GraphProgram& p = program();
+    const GraphProgram& p = _prog[_active];
     float* buf[GRAPH_MAX_BUFFERS] = { samples };
 #if GRAPH_MAX_BUFFERS > 1
     for (size_t i = 1; i < GRAPH_MAX_BUFFERS; i++) buf[i] = _buf[i - 1];
@@ -226,7 +366,7 @@ float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples)
     const size_t total = numSamples * DSP_NUM_CHANNELS;
     if (_guardOn && outputIsBad(samples, total)) {
         memset(samples, 0, total * sizeof(float));
-        for (size_t i = 0; i < CHAIN_LENGTH; i++) _chain[i]->reset();
+        resetModules(GRAPH_USE_MAIN);
         _nanResets = _nanResets + 1;
     }
     if (prof) _profMain.profAdd(esp_cpu_get_cycle_count() - profT0);
@@ -237,7 +377,7 @@ float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples)
 // ── Split pipeline ──────────────────────────────────────────────────────────
 
 void IRAM_ATTR DspPipeline::planStages(DspFrame& f, size_t numSamples) {
-    const GraphProgram& p = program();
+    const GraphProgram& p = _prog[_active];
     size_t k = _split, j = _subSplit;
     graphClampCut(p, k, j);
     f.prog = &p;
@@ -307,10 +447,8 @@ void IRAM_ATTR DspPipeline::runStageB(DspFrame& f) {
 bool DspPipeline::takeGuardReset() {
     if (!_guardPending) return false;
     _guardPending = false;
-    for (size_t i = 0; i < CHAIN_LENGTH; i++) _chain[i]->reset();
-#ifdef USING_SUB_OUT
-    for (size_t i = 0; i < SUB_CHAIN_LENGTH; i++) _subChain[i]->reset();
-#endif
+    resetModules(GRAPH_USE_MAIN);
+    resetModules(GRAPH_USE_SUB);
     return true;
 }
 
@@ -320,7 +458,7 @@ bool DspPipeline::takeGuardReset() {
 void DspPipeline::rebalance(size_t numSamples) {
     if (_fixedSplit) { _split = _fixedSplit; _subSplit = _fixedSubSplit; return; }
 
-    const GraphProgram& p = program();
+    const GraphProgram& p = _prog[_active];
 #ifdef USING_SUB_OUT
     const bool subOn = _subGain.isEnabled();
 #else
@@ -416,92 +554,21 @@ void DspPipeline::applyEnableMask(uint16_t mask) {
 
 // ── Chain order ─────────────────────────────────────────────────────────────
 
-size_t DspPipeline::getChainOrder(uint8_t* ids, size_t cap) const {
-    size_t n = 0;
-    for (size_t i = CHAIN_FIXED_HEAD; i + 1 < CHAIN_LENGTH && n < cap; i++) ids[n++] = _chain[i]->getModuleId();
-    return n;
-}
-
-bool DspPipeline::setChainOrder(const uint8_t* ids, size_t n) {
-    const size_t M = getMovableCount();
-    if (!ids || n != M) return false;
-    DspModule* next[CHAIN_LENGTH];
-    bool used[CHAIN_LENGTH] = {};
-    for (size_t k = 0; k < M; k++) {
-        size_t found = CHAIN_LENGTH;
-        for (size_t i = CHAIN_FIXED_HEAD; i + 1 < CHAIN_LENGTH; i++) {
-            if (!used[i] && _chain[i]->getModuleId() == ids[k]) { found = i; break; }
-        }
-        if (found == CHAIN_LENGTH) return false;          // unknown, locked or duplicated ID
-        used[found] = true;
-        next[k] = _chain[found];
-    }
-    _orderVer = _orderVer + 1;                             // odd: reorder in progress
-    for (size_t k = 0; k < M; k++) _chain[CHAIN_FIXED_HEAD + k] = next[k];
-    _orderVer = _orderVer + 1;                             // even: stable
-    _orderDirty = true;
-    return true;
-}
-
-void DspPipeline::resetChainOrder() {
-    _orderVer = _orderVer + 1;
-    for (size_t i = CHAIN_FIXED_HEAD; i + 1 < CHAIN_LENGTH; i++) _chain[i] = _defaultChain[i];
-    _orderVer = _orderVer + 1;
-    _orderDirty = true;
-}
-
 int DspPipeline::getChainPos(uint8_t moduleId) const {
     for (size_t i = 0; i < CHAIN_LENGTH; i++) if (_chain[i]->getModuleId() == moduleId) return (int)i;
     return -1;
 }
 
-DspModule* DspPipeline::getModuleById(uint8_t moduleId) {
-    for (size_t i = 0; i < CHAIN_LENGTH; i++) {
-        if (_chain[i]->getModuleId() == moduleId) {
-            return _chain[i];
-        }
-    }
+DspModule* DspPipeline::getModuleById(uint8_t moduleId) const {
+    // The factory lists never change after init(): safe on every task
+    for (size_t i = 0; i < CHAIN_LENGTH; i++) if (_defaultChain[i]->getModuleId() == moduleId) return _defaultChain[i];
 #ifdef USING_SUB_OUT
-    for (size_t i = 0; i < SUB_CHAIN_LENGTH; i++) {
-        if (_subChain[i] && _subChain[i]->getModuleId() == moduleId) {
-            return _subChain[i];
-        }
-    }
+    for (size_t i = 0; i < SUB_CHAIN_LENGTH; i++) if (_subDefaultChain[i]->getModuleId() == moduleId) return _subDefaultChain[i];
 #endif
     return nullptr;
 }
 
 #ifdef USING_SUB_OUT
-size_t DspPipeline::getSubChainOrder(uint8_t* ids, size_t cap) const {
-    size_t n = 0;
-    for (size_t i = 0; i + 1 < SUB_CHAIN_LENGTH && n < cap; i++) ids[n++] = _subChain[i]->getModuleId();
-    return n;
-}
-
-bool DspPipeline::setSubChainOrder(const uint8_t* ids, size_t n) {
-    const size_t M = SUB_CHAIN_LENGTH - 1;
-    if (!ids || n != M) return false;
-    DspModule* next[SUB_CHAIN_LENGTH];
-    bool used[SUB_CHAIN_LENGTH] = {};
-    for (size_t k = 0; k < M; k++) {
-        size_t found = SUB_CHAIN_LENGTH;
-        for (size_t i = 0; i < M; i++) {
-            if (!used[i] && _subChain[i]->getModuleId() == ids[k]) { found = i; break; }
-        }
-        if (found == SUB_CHAIN_LENGTH) return false;       // unknown, locked (SubGain) or duplicated ID
-        used[found] = true;
-        next[k] = _subChain[found];
-    }
-    for (size_t k = 0; k < M; k++) _subChain[k] = next[k];
-    _orderDirty = true;
-    return true;
-}
-
-void DspPipeline::resetSubChainOrder() {
-    for (size_t i = 0; i + 1 < SUB_CHAIN_LENGTH; i++) _subChain[i] = _subDefaultChain[i];
-    _orderDirty = true;
-}
-
 uint8_t DspPipeline::getSubEnableMask() const {
     uint8_t m = 0;
     if (_subGain.isEnabled())    m |= 0x01;
@@ -541,9 +608,7 @@ int IRAM_ATTR DspPipeline::subAlignDelay(const GraphProgram& p) const {
 
 void DspPipeline::resetSubState() {
     // Modules are not run while the sub is off, so their state is stale: start from a clean state.
-    const GraphProgram& p = _prog[_active];
-    for (size_t i = 0; i < p.nSteps; i++)
-        if (p.step[i].op == GRAPH_OP_MODULE && p.step[i].use == GRAPH_USE_SUB) p.step[i].m->reset();
+    resetModules(GRAPH_USE_SUB);
     if (_subDelay) memset(_subDelay, 0, (SUB_ALIGN_MAX + 1) * sizeof(float));
     _subDelayW = 0;
 }
@@ -605,8 +670,7 @@ const float* IRAM_ATTR DspPipeline::processSub(size_t numSamples) {
     for (size_t i = 1; i < GRAPH_MAX_BUFFERS; i++) buf[i] = _buf[i - 1];
     runSteps(p, p.allMask & ~p.cutMain[p.nMain], buf, numSamples, &scratchpad, 0);
     float* out = buf[p.subBuf];
-    if (guardSub(out, numSamples))
-        for (size_t k = 0; k < SUB_CHAIN_LENGTH; k++) _subChain[k]->reset();
+    if (guardSub(out, numSamples)) resetModules(GRAPH_USE_SUB);
     if (prof) _profSub.profAdd(esp_cpu_get_cycle_count() - profT0);
     return out;
 }

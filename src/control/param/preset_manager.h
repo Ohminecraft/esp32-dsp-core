@@ -103,8 +103,10 @@ private:
     AudioCmdQueue* _aq = nullptr;
 
     bool readSlot(uint8_t slot, PresetData& pd);                  // NVS only
-    /** Chain order of a slot (NVS key "order": module IDs of the movable slots). false = none saved (factory order). */
-    bool readOrder(uint8_t slot, uint8_t* ids, size_t cap, size_t& n, const char* key = "order");   // key "suborder" = sub chain
+    size_t readKey(uint8_t slot, const char* name, uint8_t* out, size_t cap);   // NVS only; 0 = not there (or longer than cap)
+    /** Effect graph of a slot, checked and compiled: key "graph", or for slots of older firmware "order" / "suborder"
+     *  (module IDs of the movable slots), or else the factory graph. NVS only. */
+    bool readGraph(uint8_t slot, const DspPipeline& pipeline, DspPipeline::GraphUpdate& u);
 
     void applyPresetData(const PresetData& pd, DspPipeline& pl);  // live DSP only
 

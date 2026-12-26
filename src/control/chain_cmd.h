@@ -9,7 +9,9 @@
  *                 main chain in processing order]. The first `headLocked` and the last `tailLocked` modules cannot move.
  *                 Also sent inside every GET_ALL_STATE dump.
  *
- * The order is stored per preset (NVS key "order" next to "blob"/"sub"); presets without it use the factory order.
+ * The order is a view of the effect graph (graph_cmd.h) and exists only while that is two plain chains with every module
+ * in them. Otherwise the report is [0][0] without IDs and CMD_SET_CHAIN_ORDER is refused.
+ * It is stored per preset (NVS key "order" next to "blob"/"sub") for firmware that has no graph.
  * The enable mask is keyed by module ID, so reordering never changes its bits.
  */
 #ifndef CHAIN_CMD_H

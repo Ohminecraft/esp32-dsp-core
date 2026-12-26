@@ -8,6 +8,8 @@
 #include <math.h>
 #include <algorithm>
 #include <chrono>
+#include <string>
+#include <thread>
 #include "esp_attr.h"
 inline uint32_t micros() {
     return (uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(
@@ -25,9 +27,11 @@ inline uint32_t millis() { return micros() / 1000u; }
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t level);
 struct Print {};
+struct String : std::string { String(const std::string& s) : std::string(s) {} explicit String(int v) : std::string(std::to_string(v)) {} };
 struct HardwareSerial : Print {};
 extern HardwareSerial Serial, Serial0;
 struct EspStub { uint32_t getCpuFreqMHz() const { return 240; } };
 static EspStub ESP;
 inline void vTaskDelay(uint32_t) {}
+inline void delay(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 #define pdMS_TO_TICKS(x) (x)

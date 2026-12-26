@@ -107,6 +107,7 @@ static double worstStep(float before) {             // left channel of the mains
 }
 
 static void testEdges() {
+    int n;
     g_ch.clear();
     AudioIO io;
     io.init(DSP_SAMPLE_RATE_DEFAULT, 2);
@@ -135,6 +136,14 @@ static void testEdges() {
     io.reinit(96000); idle(30);
     io.setOutputOn(true); play(io, 40);
     check(worstStep(0) < SMOOTH, "restart after a clock gap: old audio is not replayed", worstStep(0));
+
+    clearDac();
+    io.setOutputOn(false, true);
+    for (n = 0; !io.silent() && n < 100; n++) play(io, 1);
+    play(io, 1);
+    io.setOutputOn(true); play(io, 40);
+    check(worstStep(LEVEL) < 4 * SMOOTH, "short fade-out: largest step", worstStep(LEVEL));
+    check(n == 2 && !io.silent(), "short fade-out: blocks", n);
 
     clearDac();
     io.setOutputOn(false); play(io, 3);

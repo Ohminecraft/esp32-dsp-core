@@ -88,7 +88,7 @@ export function handleChainFrame(frame) {
     const ed = frame.moduleId === MODULE.SUB_GAIN ? chainEds.sub : chainEds.main;
     if (!ed) return true;
     const d = Array.from(frame.data || []);
-    if (d.length < 3) return true;
+    if (d.length < 2) return true;             // 2 bytes, no IDs: the effect graph is not two plain chains, no order to edit
     ed.st.head = d[0];
     ed.st.tail = d[1];
     ed.st.ids = d.slice(2);

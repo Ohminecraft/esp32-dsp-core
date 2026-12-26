@@ -340,19 +340,98 @@ void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds
         if (prev != NONE) g.wire[g.nWires++] = { prev, id, 0, 0, 0 };
         prev = id;
     };
-    uint8_t x = 0;
-    add(GRAPH_KIND_IN, x++, 0);
+    // Drawn as IN, MM Param Gain, Pre EQ in a row, the main chain down from there and the sub chain in the next column
+    add(GRAPH_KIND_IN, 0, 0);
+    uint8_t y = 0;
     for (size_t i = 0; i < nMain; i++) {
-        add(mainIds[i], x++, 0);
+        if (i < 2) add(mainIds[i], (uint8_t)(i + 1), 0);
+        else       add(mainIds[i], 2, ++y);
         if (i == 1) tapFrom = prev;
     }
-    add(GRAPH_KIND_OUT, x, 0);
+    add(GRAPH_KIND_OUT, 2, ++y);
     if (nSub == 0) return;
     prev = tapFrom;
-    x = 3;
-    add(GRAPH_KIND_MONO, x++, 1);
-    for (size_t i = 0; i < nSub; i++) add(subIds[i], x++, 1);
-    add(GRAPH_KIND_OUT_SUB, x, 1);
+    y = 1;
+    add(GRAPH_KIND_MONO, 3, y);
+    for (size_t i = 0; i < nSub; i++) add(subIds[i], 3, ++y);
+    add(GRAPH_KIND_OUT_SUB, 3, ++y);
+}
+
+bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub) {
+    nMain = nSub = 0;
+    if (g.nNodes > GRAPH_MAX_NODES || g.nWires > GRAPH_MAX_WIRES) return false;
+    auto kindOf = [&](uint8_t id) -> uint8_t {
+        for (uint8_t i = 0; i < g.nNodes; i++) if (g.node[i].id == id) return g.node[i].kind;
+        return NONE;
+    };
+    uint8_t in = NONE, tap = NONE, used = 1;             // used: nodes on the two paths
+    for (uint8_t i = 0; i < g.nNodes; i++) if (g.node[i].kind == GRAPH_KIND_IN) in = g.node[i].id;
+    if (kindOf(in) != GRAPH_KIND_IN) return false;
+
+    // Follow the only wire that leaves each block; the Mono of the sub may leave as well, after the second module
+    auto follow = [&](uint8_t id, uint8_t end, uint8_t* ids, size_t& n, bool isMain) {
+        for (;;) {
+            uint8_t next = NONE, wires = 0;
+            for (uint8_t w = 0; w < g.nWires; w++) {
+                if (g.wire[w].src != id) continue;
+                const uint8_t dst = g.wire[w].dst;
+                if (isMain && n == 2 && tap == NONE && kindOf(dst) == GRAPH_KIND_MONO) { tap = dst; used++; continue; }
+                next = dst;
+                wires++;
+            }
+            if (wires != 1) return false;
+            used++;
+            const uint8_t k = kindOf(next);
+            if (k == end) return true;
+            if (!isModule(k) || n == GRAPH_MAX_MODULES) return false;
+            ids[n++] = k;
+            id = next;
+        }
+    };
+    if (!follow(in, GRAPH_KIND_OUT, mainIds, nMain, true)) return false;
+    if (tap != NONE && !follow(tap, GRAPH_KIND_OUT_SUB, subIds, nSub, false)) return false;
+    return used == g.nNodes && g.nWires == g.nNodes - 1;
+}
+
+static uint16_t blobCrc(const uint8_t* b, size_t len) {     // CRC-16/CCITT; the CRC field itself is left out
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < len; i++) {
+        if (i == 6 || i == 7) continue;
+        crc ^= (uint16_t)(b[i] << 8);
+        for (int k = 0; k < 8; k++) crc = (uint16_t)((crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1);
+    }
+    return crc;
+}
+
+size_t graphPack(const DspGraph& g, uint8_t* out) {
+    uint8_t* b = out;
+    memset(b, 0, 8);
+    b[0] = GRAPH_BLOB_VERSION; b[1] = g.nNodes; b[2] = g.nWires;
+    b += 8;
+    for (uint8_t i = 0; i < g.nNodes; i++, b += 4) {
+        b[0] = g.node[i].id; b[1] = g.node[i].kind; b[2] = g.node[i].x; b[3] = g.node[i].y;
+    }
+    for (uint8_t i = 0; i < g.nWires; i++, b += 5) {
+        const GraphWire& w = g.wire[i];
+        b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.invert ? 0x80 : 0));
+        b[3] = (uint8_t)(w.gainQ88 & 0xFF); b[4] = (uint8_t)((uint16_t)w.gainQ88 >> 8);
+    }
+    const size_t   n   = (size_t)(b - out);
+    const uint16_t crc = blobCrc(out, n);
+    out[6] = (uint8_t)(crc & 0xFF); out[7] = (uint8_t)(crc >> 8);
+    return n;
+}
+
+bool graphUnpack(const uint8_t* b, size_t len, DspGraph& g) {
+    memset(&g, 0, sizeof(g));
+    if (len < 8 || b[0] != GRAPH_BLOB_VERSION || b[1] > GRAPH_MAX_NODES || b[2] > GRAPH_MAX_WIRES) return false;
+    if (len != 8u + 4u * b[1] + 5u * b[2] || blobCrc(b, len) != (uint16_t)(b[6] | (b[7] << 8))) return false;
+    g.nNodes = b[1]; g.nWires = b[2];
+    b += 8;
+    for (uint8_t i = 0; i < g.nNodes; i++, b += 4) g.node[i] = { b[0], b[1], b[2], b[3] };
+    for (uint8_t i = 0; i < g.nWires; i++, b += 5)
+        g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x7F), (uint8_t)(b[2] >> 7), (int16_t)(b[3] | (b[4] << 8)) };
+    return true;
 }
 
 void IRAM_ATTR graphClampCut(const GraphProgram& p, size_t& k, size_t& j) {

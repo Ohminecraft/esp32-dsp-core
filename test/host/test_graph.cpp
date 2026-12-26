@@ -5,6 +5,7 @@
 #include <cstring>
 #include <vector>
 #include "effects/dsp_graph.h"
+#include "control/graph_cmd.h"
 
 static int fails = 0;
 static void check(bool ok, const char* name) { printf("%s  graph: %s\n", ok ? "PASS" : "FAIL", name); if (!ok) fails++; }
@@ -130,7 +131,79 @@ static DspGraph randomGraph() {
     return d.g;
 }
 
+static bool sameGraph(const DspGraph& a, const DspGraph& b) { return memcmp(&a, &b, sizeof(DspGraph)) == 0; }
+
+// ── Storage and transfer format ─────────────────────────────────────────────
+static void testBlob() {
+    DspGraph g{}, back{};
+    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);
+    uint8_t b[GRAPH_BLOB_MAX];
+    size_t n = graphPack(g, b);
+    check(n == 228 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 228 bytes, read back equal");
+    bool ok = true;
+    for (int i = 0; i < 300; i++) { const DspGraph r = randomGraph(); const size_t m = graphPack(r, b); ok = ok && m <= GRAPH_BLOB_MAX && graphUnpack(b, m, back) && sameGraph(r, back); }
+    check(ok, "blob: random graphs with mixers, gains and polarity read back equal");
+
+    n = graphPack(g, b);
+    int missed = 0;
+    for (size_t i = 0; i < n * 8; i++) { b[i / 8] ^= 1 << (i % 8); missed += graphUnpack(b, n, back); b[i / 8] ^= 1 << (i % 8); }
+    check(missed == 0, "blob: every single wrong bit is noticed");
+    check(!graphUnpack(b, n - 1, back) && !graphUnpack(b, 0, back) && !graphUnpack(b, 7, back), "blob: cut short is refused");
+
+    // Frames of a transfer: [index][count][data]
+    auto send = [&](GraphReceiver& rx, int i, int total) {
+        uint8_t f[62]; const size_t at = (size_t)i * GRAPH_FRAME_DATA, len = std::min((size_t)GRAPH_FRAME_DATA, n - at);
+        f[0] = (uint8_t)i; f[1] = (uint8_t)total; memcpy(f + 2, b + at, len);
+        return rx.push(f, len + 2);
+    };
+    GraphReceiver rx;
+    ok = send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 1, 4) == GraphReceiver::MORE && send(rx, 2, 4) == GraphReceiver::MORE && send(rx, 3, 4) == GraphReceiver::DONE;
+    check(ok && rx.size() == n && !memcmp(rx.data(), b, n), "transfer: four frames give the blob");
+    ok = send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 2, 4) == GraphReceiver::BAD && send(rx, 3, 4) == GraphReceiver::BAD;
+    check(ok, "transfer: a lost frame is refused");
+    ok = send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 1, 4) == GraphReceiver::MORE && send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 1, 4) == GraphReceiver::MORE
+         && send(rx, 2, 4) == GraphReceiver::MORE && send(rx, 3, 4) == GraphReceiver::DONE && rx.size() == n;
+    check(ok, "transfer: frame 0 starts again");
+    uint8_t big[62] = { 0, 200 };
+    ok = rx.push(big, 62) == GraphReceiver::BAD; big[1] = 0; ok = ok && rx.push(big, 62) == GraphReceiver::BAD && rx.push(big, 1) == GraphReceiver::BAD && rx.push(big, 64) == GraphReceiver::BAD;
+    check(ok, "transfer: impossible frames are refused");
+}
+
+// ── Two plain chains ────────────────────────────────────────────────────────
+static void testChains() {
+    uint8_t m[GRAPH_MAX_MODULES], s[GRAPH_MAX_MODULES]; size_t nm = 0, ns = 0;
+    DspGraph g{};
+    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);
+    for (int i = g.nNodes; i > 1; i--) std::swap(g.node[i - 1], g.node[rnd(i)]);
+    for (int i = g.nWires; i > 1; i--) std::swap(g.wire[i - 1], g.wire[rnd(i)]);
+    check(graphToChains(g, m, nm, s, ns) && nm == sizeof(MAIN) && ns == sizeof(SUB) && !memcmp(m, MAIN, nm) && !memcmp(s, SUB, ns), "chains: read from the drawing");
+    graphFromChains(MAIN, sizeof(MAIN), nullptr, 0, g);
+    check(graphToChains(g, m, nm, s, ns) && nm == sizeof(MAIN) && ns == 0, "chains: without a sub output");
+
+    // Layout: IN, MM Param Gain and Pre EQ in a row, the rest of the main chain down from Pre EQ, the sub in its own column
+    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);
+    bool row = true, column = true, subColumn = true, free = true;
+    for (int i = 0; i < g.nNodes; i++) {
+        const GraphNode& n = g.node[i];
+        if (i < 3) row = row && n.x == i && n.y == 0;
+        else if (i < (int)sizeof(MAIN) + 2) column = column && n.x == 2 && n.y == i - 2;
+        else subColumn = subColumn && n.x == 3 && n.y == i - (int)sizeof(MAIN) - 1;
+        for (int k = 0; k < i; k++) free = free && (g.node[k].x != n.x || g.node[k].y != n.y);
+    }
+    check(row && column && subColumn && free, "chains: layout of the default drawing");
+
+    { Base d; const uint8_t e = d.after(d.pre, MODULE_ID_EXCITER); d.wire(e, d.post); d.wire(d.after(e, GRAPH_KIND_MONO), d.sgain); check(!graphToChains(d.g, m, nm, s, ns), "chains: another sub source is not a plain chain"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.add(MODULE_ID_DRC); check(!graphToChains(d.g, m, nm, s, ns), "chains: a loose block is not a plain chain"); }
+    { Base d; const uint8_t x = d.add(GRAPH_KIND_MIXER); d.wire(d.pre, x, 0); d.wire(d.after(d.pre, MODULE_ID_DRC), x, 1); d.wire(x, d.post); d.plainSub(); check(!graphToChains(d.g, m, nm, s, ns), "chains: parallel branches are not a plain chain"); }
+    { Base d; d.wire(d.after(d.pre, GRAPH_KIND_MONO), d.post); d.plainSub(); check(!graphToChains(d.g, m, nm, s, ns), "chains: Mono in the main path is not a plain chain"); }
+    { Draw d; const uint8_t in = d.add(GRAPH_KIND_IN), a = d.after(in, MODULE_ID_DRC), b = d.after(a, MODULE_ID_EXCITER); d.wire(b, a); d.add(GRAPH_KIND_OUT); check(!graphToChains(d.g, m, nm, s, ns), "chains: a loop ends"); }
+    { DspGraph e{}; check(!graphToChains(e, m, nm, s, ns), "chains: an empty drawing"); }
+}
+
 int main() {
+    testBlob();
+    testChains();
+
     // ── Factory graph ──
     DspGraph g{};
     graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);

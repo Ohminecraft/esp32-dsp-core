@@ -324,8 +324,8 @@ size_t IRAM_ATTR AudioIO::readFrame(float* __restrict buffer, size_t numSamples)
 void AudioIO::fadeBlock(int32_t* buf, size_t frames, size_t channels) const {
     int pos = _fadeFrom;
     for (size_t i = 0; i < frames; i++) {
-        if (_outputOn) { if (pos < FADE_FRAMES) pos++; }
-        else           { if (pos > 0) pos--; }
+        if (_outputOn) { pos += _fadeStep; if (pos > FADE_FRAMES) pos = FADE_FRAMES; }
+        else           { pos -= _fadeStep; if (pos < 0) pos = 0; }
         const float t = (float)pos * (1.0f / FADE_FRAMES);
         const float g = t * t * (3.0f - 2.0f * t);          // no corner at either end
         for (size_t c = 0; c < channels; c++, buf++) *buf = (int32_t)((float)*buf * g);
@@ -360,7 +360,7 @@ size_t IRAM_ATTR AudioIO::writeFrame(const float* __restrict buffer, size_t numS
     _fadeFrom = _fadePos;
     if (!_outputOn || _fadeFrom < FADE_FRAMES) {
         fadeBlock(s_txBuf, numSamples, (size_t)_numChannels);
-        const int n = (int)numSamples;
+        const int n = (int)numSamples * _fadeStep;
         if (_outputOn) _fadePos = (_fadePos + n < FADE_FRAMES) ? _fadePos + n : FADE_FRAMES;
         else           _fadePos = (_fadePos > n) ? _fadePos - n : 0;
     }

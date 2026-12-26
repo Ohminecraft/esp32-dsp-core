@@ -12,7 +12,6 @@
 
 #include "param_controller.h"
 #include "../bt_at.h"
-#include "../chain_cmd.h"
 #include "../log_stream.h"
 #include "../sys_cmd.h"
 #include "../system_control.h"
@@ -73,7 +72,6 @@ void ParamController::applyQueued(const UartCommand& cmd) {
         case CMD_SET_ISF_PRESET:         handleSetIsfCommonPresetParams(cmd);     break;
         case CMD_SET_ISF_BAND_PARAMS:    handleSetIsfBandParams(cmd);             break;
         case CMD_SET_ISF_CONFIG:         handleSetIsfConfig(cmd);                 break;
-        case CMD_SET_CHAIN_ORDER:        handleSetChainOrder(cmd);                break;
         default: break;
     }
 }
@@ -170,14 +168,20 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_LOG_CONTROL:                       // flags only, no DSP state
             logStreamControl(cmd.data, cmd.dataLen);
             break;
+        // ── Effect graph and chain order: compiled here, taken over by the audio task ──
         case CMD_SET_CHAIN_ORDER:
-            dispatchQueued(cmd);
-            break;
         case CMD_GET_CHAIN_ORDER:
-            if (_aq) _aq->fence();          // a SET sent just before must be applied first
+        case CMD_SET_GRAPH:
+        case CMD_GET_GRAPH: {
+            if (_aq) _aq->fence();          // commands sent before this one: apply and acknowledge them first
             flushResults();
-            sendChainOrder(cmd.moduleId);
+            const bool sub = cmd.moduleId == MODULE_ID_SUB_GAIN;     // chain order: module 0x10 = the sub chain
+            if      (cmd.cmd == CMD_SET_CHAIN_ORDER) _graph.setOrder(sub, cmd.data, cmd.dataLen, *_uart);
+            else if (cmd.cmd == CMD_GET_CHAIN_ORDER) _graph.reportOrder(sub, *_uart);
+            else if (cmd.cmd == CMD_SET_GRAPH)       _graph.setGraph(cmd.data, cmd.dataLen, *_uart);
+            else                                     _graph.report(*_uart);
             break;
+        }
         case CMD_GET_MODULE_METER: {
             if (cmd.dataLen < 1) break;
             const uint8_t modId = cmd.data[0];
@@ -472,45 +476,6 @@ void ParamController::handleSetIsfConfig(const UartCommand& cmd) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Chain order (see chain_cmd.h)
-// ─────────────────────────────────────────────────────────────────────────────
-
-void ParamController::handleSetChainOrder(const UartCommand& cmd) {
-#ifdef USING_SUB_OUT
-    if (cmd.moduleId == MODULE_ID_SUB_GAIN) {                // module 0x10 = the sub chain
-        const bool okSub = _pipeline->setSubChainOrder(cmd.data, cmd.dataLen);
-        if (!okSub) QLOG_WARN(TAG, "SET_CHAIN_ORDER (sub) rejected (%d ids)", cmd.dataLen);
-        ack(MODULE_ID_SYSTEM, okSub ? 0 : 1);   // SYSTEM ack: the app treats module 0x10 frames as sub-chain state
-        return;
-    }
-#endif
-    const bool ok = _pipeline->setChainOrder(cmd.data, cmd.dataLen);
-    if (!ok) QLOG_WARN(TAG, "SET_CHAIN_ORDER rejected (%d ids)", cmd.dataLen);
-    ack(MODULE_ID_SYSTEM, ok ? 0 : 1);
-}
-
-void ParamController::sendChainOrder(uint8_t moduleId) {
-#ifdef USING_SUB_OUT
-    if (moduleId == MODULE_ID_SUB_GAIN) {
-        uint8_t q[2 + 8];
-        q[0] = 0; q[1] = 1;                                 // nothing locked at the head, SubGain locked at the tail
-        size_t m = 0;
-        DspModule** sc = _pipeline->getSubChain();
-        for (size_t i = 0; i < _pipeline->getSubChainLength() && m < 8; i++) q[2 + m++] = sc[i]->getModuleId();
-        _uart->sendFrame(CMD_REPORT_CHAIN_ORDER, MODULE_ID_SUB_GAIN, q, (uint16_t)(2 + m));
-        return;
-    }
-#endif
-    uint8_t p[2 + 20];
-    p[0] = (uint8_t)DspPipeline::CHAIN_FIXED_HEAD;
-    p[1] = 1;                                       // Post Gain, last slot
-    size_t n = 0;
-    DspModule** chain = _pipeline->getChain();
-    for (size_t i = 0; i < _pipeline->getChainLength() && n < 20; i++) p[2 + n++] = chain[i]->getModuleId();
-    _uart->sendFrame(CMD_REPORT_CHAIN_ORDER, MODULE_ID_SYSTEM, p, (uint16_t)(2 + n));
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // handleGetIsfState
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -756,9 +721,10 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     logStreamReportCapability(*_uart);      // the app shows the "CLI" tab only when it sees this
     g_system.report(*_uart);
 
-    sendChainOrder();
+    _graph.report(*_uart);
+    _graph.reportOrder(false, *_uart);
 #ifdef USING_SUB_OUT
-    sendChainOrder(MODULE_ID_SUB_GAIN);
+    _graph.reportOrder(true, *_uart);
 #endif
 
 #ifdef USING_AT_COMMAND_FOR_BT

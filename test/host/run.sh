@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Host tests of the effect graph, the pipeline, the mute logic, the I2S clock setup and the output fades (needs g++ with C++20; run from anywhere).
+# Host tests of the effect graph (compiler, switching, presets, commands, CLI), the pipeline, the mute logic, the I2S clock setup
+# and the output fades. Needs g++ with C++20, and node for the CLI test; run from anywhere.
 #   test/host/run.sh [seeds]      REF=<commit> compares with another version
 # The pipeline test compares every output sample with firmware v20 (REF), bit by bit.
 set -u
@@ -26,6 +27,24 @@ build() {   # <tree> <exe> [sub|nosub]: nosub = config.h without USING_SUB_OUT
     g++ $FLAGS -I"$inc" -I"$t/src" -o "$B/$exe" test_pipeline.cpp "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp
 }
 
+# Effects as objects, shared by the tests below: <sub|nosub>
+effects() {
+    local v="$1" inc="$B/inc_fx_$1" o="$B/fx_$1" f p=()
+    rm -rf "$inc" "$o" && mkdir -p "$inc" "$o" && cp "$ROOT"/include/*.h "$inc"/
+    if [ "$v" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$inc/config.h"; fi
+    for f in "$ROOT"/src/effects/*.cpp "$ROOT"/src/effects/helper/*.cpp; do
+        # shellcheck disable=SC2086
+        g++ $FLAGS $S3 -I"$inc" -I"$ROOT/src" -c -o "$o/$(basename "$f" .cpp).o" "$f" & p+=($!)
+    done
+    for f in "${p[@]}"; do wait "$f" || return 1; done
+}
+with_effects() {   # <sub|nosub> <exe> <sources>
+    local v="$1" exe="$2"; shift 2
+    # shellcheck disable=SC2086
+    g++ $FLAGS $S3 -I"$B/inc_fx_$v" -I"$ROOT/src" -o "$B/${exe}_$v.exe" "$@" "$B/fx_$v"/*.o
+}
+S3="-DAQ_HOST -DCONFIG_IDF_TARGET_ESP32S3"
+
 pids=()
 if [ -f "$ROOT/src/effects/dsp_graph.cpp" ]; then
     g++ $FLAGS -I"$ROOT/include" -I"$ROOT/src" -o "$B/graph.exe" test_graph.cpp "$ROOT/src/effects/dsp_graph.cpp" & pids+=($!)
@@ -37,11 +56,27 @@ for v in sub nosub; do
     if ! { [ -x "$r" ] && [ "$r" -nt test_pipeline.cpp ] && [ "$r" -nt "$B/ref.id" ]; }; then build "$B/ref" ref_$v.exe $v & pids+=($!); fi
     build "$ROOT" new_$v.exe $v & pids+=($!)
 done
+for v in sub nosub; do
+    (
+        effects $v || exit 1
+        q=()
+        with_effects $v swap      test_swap.cpp "$ROOT/src/audio/audio_io.cpp" & q+=($!)
+        with_effects $v preset    test_preset.cpp "$ROOT/src/control/param/preset_manager.cpp" & q+=($!)
+        with_effects $v graph_cmd test_graph_cmd.cpp "$ROOT/src/control/graph_control.cpp" & q+=($!)
+        with_effects $v device    cli_device.cpp "$ROOT/src/control/graph_control.cpp" & q+=($!)
+        for p in "${q[@]}"; do wait "$p" || exit 1; done
+    ) & pids+=($!)
+done
 for p in "${pids[@]}"; do wait "$p" || { echo "FAIL  build"; exit 1; }; done
 
 if [ -x "$B/graph.exe" ]; then "$B/graph.exe" || fail=1; fi
 "$B/system.exe" || fail=1
 "$B/audio_io.exe" || fail=1
+for v in sub nosub; do
+    for t in swap preset graph_cmd; do echo "-- $t, $v"; "$B/${t}_$v.exe" || fail=1; done
+done
+if command -v node > /dev/null; then node --no-warnings test_cli_graph.mjs "$B/device_sub.exe" || fail=1
+else echo "SKIP  CLI: node not found"; fi
 
 # All configurations at once, one process at a time in each
 one() {   # <sub|nosub> <mode> <fs>

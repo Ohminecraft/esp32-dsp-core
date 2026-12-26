@@ -53,18 +53,59 @@ static void randomDrc(DRC& d, Rng& r) {
 
 static void shuffle(uint8_t* a, size_t n, Rng& r) { for (size_t i = n; i > 1; i--) std::swap(a[i - 1], a[r.pick((int)i)]); }
 
-static void shuffleMain(DspPipeline& p, Rng& r) {
-    uint8_t ids[32]; const size_t n = p.getChainOrder(ids, sizeof(ids));
-    shuffle(ids, n, r);
-    if (!p.setChainOrder(ids, n)) printf("setChainOrder refused\n");
+// v20 has setChainOrder() and the like; later versions change the graph. serviceGraph() switches once per block as in
+// main.cpp, but the output counts as silent, so there is no fade.
+template <class P> static size_t getOrder(P& p, uint8_t* ids, bool sub) {
+    if constexpr (requires { p.getChainOrder(ids, 32); }) {
+#ifdef USING_SUB_OUT
+        if (sub) return p.getSubChainOrder(ids, 32);
+#endif
+        return p.getChainOrder(ids, 32);
+    } else return p.getOrder(*p.getGraph(), sub, ids);
+}
+template <class P> static void useNow(P& p, typename P::GraphUpdate& u) {
+    if (p.prepareGraph(u).err) printf("graph refused\n");
+    p.useGraph(u);
+}
+template <class P> static void service(P& p) { if constexpr (requires { p.serviceGraph(true); }) p.serviceGraph(true); }
+template <class P> static void setOrder(P& p, const uint8_t* ids, size_t n, bool sub) {
+    bool ok;
+    if constexpr (requires { p.setChainOrder(ids, n); }) {
+        ok = !sub && p.setChainOrder(ids, n);
+#ifdef USING_SUB_OUT
+        if (sub) ok = p.setSubChainOrder(ids, n);
+#endif
+    } else {
+        typename P::GraphUpdate u;
+        u.graph = *p.getGraph();
+        ok = p.setOrder(u.graph, sub, ids, n);
+        useNow(p, u);
+    }
+    if (!ok) printf("order refused\n");
+}
+template <class P> static void resetOrder(P& p, bool sub) {
+    if constexpr (requires { p.resetChainOrder(); }) {
+#ifdef USING_SUB_OUT
+        if (sub) { p.resetSubChainOrder(); return; }
+#endif
+        p.resetChainOrder();
+    } else {
+        typename P::GraphUpdate u;
+        uint8_t other[32]; const size_t n = p.getOrder(*p.getGraph(), !sub, other);
+        p.factoryGraph(u.graph);
+        if (n) p.setOrder(u.graph, !sub, other, n);
+        useNow(p, u);
+    }
 }
 
-#ifdef USING_SUB_OUT
-static void shuffleSub(DspPipeline& p, Rng& r) {
-    uint8_t ids[32]; const size_t n = p.getSubChainOrder(ids, sizeof(ids));
+static void shuffleChain(DspPipeline& p, Rng& r, bool sub) {
+    uint8_t ids[32]; const size_t n = getOrder(p, ids, sub);
     shuffle(ids, n, r);
-    if (!p.setSubChainOrder(ids, n)) printf("setSubChainOrder refused\n");
+    setOrder(p, ids, n, sub);
 }
+static void shuffleMain(DspPipeline& p, Rng& r) { shuffleChain(p, r, false); }
+#ifdef USING_SUB_OUT
+static void shuffleSub(DspPipeline& p, Rng& r) { shuffleChain(p, r, true); }
 #endif
 
 static void lookaheads(DspPipeline& p, Rng& r) {
@@ -103,12 +144,12 @@ static void configure(DspPipeline& p, Rng& r) {
 static void event(DspPipeline& p, Rng& r) {
     switch (r.pick(9)) {
         case 0: shuffleMain(p, r); break;
-        case 1: p.resetChainOrder(); break;
+        case 1: resetOrder(p, false); break;
         case 2: p.applyEnableMask((uint16_t)(r.next() | 0x2007)); break;
         case 3: lookaheads(p, r); break;
 #ifdef USING_SUB_OUT
         case 4: shuffleSub(p, r); shuffleMain(p, r); break;      // several changes between two blocks
-        case 5: p.resetSubChainOrder(); break;
+        case 5: resetOrder(p, true); break;
         case 6: p.getSubGain().setEnabled(!p.getSubGain().isEnabled()); break;
         case 7: p.applySubEnableMask((uint8_t)r.next()); break;
 #endif
@@ -166,6 +207,7 @@ int main(int argc, char** argv) {
             const bool repeatable = !dual || fixedSplit;
             if (seed > 2 && cfg.chance(6) && repeatable) event(*p, cfg);
             if (seed % 5 == 0 && f == 100 && repeatable) { if (dual) s->flush(); p->init(fs, 2); }    // sample-rate change: order is kept
+            service(*p);
             const int  n   = cfg.chance(5) ? N / 2 : N;                                 // short read
             const bool nan = cfg.chance(2) && p->getOutputGuard() && repeatable;
             const float *m, *sub = nullptr;
@@ -189,6 +231,7 @@ int main(int argc, char** argv) {
         p->_split = 2; p->_subSplit = 0;          // where the measured loads left it differs from run to run
         for (int i = 0; dual && i < 50; i++) {
             if (cfg.chance(30)) shuffleMain(*p, cfg);
+            service(*p);
             p->applyEnableMask((uint16_t)(cfg.next() | 0x2007));
             for (size_t m = 0; m < p->getChainLength(); m++) p->getChain()[m]->loadCyc = cfg.pick(170000);
 #ifdef USING_SUB_OUT

@@ -73,7 +73,7 @@ export const CMD = {
     // Effects-chain order. Module SYSTEM = main chain, module SUB_GAIN (0x10) = sub chain. Payloads are module IDs, one byte each.
     SET_CHAIN_ORDER:    0x53, // app -> device: IDs of the movable slots (all of them, each exactly once); ACK 0 = applied, 1 = refused
     GET_CHAIN_ORDER:    0x54, // app -> device: no payload, answer is REPORT_CHAIN_ORDER
-    REPORT_CHAIN_ORDER: 0x55, // device -> app: [headLocked][tailLocked][IDs of the whole main chain, in order]
+    REPORT_CHAIN_ORDER: 0x55, // device -> app: [headLocked][tailLocked][IDs of the whole chain, in order]; no IDs: the graph is not two plain chains
     // Firmware log + CPU profile (CLI tab), MODULE.SYSTEM
     LOG_CONTROL: 0x56,         // app -> device: [stream][profile]; expires after 10 s
     LOG_DATA:    0x57,         // device -> app: log text (<=64 B per frame); empty = log supported
@@ -81,6 +81,10 @@ export const CMD = {
     SYS_SET:     0x58,         // app -> device: [key][value f32]; ACK 0 = accepted
     SYS_GET:     0x59,         // app -> device: no payload
     SYS_REPORT:  0x5A,         // device -> app: [key][value f32]
+    // Effect graph, MODULE.SYSTEM — see control/graph_cmd.h and graph-core.js. Frame: [index][count][up to 60 bytes]
+    SET_GRAPH:    0x5B,        // app -> device: one frame, empty = factory graph; ACK 0 = accepted, [1][error][block] = refused
+    GET_GRAPH:    0x5C,        // app -> device: no payload
+    REPORT_GRAPH: 0x5D,        // device -> app: one frame
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };
