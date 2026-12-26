@@ -43,6 +43,7 @@
 #include "dsp_module.h"
 #include "eq.h"
 #include "../utils/fixed_math.h"
+#include "../utils/psram.h"
 #include "config.h"
 
 // Filter-state policy for the two EQ paths while their alpha is ~0 (see dynamic_eq.cpp):
@@ -55,8 +56,10 @@ class DynamicEQ : public DspModule {
     friend class PresetManager;
     friend class ParamController;
     friend class Display;
+    friend struct BlockParams;
 
 public:
+    ~DynamicEQ() override { PSRAM_FREE(_laDelayBuf); }
     // -------------------------------------------------------------------------
     // DspModule interface
     // -------------------------------------------------------------------------
@@ -78,6 +81,8 @@ public:
     const char* getName()    const override { return "DynamicEQ"; }
     uint8_t     getModuleId() const override { return _moduleId; }
     void        setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DYNAMIC_EQ
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_DYNAMIC_EQ;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // -------------------------------------------------------------------------
     // Optional: separate watch buffer (matches original pcm_watch parameter)

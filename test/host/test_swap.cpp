@@ -1,5 +1,6 @@
 // Changing the effect graph while audio plays: the loop of audioTask with the real pipeline, core split and output stage.
 // A low sine goes in; any step at the DAC that is larger than the steps of the sine itself is a click.
+// Blocks that are added and removed live on a heap that shows every use of freed memory (stub/esp_heap_caps.h).
 #include <Arduino.h>
 #include <atomic>
 #include <cmath>
@@ -8,12 +9,15 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <esp_heap_caps.h>
 #define private public
 #define protected public
 #include "audio/audio_io.h"
 #include "effects/dsp_split.h"
+#include "effects/dsp_blocks.h"
 #undef private
 #undef protected
+#include "edit_graph.h"
 
 HardwareSerial Serial, Serial0;
 void logPrintf(Print*, const char*, ...) {}
@@ -41,11 +45,15 @@ static void check(bool ok, const char* mode, const char* name, double value) {
     printf("%s  swap, %s: %s (%g)\n", ok ? "PASS" : "FAIL", mode, name, value); if (!ok) fails++;
 }
 
+struct Rng {
+    uint32_t s;
+    int pick(int n) { s = s * 1664525u + 1013904223u; return (int)((s >> 8) % (uint32_t)n); }
+};
 static const int   N = DSP_FRAME_SIZE;
 static const float FS = 96000, HZ = 50, LEVEL = 0.25f;
 
 struct Player {
-    AudioIO io; DspPipeline* p; DspSplit* s; bool dual, on = true; long t = 0;
+    AudioIO io; DspPipeline* p; DspSplit* s; bool dual, on = true; long t = 0; float level = LEVEL;
     explicit Player(bool d) : dual(d) {
         g_ch.clear();
         p = new (calloc(1, sizeof(DspPipeline))) DspPipeline;
@@ -59,7 +67,7 @@ struct Player {
         p->serviceGraph(io.silent());
         static float mono[DSP_FRAME_SAMPLES];
         float* in = dual ? s->inputBuffer() : mono;
-        for (int i = 0; i < N; i++, t++) in[2 * i] = in[2 * i + 1] = LEVEL * sinf((float)(2 * M_PI * fmod(HZ * (double)t / FS, 1.0)));
+        for (int i = 0; i < N; i++, t++) in[2 * i] = in[2 * i + 1] = level * sinf((float)(2 * M_PI * fmod(HZ * (double)t / FS, 1.0)));
         const float *m, *sub = nullptr;
         if (dual) { const DspSplit::Out o = s->process(N); m = o.main; sub = o.sub; }
         else {
@@ -125,7 +133,7 @@ static void test(bool dual) {
     // A block that was left out has old audio in its delay line
     auto without = [&](uint8_t id) {
         DspGraph& g = u->graph; g = *p.getGraph(); uint8_t node = 0xFF, src = 0xFF;
-        for (int i = 0; i < g.nNodes; i++) if (g.node[i].kind == id) node = g.node[i].id;
+        for (int i = 0; i < g.nNodes; i++) if (g.node[i].id == id) node = id;
         for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == node) { src = g.wire[i].src; g.wire[i] = g.wire[--g.nWires]; g.wire[g.nWires] = {}; break; }
         for (int i = 0; i < g.nWires; i++) if (g.wire[i].src == node) g.wire[i].src = src;
         return p.prepareGraph(*u).err == GRAPH_OK;
@@ -148,7 +156,8 @@ static void test(bool dual) {
 
     // Two changes in a row, the second one takes the first one back
     if (dual) a.s->waitIdle();
-    auto v = std::make_unique<Update>(*u);
+    auto v = std::make_unique<Update>();
+    v->graph = u->graph; p.prepareGraph(*v);
     reversed(); p.useGraph(*u); a.run(1); if (dual) a.s->waitIdle();
     p.useGraph(*v); a.run(100);
     p.getOrder(*p.getGraph(), false, now);
@@ -158,9 +167,9 @@ static void test(bool dual) {
     u->graph = *p.getGraph(); u->graph.nWires--;
     const GraphResult bad = p.prepareGraph(*u);
     check(bad.err != GRAPH_OK && !memcmp(p.getGraph(), &v->graph, sizeof(DspGraph)), mode, "a refused graph changes nothing", bad.err);
-    p.factoryGraph(u->graph); u->graph.node[u->graph.nNodes++] = { 77, GRAPH_KIND_MIXER, 0, 0 };
+    p.factoryGraph(u->graph); u->graph.node[u->graph.nNodes++] = { 0x90, GRAPH_KIND_MIXER, 0, 0, 0 };
     const GraphResult mix = p.prepareGraph(*u);
-    check(mix.err == GRAPH_ERR_BUFFERS && mix.node == 77, mode, "mixers are refused for now", mix.err);
+    check(mix.err == GRAPH_ERR_BUFFERS && mix.node == 0x90, mode, "mixers are refused for now", mix.err);
 
     // A preset with another graph: silence first, then everything changes at once
     p.requestSilence(); for (blocks = 0; !p.isSilent() && blocks < 100; blocks++) a.block();
@@ -169,11 +178,216 @@ static void test(bool dual) {
     p.useGraph(*u); a.run(100);
     check(!p.graphBusy() && !p.isSilent(), mode, "and the sound comes back", 0);
 
+    // A filter that rings for a long time is cut off while it is loud, and wired up again while nothing is playing
+    EQFilterParams ring{}; ring.enabled = 1; ring.type = EQ_FILTER_TYPE_PEAKING; ring.f0 = 50; ring.Q = FLOAT_TO_Q_Q610(20.0f); ring.gain = FLOAT_TO_DB_Q8(12.0f);
+    p.factoryGraph(u->graph); p.prepareGraph(*u); if (dual) a.s->waitIdle(); p.useGraph(*u);
+    p.getEqDsp_2().setBand(0, ring); p.getEqDsp_2().enable(); a.run(400);
+    without(MODULE_ID_EQ_DSP_2); if (dual) a.s->waitIdle(); p.useGraph(*u); a.run(20);
+    a.level = 0; p.getEqDsp_1().disable(); p.getDynamicBass().disable(); a.run(400);
+    p.factoryGraph(u->graph); p.prepareGraph(*u); if (dual) a.s->waitIdle(); p.useGraph(*u); a.run(20);
+    Player::clear(); a.run(50);
+    check(p.getEqDsp_2().getBandParams(0).enabled && Player::step(0) < 1e-6, mode, "a block that was only unplugged keeps its values, but no old sound", Player::step(0));
+
     if (dual) { a.s->flush(); a.s->~DspSplit(); }
 }
 
+// ── Blocks that are added and removed ──
+
+static bool sameHeap(const HostHeap& a) { return g_heap.blocks == a.blocks && g_heap.bytes == a.bytes; }
+
+static void blocks(bool dual) {
+    const char* mode = dual ? "two cores" : "one core";
+    Player a(dual);
+    DspPipeline& p = *a.p;
+#ifdef USING_SUB_OUT
+    p.getSubGain().enable();
+#endif
+    a.run(50);
+    const HostHeap base = g_heap;
+    Player::clear(); a.run(100);
+    const double normal = Player::step(0);
+    auto u = std::make_unique<Update>();
+    auto draw = [&](auto edit) { u->graph = *p.getGraph(); edit(u->graph); return p.prepareGraph(*u).err == GRAPH_OK; };
+    auto use  = [&] { if (dual) a.s->waitIdle(); p.useGraph(*u); };
+    auto calm = [&] { int n = 0; while (p.graphBusy() && n++ < 1000) a.block(); a.run(3); };
+
+    // Add one while playing
+    const uint8_t id = 0x20;
+    check(draw([&](DspGraph& g) { insert(g, id, BLOCK_VOLUME, MODULE_ID_EQ_DSP_1); }) && !p.getModuleById(id), mode, "a new block is ready before the graph is used", 0);
+    Player::clear(); use();
+    VolumeControl* vol = static_cast<VolumeControl*>(p.getModuleById(id));
+    check(vol && vol->getBlockType() == BLOCK_VOLUME && vol->isEnabled(), mode, "and is there afterwards", 0);
+    if (!vol) return;
+    vol->setGainDb(FLOAT_TO_DB_Q8(-6.0206f));
+    a.run(200);
+    check(Player::step(0) < 1.6 * normal, mode, "adding a block: largest step", Player::step(0) / normal);
+    Player::clear(); a.run(100);
+    check(fabs(Player::step(0) / normal - 0.5) < 0.02, mode, "the new block is in the signal path: -6 dB", Player::step(0) / normal);
+
+    // The other blocks stay what they are when something else changes
+    draw([&](DspGraph& g) { insert(g, 0x21, BLOCK_EQ, id); }); use(); calm();
+    check(p.getModuleById(id) == vol && vol->getGainDb() == FLOAT_TO_DB_Q8(-6.0206f) && p.getModuleById(0x21), mode, "a second one leaves the first one alone", 0);
+
+    // Remove both: the memory comes back, but not before the last block that uses them has been played
+    Player::clear(); const HostHeap two = g_heap;
+    draw([&](DspGraph& g) { removeNode(g, id); removeNode(g, 0x21); }); use();
+    p.freeRetired();
+    check(!p.getModuleById(id) && sameHeap(two), mode, "removed, but still playing: kept", 0);
+    int early = 0, n = 0;
+    while (p.graphBusy() && n++ < 1000) { a.block(); p.freeRetired(); if (p.graphBusy() && !sameHeap(two)) early++; }
+    p.freeRetired(); a.run(100);
+    check(!early && sameHeap(base), mode, "given back once the sound is back", (double)(g_heap.bytes - base.bytes));
+    check(Player::step(0) < 1.6 * normal, mode, "removing blocks: largest step", Player::step(0) / normal);
+
+    // The same ID with another type is another block
+    draw([&](DspGraph& g) { insert(g, id, BLOCK_EQ, MODULE_ID_EQ_DSP_1); }); use(); calm();
+    draw([&](DspGraph& g) { removeNode(g, id); insert(g, id, BLOCK_DRC, MODULE_ID_EQ_DSP_1); });
+    const DspModule* before = p.getModuleById(id);
+    use();
+    check(before->getBlockType() == BLOCK_EQ && p.getModuleById(id)->getBlockType() == BLOCK_DRC, mode, "an ID can come back with another type", 0);
+    calm(); p.freeRetired();
+    const HostHeap withDrc = g_heap; destroyBlock(createBlock(BLOCK_DRC, 1, 48000));       // how much one DRC takes
+    DspModule* one1 = createBlock(BLOCK_DRC, 1, 48000); const size_t drc = g_heap.bytes - withDrc.bytes; destroyBlock(one1);
+    check(withDrc.bytes == base.bytes + drc, mode, "the block that had the ID before is gone", (double)(withDrc.bytes - base.bytes - drc));
+    draw([&](DspGraph& g) { removeNode(g, id); }); use(); calm(); p.freeRetired();
+    check(sameHeap(base), mode, "and nothing is left of either", (double)(g_heap.bytes - base.bytes));
+
+    // Graphs that are never used
+    u->graph = *p.getGraph(); insert(u->graph, id, BLOCK_ISF, MODULE_ID_EQ_DSP_1);
+    p.prepareGraph(*u); const HostHeap one = g_heap; p.prepareGraph(*u);
+    check(sameHeap(one), mode, "prepared twice: blocks are created once", 0);
+    u->graph.nWires--;
+    const bool open = p.prepareGraph(*u).err != GRAPH_OK;
+    check(open && sameHeap(base), mode, "a refused graph keeps no blocks", (double)(g_heap.bytes - base.bytes));
+    draw([&](DspGraph& g) { insert(g, id, BLOCK_ISF, MODULE_ID_EQ_DSP_1); });
+    u = std::make_unique<Update>();
+    check(sameHeap(base), mode, "a graph that is dropped takes its blocks along", (double)(g_heap.bytes - base.bytes));
+    {
+        const size_t room = g_heap.internalFree;
+        u->graph = *p.getGraph(); insert(u->graph, 0x22, BLOCK_EQ, MODULE_ID_EQ_DSP_1); insert(u->graph, 0x23, BLOCK_ISF, 0x22);
+        g_heap.internalFree = BLOCK_HEAP_RESERVE + sizeof(ParametricEQ) + 100;
+        const GraphResult r = p.prepareGraph(*u);
+        check(r.err == GRAPH_ERR_MEMORY && r.node == 0x23 && g_heap.blocks == base.blocks, mode, "no memory for a block: refused, and says which", r.err);
+        g_heap.internalFree = room;
+    }
+
+    // A built-in block that was taken out starts over when it comes back
+    EQFilterParams b{}; b.enabled = 1; b.type = EQ_FILTER_TYPE_LOW_SHELF; b.f0 = 200; b.Q = 724; b.gain = FLOAT_TO_DB_Q8(3.0f);
+    p.getEqDsp_1().setBand(0, b); p.getEqDsp_1().enable();
+    draw([&](DspGraph& g) { removeNode(g, MODULE_ID_EQ_DSP_1); }); use(); calm();
+    check(p.getEqDsp_1().getBandParams(0).enabled, mode, "a built-in block without a place keeps its values", 0);
+    draw([&](DspGraph& g) { insert(g, MODULE_ID_EQ_DSP_1, BLOCK_EQ, MODULE_ID_EQ_DSP_2); }); use(); calm();
+    check(!p.getEqDsp_1().getBandParams(0).enabled && !p.getEqDsp_1().isEnabled(), mode, "put back, it has factory values", 0);
+
+    // Two graphs before the audio task gets to the first one: blocks that never ran go at once
+    draw([&](DspGraph& g) { insert(g, id, BLOCK_EQ, MODULE_ID_EQ_DSP_1); }); use();
+    draw([&](DspGraph& g) { removeNode(g, id); }); use();
+    p.freeRetired();
+    check(sameHeap(base), mode, "a block that never ran is given back at once", (double)(g_heap.bytes - base.bytes));
+    calm();
+
+    // Every type at once, on both paths (as many blocks as a graph can have), then another sample rate
+    const bool all = draw([&](DspGraph& g) {
+        for (uint8_t t = 1; t < BLOCK_TYPES; t++) insert(g, 0x30 + t, t, MODULE_ID_EQ_DSP_2);
+#ifdef USING_SUB_OUT
+        for (uint8_t t = 2; t < BLOCK_TYPES; t++) insert(g, 0x40 + t, t, MODULE_ID_SUB_EQ);
+#endif
+    });
+    if (!all) { check(false, mode, "a graph with every type is accepted", 0); return; }
+    use();
+    int have = 0;
+    for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) { m->enable(); have++; }
+    calm(); a.run(300);
+    int ran = 0;
+    for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) ran += m->loadCyc > 0;
+    Player::clear(); a.run(100);
+    check(have >= 10 && ran == have && Player::step(0) > 0.2 * normal && Player::step(0) < 20 * normal && !p.getNanResets(), mode, "all ten types on every path: blocks that ran", ran);
+    if (dual) { a.s->waitIdle(); a.s->flush(); }
+    p.init(48000, 2);
+    int rate = 0;
+    for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) rate += m->_sampleRate == 48000;
+    a.run(50);
+    check(rate >= 10 && rate == have && !p.graphBusy(), mode, "a new sample rate reaches the added blocks", rate);
+    if (dual) { a.s->waitIdle(); a.s->flush(); }
+    p.init((int32_t)FS, 2);
+
+    // Anything at any time: a random graph every few blocks, IDs that come back with the same or another type
+    Rng r{ dual ? 77u : 5u };
+    int refused = 0;
+    for (int i = 0; i < 400; i++) {
+        uint8_t ids[2][GRAPH_MAX_MODULES], type[0x80] = {}; size_t count[2] = {};
+        static const uint8_t mainIds[] = { 0x02, 0x03, 0x04, 0x0F, 0x05, 0x0B, 0x06, 0x07, 0x0A, 0x08 }, subIds[] = { 0x11, 0x15, 0x12, 0x13, 0x0C, 0x14 };
+        for (int s = 0; s < 2; s++) {
+            const uint8_t* have = s ? subIds : mainIds; const size_t nHave = s ? sizeof(subIds) : sizeof(mainIds);
+            for (size_t k = 0; k < nHave; k++) if (r.pick(100) < 70) ids[s][count[s]++] = have[k];
+            for (int k = r.pick(5); k > 0; k--) { const uint8_t x = 0x20 + 8 * s + r.pick(8); if (!type[x]) { type[x] = 1 + r.pick(BLOCK_TYPES - 1); ids[s][count[s]++] = x; } }
+            for (size_t k = count[s]; k > 1; k--) std::swap(ids[s][k - 1], ids[s][r.pick((int)k)]);
+        }
+        uint8_t m[GRAPH_MAX_MODULES] = { MODULE_ID_MMPARAM_GAIN, MODULE_ID_PRE_EQ, MODULE_ID_PRE_GAIN };
+        memcpy(m + 3, ids[0], count[0]); m[3 + count[0]] = MODULE_ID_POST_GAIN;
+        ids[1][count[1]] = MODULE_ID_SUB_GAIN;
+#ifdef USING_SUB_OUT
+        graphFromChains(m, count[0] + 4, ids[1], count[1] + 1, 2 + r.pick(2), u->graph);
+#else
+        graphFromChains(m, count[0] + 4, nullptr, 0, 0, u->graph);
+#endif
+        for (int k = 0; k < u->graph.nNodes; k++) { const uint8_t x = u->graph.node[k].id; if (x < 0x80 && type[x]) u->graph.node[k].kind = type[x]; }
+        if (p.prepareGraph(*u).err != GRAPH_OK) refused++;
+        else use();
+        for (int k = r.pick(40); k > 0; k--) {
+            if (dual) a.s->waitIdle();
+            if (DspModule* m = p.getModuleById(0x01 + r.pick(0x30))) if (m->getModuleId() != MODULE_ID_SUB_GAIN || r.pick(4) == 0) m->setEnabled(r.pick(3) != 0);
+            a.block();
+            if (r.pick(2)) p.freeRetired();
+        }
+    }
+    p.factoryGraph(u->graph); p.prepareGraph(*u); use(); calm(); p.freeRetired();
+    bool finite = true;
+    for (FakeChannel* c : g_ch) for (float x : c->dac) finite = finite && fabsf(x) <= 1.0f;
+    check(!refused && finite && sameHeap(base), mode, "400 random graphs while playing: bytes left on the heap", (double)(g_heap.bytes - base.bytes));
+
+    if (dual) { a.s->flush(); a.s->~DspSplit(); }
+}
+
+#if DSP_DUAL_CORE
+// While the two cores work on two blocks, no effect may be in both parts
+static void shared() {
+    DspPipeline* p = new (calloc(1, sizeof(DspPipeline))) DspPipeline;
+    p->init((int32_t)FS, 2);
+#ifdef USING_SUB_OUT
+    p->getSubGain().enable();
+#endif
+    auto a = std::make_unique<Update>(), b = std::make_unique<Update>();
+    p->factoryGraph(a->graph); p->prepareGraph(*a);
+    b->graph = a->graph; removeNode(b->graph, MODULE_ID_DRC); insert(b->graph, MODULE_ID_DRC, BLOCK_DRC, MODULE_ID_COMPANDER); p->prepareGraph(*b);
+    auto frame = [&](const Update& u, size_t k, size_t j) {
+        p->_prog[p->_active] = u.prog; p->setFixedSplit(k, j);
+        auto f = std::make_unique<DspFrame>(); p->planStages(*f, N); f->prog = &u.prog; return f;
+    };
+    int wrong = 0, n = 0, yes = 0;
+    for (const Update* x : { a.get(), b.get() }) for (const Update* y : { a.get(), b.get() })
+        for (size_t k1 = 2; k1 <= 14; k1++) for (size_t k2 = 2; k2 <= 14; k2++) for (size_t j = 0; j < 8; j++) {
+            auto next = frame(*x, k1, j), pending = frame(*y, k2, (j * 3) % 8);
+            bool both = false;
+            for (int i = 0; i < x->prog.nSteps; i++) for (int m = 0; m < y->prog.nSteps; m++) {
+                const GraphStep &s = x->prog.step[i], &t = y->prog.step[m];
+                if (!(next->maskA >> i & 1) || !(pending->maskB >> m & 1)) continue;
+                if ((s.op == GRAPH_OP_MODULE && t.op == GRAPH_OP_MODULE && s.block == t.block) || (s.align && t.align)) both = true;
+            }
+            n++; yes += both;
+            if (DspPipeline::stagesShareModule(*next, *pending) != both) wrong++;
+        }
+    check(!wrong && yes > 100 && n - yes > 100, "two cores", "blocks that must wait for the other core: wrong decisions", wrong);
+}
+#endif
+
 int main() {
+#if DSP_DUAL_CORE
+    shared();
+#endif
     test(false);
     test(true);
+    blocks(false);
+    blocks(true);
     return fails ? 1 : 0;
 }

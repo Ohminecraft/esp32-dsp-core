@@ -8,7 +8,8 @@
  *
  *   get [<group|path>]                 set <path> <value>          set <group> key=value key=value ...
  *   enable|disable <module>            save <1-5>   load <1-5>     chain [sub] [set a,b,c | move <m> <pos|up|down>]
- *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | remove <block> | apply | revert | factory]
+ *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> |
+ *          apply | revert | factory]
  *   sys   wifi on|off   reboot         help [<group>|set]          log on|off   prof on|off   clear
  */
 
@@ -110,7 +111,7 @@ const SYS_PARAMS = {
 };
 
 // ─── Groups ──────────────────────────────────────────────────────────────────
-// kind: flat (SET_PARAM) | eq | dyneq | drc | isf | sys.  mod = module that receives the frames.
+// kind: flat (SET_PARAM) | eq | lr (two EQs) | dyneq | drc | isf | sys.  mod = module that receives the frames.
 
 const GROUPS = {
     pre_gain:  { kind: 'flat', mod: MODULE.PRE_GAIN, params: GAIN_PARAMS, locked: true, title: 'Pre Gain' },
@@ -124,6 +125,7 @@ const GROUPS = {
     isf2:      { kind: 'isf', mod: MODULE.ISF_2, which: 'isf2', title: 'ISF 2' },
     eq1:       { kind: 'eq', mod: MODULE.EQ_DSP_1, title: 'Parametric EQ 1' },
     eq2:       { kind: 'eq', mod: MODULE.EQ_DSP_2, title: 'Parametric EQ 2' },
+    lreq:      { kind: 'lr', mod: MODULE.LEFTRIGHT_EQ, title: 'Left/Right EQ' },
     eq_left:   { kind: 'eq', mod: MODULE.LEFTRIGHT_EQ, title: 'EQ Left (on/off shared with eq_right)' },
     eq_right:  { kind: 'eq', mod: MODULE.LEFTRIGHT_EQ, right: true, title: 'EQ Right (on/off shared with eq_left)' },
     drc:       { kind: 'drc', mod: MODULE.DRC, title: 'Multiband DRC' },
@@ -140,6 +142,32 @@ const GROUPS = {
 
     sys:       { kind: 'sys', title: 'System settings' }
 };
+
+// Blocks that were added to the graph, by type. Their name and module ID come from the graph: see allGroups()
+const TYPE = graphCore.TYPE;
+const TYPE_GROUPS = {
+    [TYPE.VOLUME]:       { kind: 'flat', params: { ...GAIN_PARAMS, invert: { ...flag(), id: 3 } }, title: 'Gain' },
+    [TYPE.EQ]:           { kind: 'eq', title: 'Parametric EQ' },
+    [TYPE.COMPANDER]:    { kind: 'flat', params: COMP_PARAMS, title: 'Compander' },
+    [TYPE.EXCITER]:      { kind: 'flat', params: EXCITER_PARAMS, title: 'Exciter' },
+    [TYPE.DYNAMIC_BASS]: { kind: 'flat', params: DYNBASS_PARAMS, title: 'Dynamic Bass' },
+    [TYPE.VIRTUAL_BASS]: { kind: 'flat', params: VBASS_PARAMS, title: 'Virtual Bass' },
+    [TYPE.DYNAMIC_EQ]:   { kind: 'dyneq', title: 'Dynamic EQ' },
+    [TYPE.ISF]:          { kind: 'isf', title: 'ISF' },
+    [TYPE.LEFTRIGHT_EQ]: { kind: 'lr', title: 'Left/Right EQ' },
+    [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' }
+};
+
+// Groups with two EQs: the side in a path -> the side in the model
+const EQ_SIDES = { dyneq: { low: 'lo', high: 'hi' }, lr: { left: 'm', right: 'r' } };
+
+/** The EQ that a path is about: that of the group, or one of its two. undefined: the path is about something else. */
+function eqOf(name, g, rest) {
+    const side = g.kind === 'eq' ? (g.right ? 'r' : 'm') : EQ_SIDES[g.kind]?.[rest[0]];
+    if (!side) return undefined;
+    const at = g.kind === 'eq' ? { prefix: name, rest } : { prefix: `${name}.${rest[0]}`, rest: rest.slice(1) };
+    return { ...at, side, key: `${g.mod}:${side}` };
+}
 
 // Names used in the chain commands, per chain
 const CHAIN_IDS = {
@@ -236,18 +264,23 @@ function emptyModel() {
         mask: null, subMask: null, preset: null,
         chain: { main: null, sub: null },
         graph: null, graphRx: graphCore.createReceiver(),
+        blocks: {},         // blocks[mod] = { on, runs, load in % of one core }: every effect of the graph
         sys: {}
     };
 }
 
+const isDrc = (model, mod) => mod === MODULE.DRC || mod === MODULE.SUB_DRC ||
+    !!model.graph?.nodes.some(n => n.id === mod && n.kind === TYPE.DRC);        // added: the graph comes first
+
 function updateModel(model, frame) {
     const d = frame.data, mod = frame.moduleId;
     const f = (o) => leToFloat(d, o);
+    const isf = (id) => (model.isf[id] ||= { presets: [] });
     switch (frame.cmd) {
         case CMD.SET_PARAM: {
             if (d.length < 5) return;
             const p = d[0], v = f(1);
-            if (mod === MODULE.DRC || mod === MODULE.SUB_DRC) {
+            if (isDrc(model, mod)) {
                 // report layout: 0 mode, 1 xover, 2 fc1, 3 Q(LP) Q6.10, 4 fc2, 5 Q(HP) Q6.10, 0x20.. bands
                 if (p >= 0x20 && p <= 0x3F) {
                     const bands = (model.drcB[mod] ||= []);
@@ -271,7 +304,7 @@ function updateModel(model, frame) {
             let idx = d[4], side = 'm';
             if (frame.cmd === CMD.SET_DYNEQ_LOW_BAND) side = 'lo';
             else if (frame.cmd === CMD.SET_DYNEQ_HIGH_BAND) side = 'hi';
-            else if (mod === MODULE.LEFTRIGHT_EQ && (idx & 0x80)) { side = 'r'; idx &= 0x7F; }
+            else if (idx & 0x80) { side = 'r'; idx &= 0x7F; }
             const eq = (model.eq[`${mod}:${side}`] ||= emptyEq());
             eq.pregain = f(0);
             eq.bands[idx] = { enabled: d[5] ? 1 : 0, type: d[6], freq: f(7), gain: f(11), q: f(15) };
@@ -282,26 +315,17 @@ function updateModel(model, frame) {
                                                      attack: f(12), release: f(16), lookahead: f(20) };
             return;
         case CMD.REPORT_ISF_CONFIG:
-            if (d.length >= 13 && model.isf[mod]) Object.assign(model.isf[mod], { rms: f(1), slew: f(5), lookahead: f(9) });
+            if (d.length >= 13) Object.assign(isf(mod), { rms: f(1), slew: f(5), lookahead: f(9) });
             return;
         case CMD.REPORT_ISF:
-            if (d.length >= 16) {
-                const isf = model.isf[d[0] === 0 ? MODULE.ISF_1 : MODULE.ISF_2];
-                isf.presetsCount = d[15];
-                isf.lookahead = f(9);
-            }
+            if (d.length >= 16) Object.assign(isf([MODULE.ISF_1, MODULE.ISF_2][d[0]] ?? d[0]), { presetsCount: d[15], lookahead: f(9) });
             return;
         case CMD.REPORT_ISF_PRESET:
-            if (d.length >= 9 && model.isf[mod]) {
-                const p = (model.isf[mod].presets[d[0]] ||= { bands: [] });
-                p.threshold = f(1); p.pregain = f(5);
-            }
+            if (d.length >= 9) Object.assign(isf(mod).presets[d[0]] ||= { bands: [] }, { threshold: f(1), pregain: f(5) });
             return;
         case CMD.REPORT_ISF_BAND_PER_PRESET:
-            if (d.length >= 16 && model.isf[mod]) {
-                const p = (model.isf[mod].presets[d[0]] ||= { bands: [] });
-                p.bands[d[1]] = { enabled: d[2] ? 1 : 0, type: d[3], freq: f(4), gain: f(8), q: f(12) };
-            }
+            if (d.length >= 16)
+                (isf(mod).presets[d[0]] ||= { bands: [] }).bands[d[1]] = { enabled: d[2] ? 1 : 0, type: d[3], freq: f(4), gain: f(8), q: f(12) };
             return;
         case CMD.REPORT_ENABLE_MASK:
             if (mod === MODULE.SUB_GAIN && d.length === 1) model.subMask = d[0];
@@ -317,6 +341,10 @@ function updateModel(model, frame) {
         case CMD.REPORT_GRAPH:
             model.graph = model.graphRx.push(d) || model.graph;
             return;
+        case CMD.REPORT_BLOCKS:
+            for (let o = 2; o + 5 <= d.length; o += 5)
+                model.blocks[d[o]] = { on: d[o + 2] & 1, runs: (d[o + 2] >> 1) & 1, load: (d[o + 3] | (d[o + 4] << 8)) / 10 };
+            return;
         case CMD.SYS_REPORT:
             if (d.length >= 5) model.sys[d[0]] = f(1);
             return;
@@ -324,6 +352,10 @@ function updateModel(model, frame) {
             return;
     }
 }
+
+// Frames that only come as part of a state dump (REPORT_ISF also feeds the app's level meter)
+const DUMP_FRAMES = new Set([CMD.SET_PARAM, CMD.SET_EQ_BAND, CMD.SET_DYNEQ_LOW_BAND, CMD.SET_DYNEQ_HIGH_BAND, CMD.SET_DYNEQ_THRESH,
+                             CMD.REPORT_ISF_CONFIG, CMD.REPORT_ISF_PRESET, CMD.REPORT_ISF_BAND_PER_PRESET, CMD.REPORT_GRAPH, CMD.REPORT_BLOCKS]);
 
 // ─── The CLI ─────────────────────────────────────────────────────────────────
 
@@ -340,63 +372,90 @@ function updateModel(model, frame) {
 function createCli(io, opts = {}) {
     const timeoutMs = opts.timeoutMs ?? 3000;
     let model = emptyModel();
-    let waiter = null;          // state dump in progress: { resolve, sawPreset }
-    let acks = null;            // collecting ACKs: { want, list, resolve }
+    let waiter = null;          // state dump in progress: { resolve, sawPreset, load = started by a load command }
+    let acks = null;            // collecting ACKs: { want, list, resolve, sys = those of module SYSTEM only }
+    let lastDump = 0;           // when the last frame of a state dump came
     let queue = Promise.resolve();
-    let pendingOv = {};         // ISF override given on the line being planned
+    let pendingOv = {};         // ISF override given on the line being planned, by module ID
+    const addedOv = {};         // ISF override of added blocks, which the app does not know
     let draft = null;           // edited graph that is not applied yet: { graph, base = the device's graph it started from }
 
     const print = (t, c = '') => io.print(t, c);
 
     function onFrame(frame) {
         updateModel(model, frame);
+        if (DUMP_FRAMES.has(frame.cmd)) lastDump = Date.now();
+        if (frame.cmd === CMD.REPORT_GRAPH && model.graph)
+            for (const id in addedOv) if (!model.graph.nodes.some(n => n.id === Number(id) && n.kind === TYPE.ISF)) delete addedOv[id];
+        const ack = frame.cmd === CMD.ACK_RESPONSE, sys = frame.moduleId === MODULE.SYSTEM;
         if (waiter) {
             if (frame.cmd === CMD.CURRENT_PRESET_INDEX) waiter.sawPreset = true;
-            else if (frame.cmd === CMD.ACK_RESPONSE && frame.moduleId === MODULE.SYSTEM && frame.data[0] === 0 && waiter.sawPreset) {
-                const w = waiter; waiter = null; w.resolve(true);
+            else if (ack && sys && (frame.data[0] === 0 ? waiter.sawPreset : waiter.load)) {
+                const w = waiter; waiter = null; w.resolve(frame.data[0] === 0);
             }
         }
-        if (acks && (frame.cmd === CMD.ACK_RESPONSE || frame.cmd === CMD.ERROR)) {
-            acks.list.push({ mod: frame.moduleId, code: frame.cmd === CMD.ERROR ? 0x100 + frame.data[0] : frame.data[0],
-                             data: Array.from(frame.data) });
+        if (acks && (frame.cmd === CMD.ERROR || (ack && (sys || !acks.sys)))) {
+            acks.list.push({ mod: frame.moduleId, code: ack ? frame.data[0] : 0x100 + frame.data[0], data: Array.from(frame.data) });
             if (acks.list.length >= acks.want) { const a = acks; acks = null; a.resolve(a.list); }
         }
     }
 
+    /** Waits for start(done), and gives up `ms` after the last sign of an answer: many blocks make a long state dump. */
     const withTimeout = (start, cancel, ms) => new Promise((resolve) => {
-        const t = setTimeout(() => resolve(cancel()), ms);
+        const from = Date.now();
+        let t;
+        const check = () => {
+            const left = Math.max(from, lastDump) + ms - Date.now();
+            if (left > 0) t = setTimeout(check, left);
+            else resolve(cancel());
+        };
+        t = setTimeout(check, ms);
         start((v) => { clearTimeout(t); resolve(v); });
     });
 
-    /** Full state dump into a fresh model. */
-    function sync(rebuild = false) {
-        return withTimeout((done) => {
-            model = emptyModel();
-            waiter = { resolve: done, sawPreset: false };
-            io.requestSync(rebuild);
-        }, () => { waiter = null; return false; }, timeoutMs);
-    }
+    /** Full state dump into a fresh model. true = complete, false = refused, undefined = no answer. */
+    const dump = (request, load = false) => withTimeout((done) => {
+        model = emptyModel();
+        waiter = { resolve: done, sawPreset: false, load };
+        request();
+    }, () => { waiter = null; }, timeoutMs);
+
+    const sync = (rebuild = false) => dump(() => io.requestSync(rebuild));
+
+    const collectAcks = (want, sys, send, ms) => withTimeout((done) => {
+        acks = { want, sys, list: [], resolve: done };
+        send();
+    }, () => { const l = acks ? acks.list : []; acks = null; return l; }, ms);
 
     function sendAndWait(frames) {
         if (!frames.length) return Promise.resolve([]);
-        return withTimeout((done) => {
-            acks = { want: frames.length, list: [], resolve: done };
-            (async () => { for (const fr of frames) await io.send(fr); })();
-        }, () => { const l = acks ? acks.list : []; acks = null; return l; }, Math.min(timeoutMs, 300 + frames.length * 100));
+        return collectAcks(frames.length, false, async () => { for (const fr of frames) await io.send(fr); },
+                           Math.min(timeoutMs, 300 + frames.length * 100));
     }
 
     // ── Reading ────────────────────────────────────────────────────────────
 
     const hasSub = () => model.subMask !== null;
 
+    /** The groups of this device: the built-in blocks, and those that were added to its graph. */
+    function allGroups() {
+        const all = { ...GROUPS };
+        for (const n of model.graph ? model.graph.nodes : []) {
+            const t = graphCore.isAdded(n.id) && TYPE_GROUPS[n.kind];
+            if (t) all[graphCore.nameOf(model.graph, n.id)] = { ...t, mod: n.id, added: true, title: `${t.title} ${n.num || ''}`.trim() };
+        }
+        return all;
+    }
+
     function groupOf(name) {
-        const g = GROUPS[name];
+        const g = allGroups()[name];
         if (!g) fail(`unknown group "${name}" (help lists them)`);
         if (g.sub && !hasSub()) fail('this firmware has no sub output (USING_SUB_OUT)');
         return g;
     }
 
     function enabledOf(g) {
+        if (g.added) return model.blocks[g.mod]?.on;
         if (g.sub) return model.subMask === null ? undefined : (model.subMask >> SUB_MASK_BIT[g.mod]) & 1;
         if (hasSub() && g.mod === MODULE.ISF_2) return (model.subMask >> SUB_MASK_BIT[MODULE.ISF_2]) & 1;
         return model.mask === null ? undefined : (model.mask >> MASK_BIT[g.mod]) & 1;
@@ -408,12 +467,12 @@ function createCli(io, opts = {}) {
         return spec.scale ? raw / spec.scale : raw;
     };
 
-    const eqKey = (g, side) => `${g.mod}:${side || (g.right ? 'r' : 'm')}`;
+    const isfOf = (g) => (model.isf[g.mod] ||= { presets: [] });
 
     function isfValue(g, key) {
-        const isf = model.isf[g.mod];
+        const isf = isfOf(g);
         if (key === 'presets') return isf.presetsCount;
-        if (key === 'override') return pendingOv[g.which] ?? io.getIsfOverride?.(g.which) ?? ISF_AUTO;
+        if (key === 'override') return pendingOv[g.mod] ?? (g.added ? addedOv[g.mod] : io.getIsfOverride?.(g.which)) ?? ISF_AUTO;
         return isf[key];
     }
 
@@ -448,16 +507,15 @@ function createCli(io, opts = {}) {
         if (g.kind === 'sys') return showSys();
         const on = enabledOf(g);
         print(`# ${g.title}${g.locked ? '  (always on)' : `  — ${on === undefined ? '?' : on ? 'ENABLED' : 'disabled'}`}` +
-              (model.graph && !model.graph.nodes.some(n => n.kind === g.mod) ? '  (not in the effect graph)' : ''), 'cli-dim');
+              (model.graph && !model.graph.nodes.some(n => n.id === g.mod) ? '  (not in the effect graph)' : ''), 'cli-dim');
         if (g.kind === 'flat') {
             for (const [k, spec] of Object.entries(g.params)) print(`${name}.${k} = ${formatValue(spec, flatValue(g, spec))}`);
         } else if (g.kind === 'eq') {
-            showEq(name, eqKey(g), g.bands || NUM_BANDS);
-        } else if (g.kind === 'dyneq') {
+            showEq(name, eqOf(name, g, []).key, g.bands || NUM_BANDS);
+        } else if (EQ_SIDES[g.kind]) {
             const v = model.dyneq[g.mod] || {};
-            for (const [k, spec] of Object.entries(DYNEQ_PARAMS)) print(`${name}.${k} = ${formatValue(spec, v[k])}`);
-            showEq(`${name}.low`, eqKey(g, 'lo'), NUM_BANDS);
-            showEq(`${name}.high`, eqKey(g, 'hi'), NUM_BANDS);
+            if (g.kind === 'dyneq') for (const [k, spec] of Object.entries(DYNEQ_PARAMS)) print(`${name}.${k} = ${formatValue(spec, v[k])}`);
+            for (const side of Object.keys(EQ_SIDES[g.kind])) showEq(`${name}.${side}`, eqOf(name, g, [side]).key, NUM_BANDS);
         } else if (g.kind === 'drc') {
             const v = model.drcG[g.mod] || {};
             for (const [k, spec] of Object.entries(DRC_PARAMS)) print(`${name}.${k} = ${formatValue(spec, v[k])}`);
@@ -465,7 +523,7 @@ function createCli(io, opts = {}) {
             for (const bn of drcBandNames(mode)) showDrcBand(g, name, bn, mode);
         } else if (g.kind === 'isf') {
             for (const [k, spec] of Object.entries(ISF_PARAMS)) print(`${name}.${k} = ${formatValue(spec, isfValue(g, k))}`);
-            const count = model.isf[g.mod].presetsCount || 0;
+            const count = isfOf(g).presetsCount || 0;
             for (let p = 0; p < count; p++) showIsfPreset(g, name, p);
         }
     }
@@ -476,7 +534,7 @@ function createCli(io, opts = {}) {
     }
 
     function showIsfPreset(g, name, p) {
-        const pr = model.isf[g.mod].presets[p];
+        const pr = isfOf(g).presets[p];
         if (!pr) return print(`${name}.p${p + 1}: not set`, 'cli-dim');
         print(`${name}.p${p + 1}  threshold=${fmtNum(pr.threshold)} dB  pregain=${fmtNum(pr.pregain)} dB`);
         pr.bands.forEach((b, i) => { if (b && b.enabled) print(`${name}.p${p + 1}.b${i + 1}  ${bandLine(b)}`); });
@@ -484,7 +542,7 @@ function createCli(io, opts = {}) {
 
     function getIsfPreset(g, name, p, rest, path) {
         if (!rest.length) return showIsfPreset(g, name, p);
-        const pr = model.isf[g.mod].presets[p];
+        const pr = isfOf(g).presets[p];
         const bm = rest[0].match(/^b(\d+)$/);
         if (!bm && (rest.length !== 1 || !ISF_PRESET_PARAMS[rest[0]])) fail(`unknown parameter ${path}`);
         if (bm && (Number(bm[1]) < 1 || Number(bm[1]) > NUM_BANDS)) fail(`${path}: band must be b1..b${NUM_BANDS}`);
@@ -526,7 +584,7 @@ function createCli(io, opts = {}) {
 
     function getCommand(args) {
         if (!args.length) {
-            print('groups: ' + Object.keys(GROUPS).filter(n => !GROUPS[n].sub || hasSub()).join(' '));
+            print('groups: ' + Object.entries(allGroups()).filter(([, g]) => !g.sub || hasSub()).map(([n]) => n).join(' '));
             print(`preset ${model.preset === null ? '?' : model.preset + 1}    (get <group>, chain, sys)`, 'cli-dim');
             return;
         }
@@ -541,18 +599,18 @@ function createCli(io, opts = {}) {
                 continue;
             }
             if (rest.length === 1 && key === 'enable') { print(`${name}.enable = ${enabledOf(g) ? 'on' : 'off'}`); continue; }
-            if (g.kind === 'flat') {
+            const eq = eqOf(name, g, rest);
+            if (eq) {
+                const bands = g.bands || NUM_BANDS, bm = eq.rest[0]?.match(/^b(\d+)$/);
+                if (!eq.rest.length) showEq(eq.prefix, eq.key, bands);
+                else if (eq.rest[0] === 'pregain') print(`${eq.prefix}.pregain = ${fmtNum((model.eq[eq.key] || emptyEq()).pregain)} dB`);
+                else if (bm && Number(bm[1]) >= 1 && Number(bm[1]) <= bands) showEq(eq.prefix, eq.key, bands, Number(bm[1]) - 1);
+                else fail(`unknown parameter ${path}`);
+            } else if (g.kind === 'flat') {
                 if (rest.length !== 1 || !g.params[key]) fail(`unknown parameter ${path}`);
                 print(`${name}.${key} = ${formatValue(g.params[key], flatValue(g, g.params[key]))}`);
-            } else if (g.kind === 'eq' || (g.kind === 'dyneq' && (rest[0] === 'low' || rest[0] === 'high'))) {
-                const side = g.kind === 'dyneq' ? (rest[0] === 'low' ? 'lo' : 'hi') : undefined;
-                const r = g.kind === 'dyneq' ? rest.slice(1) : rest;
-                const prefix = g.kind === 'dyneq' ? `${name}.${rest[0]}` : name;
-                const bm = r[0]?.match(/^b(\d+)$/);
-                if (!r.length) showEq(prefix, eqKey(g, side), NUM_BANDS);
-                else if (r[0] === 'pregain') print(`${prefix}.pregain = ${fmtNum((model.eq[eqKey(g, side)] || emptyEq()).pregain)} dB`);
-                else if (bm && Number(bm[1]) >= 1 && Number(bm[1]) <= (g.bands || NUM_BANDS)) showEq(prefix, eqKey(g, side), g.bands || NUM_BANDS, Number(bm[1]) - 1);
-                else fail(`unknown parameter ${path}`);
+            } else if (g.kind === 'lr') {
+                fail(`${path}: use ${name}.left or ${name}.right`);
             } else if (g.kind === 'dyneq') {
                 if (rest.length !== 1 || !DYNEQ_PARAMS[key]) fail(`unknown parameter ${path}`);
                 print(`${name}.${key} = ${formatValue(DYNEQ_PARAMS[key], (model.dyneq[g.mod] || {})[key])}`);
@@ -620,16 +678,14 @@ function createCli(io, opts = {}) {
         // drc.mode must be applied before band values of the same line are mapped to band numbers
         list = [...list].sort((a, b) => (/\.mode$/.test(b[0]) ? 1 : 0) - (/\.mode$/.test(a[0]) ? 1 : 0));
 
-        const eqWrite = (g, side, rest, path, value, prefix) => {
-            const k = eqKey(g, side);
+        const eqWrite = (g, { key: k, side, prefix, rest }, path, value) => {
             const eq = (model.eq[k] ||= emptyEq());
             const maxBands = g.bands || NUM_BANDS;
             const sendBand = (i) => job(`${k}#${i}`, () => {
                 const b = usable(eq.bands[i] || emptyBand());
                 const q88 = Math.round(b.gain * 256), q610 = Math.round(b.q * 1024);    // wire format of the SET commands
-                const idx = g.right ? (i | 0x80) : i;
-                if (side) return buildSetDynEqBand(side === 'hi', i, eq.pregain, b.enabled, b.type, b.freq, q88, q610, g.mod);
-                return buildSetEqBand(g.mod, idx, eq.pregain, b.enabled, b.type, b.freq, q88, q610);
+                if (g.kind === 'dyneq') return buildSetDynEqBand(side === 'hi', i, eq.pregain, b.enabled, b.type, b.freq, q88, q610, g.mod);
+                return buildSetEqBand(g.mod, side === 'r' ? i | 0x80 : i, eq.pregain, b.enabled, b.type, b.freq, q88, q610);
             });
             if (rest.length === 1 && rest[0] === 'pregain') {
                 eq.pregain = parseValue(EQ_PREGAIN, value, path);
@@ -688,7 +744,12 @@ function createCli(io, opts = {}) {
                 continue;
             }
 
-            if (g.kind === 'flat') {
+            const eq = eqOf(name, g, rest);
+            if (eq) {
+                eqWrite(g, eq, path, value);
+            } else if (g.kind === 'lr') {
+                fail(`${path}: use ${name}.left or ${name}.right`);
+            } else if (g.kind === 'flat') {
                 const spec = g.params[key];
                 if (!spec || rest.length !== 1) fail(`unknown parameter ${path} (help ${name})`);
                 const v = parseValue(spec, value, path);
@@ -697,13 +758,7 @@ function createCli(io, opts = {}) {
                 (model.flat[g.mod] ||= {})[spec.id] = wire;
                 job(`p#${g.mod}#${spec.id}`, () => buildSetParam(g.mod, spec.id, wire));
                 changed.push([path, spec, v]);
-            } else if (g.kind === 'eq') {
-                eqWrite(g, undefined, rest, path, value, name);
             } else if (g.kind === 'dyneq') {
-                if (rest[0] === 'low' || rest[0] === 'high') {
-                    eqWrite(g, rest[0] === 'low' ? 'lo' : 'hi', rest.slice(1), path, value, `${name}.${rest[0]}`);
-                    continue;
-                }
                 const spec = DYNEQ_PARAMS[key];
                 if (!spec || rest.length !== 1) fail(`unknown parameter ${path} (help ${name})`);
                 const v = (model.dyneq[g.mod] ||= {});
@@ -737,7 +792,7 @@ function createCli(io, opts = {}) {
         }
 
         // cross-field rules
-        for (const [, g] of Object.entries(GROUPS)) {
+        for (const g of Object.values(allGroups())) {
             if (g.kind !== 'dyneq' || !jobs.has(`dyneq#${g.mod}`)) continue;
             const v = model.dyneq[g.mod];
             if (!(v.low_thr <= v.normal_thr && v.normal_thr <= v.high_thr))
@@ -753,7 +808,7 @@ function createCli(io, opts = {}) {
     }
 
     function planIsf(g, name, rest, path, value, { job, changed, notes, after }) {
-        const isf = model.isf[g.mod];
+        const isf = isfOf(g);
         const count = () => isf.presetsCount || 1;
         const sendConfig = () => job(`isfcfg#${g.mod}`, () => {
             const ov = isfValue(g, 'override');
@@ -784,9 +839,9 @@ function createCli(io, opts = {}) {
                 sendConfig();
                 for (let p = old; p < v; p++) ensurePreset(p);
             } else if (key === 'override') {
-                pendingOv[g.which] = v;
+                pendingOv[g.mod] = v;
                 sendConfig();
-                after.push(() => io.setIsfOverride?.(g.which, v <= ISF_AUTO ? null : v));
+                after.push(() => { if (g.added) addedOv[g.mod] = v; else io.setIsfOverride?.(g.which, v <= ISF_AUTO ? null : v); });
             } else {
                 isf[key] = v;
                 sendConfig();
@@ -878,13 +933,10 @@ function createCli(io, opts = {}) {
         if (g.kind === 'sys') return model.sys[SYS_PARAMS[rest[0]].key];
         if (rest.length === 1 && key === 'enable') return enabledOf(g);
         if (g.kind === 'flat') return flatValue(g, g.params[key]);
-        if (g.kind === 'eq' || (g.kind === 'dyneq' && (rest[0] === 'low' || rest[0] === 'high'))) {
-            const side = g.kind === 'dyneq' ? (rest[0] === 'low' ? 'lo' : 'hi') : undefined;
-            const r = g.kind === 'dyneq' ? rest.slice(1) : rest;
-            const eq = model.eq[eqKey(g, side)];
-            if (!eq) return undefined;
-            if (r[0] === 'pregain') return eq.pregain;
-            return eq.bands[Number(r[0].slice(1)) - 1]?.[r[1] || 'enabled'];
+        const at = eqOf(name, g, rest);
+        if (at) {
+            const eq = model.eq[at.key], [what, field = 'enabled'] = at.rest;
+            return what === 'pregain' ? eq?.pregain : eq?.bands[Number(what.slice(1)) - 1]?.[field];
         }
         if (g.kind === 'dyneq') return model.dyneq[g.mod]?.[key];
         if (g.kind === 'drc') {
@@ -893,7 +945,7 @@ function createCli(io, opts = {}) {
         }
         const pm = rest[0].match(/^p(\d+)$/);
         if (!pm) return key === 'override' ? undefined : isfValue(g, key);
-        const pr = model.isf[g.mod].presets[Number(pm[1]) - 1];
+        const pr = isfOf(g).presets[Number(pm[1]) - 1];
         if (rest.length === 2 && !/^b\d+$/.test(rest[1])) return pr?.[rest[1]];
         return pr?.bands[Number(rest[1].slice(1)) - 1]?.[rest[2] || 'enabled'];
     }
@@ -944,8 +996,15 @@ function createCli(io, opts = {}) {
 
     // ── Effect graph ───────────────────────────────────────────────────────
 
-    const GRAPH_USAGE = 'graph connect <a> <b>   graph cut <a> <b>   graph add <block> [before <block>]   graph remove <block>   ' +
-                        'graph apply | revert | factory';
+    const GRAPH_USAGE = 'graph add <block> [before <block>]   graph move <block> before <block>   graph remove <block>   ' +
+                        'graph connect <a> <b>   graph cut <a> <b>   graph apply | revert | factory';
+
+    /** What the blocks of the graph in use need, the largest first. */
+    function showLoad() {
+        const all = Object.entries(model.blocks).filter(([, b]) => b.runs).sort((a, b) => b[1].load - a[1].load);
+        if (all.length) print(`cpu: ${all.reduce((sum, [, b]) => sum + b.load, 0).toFixed(1)} % of one core = ` +
+            all.map(([id, b]) => `${graphCore.nameOf(model.graph, Number(id))} ${b.load.toFixed(1)}`).join(', '));
+    }
 
     function showGraph() {
         graphCore.describe(draft ? draft.graph : model.graph).forEach(l => print(l));
@@ -955,7 +1014,7 @@ function createCli(io, opts = {}) {
     async function sendGraph(graph) {
         // One frame at a time: a refused one ends the transfer
         for (const f of graphCore.buildFrames(graph)) {
-            const [r] = await sendAndWait([f]);
+            const [r] = await collectAcks(1, true, () => io.send(f), timeoutMs);
             if (!r) fail('no answer to the graph command');
             if (r.code !== 0) fail(`the device refused the graph: ${graph ? graphCore.errorText(graph, r.data) : `error ${r.data[1]}`}`);
         }
@@ -975,14 +1034,15 @@ function createCli(io, opts = {}) {
         const count = (...n) => { if (!n.includes(names.length)) fail(`usage: ${GRAPH_USAGE}`); };
         let edit;
         switch (word) {
-            case '': showGraph(); print(GRAPH_USAGE, 'cli-dim'); return;
+            case '': showGraph(); showLoad(); print(GRAPH_USAGE, 'cli-dim'); return;
             case 'connect': count(2); edit = (g) => graphCore.connect(g, names[0], names[1]); break;
             case 'cut':     count(2); edit = (g) => graphCore.cut(g, names[0], names[1]); break;
             case 'remove':  count(1); edit = (g) => graphCore.remove(g, names[0]); break;
-            case 'add':
-                count(1, 3);
+            case 'add': case 'move':
+                if (word === 'add') count(1, 3); else count(3);
                 if (names.length === 3 && names[1] !== 'before') fail(`usage: ${GRAPH_USAGE}`);
-                edit = (g) => graphCore.add(g, names[0], names[2]);
+                if (word === 'add') edit = (g) => print(`added: ${graphCore.add(g, names[0], names[2], model.graph)}`);
+                else                edit = (g) => graphCore.move(g, names[0], names[2]);
                 break;
             case 'revert': count(0); draft = null; return showGraph();
             case 'factory':
@@ -1014,8 +1074,9 @@ function createCli(io, opts = {}) {
         'enable <module> / disable <module>',
         'save <1-5> / load <1-5>           device presets (changes are not saved until you save)',
         'chain [sub] [move <m> <pos> | set a,b,c]',
-        'graph                             show the effect graph',
-        'graph connect|cut <a> <b>         graph add <block> [before <block>]      graph remove <block>',
+        'graph                             show the effect graph, and what its blocks need',
+        'graph add <block> [before <block>]    e.g. graph add eq before drc    (it gets its own name, eq3, and starts switched off)',
+        'graph move <block> before <block>     graph remove <block>     graph connect|cut <a> <b>',
         'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
         'wifi on|off      sys defaults      reboot',
@@ -1023,28 +1084,30 @@ function createCli(io, opts = {}) {
         'help <group>                      parameters and ranges of a group'
     ];
 
-    function helpCommand(args) {
-        if (!args.length) { HELP.forEach(l => print(l)); print('groups: ' + Object.keys(GROUPS).join(' '), 'cli-dim'); return; }
-        const name = args[0].toLowerCase();
+    async function helpCommand(args) {
+        const name = (args[0] || '').toLowerCase();
+        if (name && !GROUPS[name] && io.connected()) await sync();         // the blocks of its graph
+        if (!name) { HELP.forEach(l => print(l)); print('groups: ' + Object.keys(allGroups()).join(' '), 'cli-dim'); return; }
         if (name === 'set') { HELP.slice(2, 4).forEach(l => print(l)); return; }
         if (name === 'graph') {
             HELP.filter(l => l.startsWith('graph')).forEach(l => print(l));
-            print('blocks: ' + graphCore.blockNames().join(' '), 'cli-dim');
+            if (model.graph) print('blocks to add: ' + graphCore.addNames(draft ? draft.graph : model.graph).join(' '), 'cli-dim');
             print('sub source: graph connect <block> mono', 'cli-dim');
             return;
         }
-        const g = GROUPS[name];
+        const g = allGroups()[name];
         if (!g) fail(`no help for "${args[0]}"`);
         print(`# ${g.title}`, 'cli-dim');
         const table = (prefix, params) => Object.entries(params).forEach(([k, s]) => print(`${prefix}.${k}   ${describe(s)}`));
         if (!g.locked && g.kind !== 'sys') print(`${name}.enable   on|off`);
         if (g.kind === 'flat') table(name, g.params);
         else if (g.kind === 'eq') { print(`${name}.pregain   ${describe(EQ_PREGAIN)}`); table(`${name}.b1..b${g.bands || NUM_BANDS}`, EQ_BAND_PARAMS); }
-        else if (g.kind === 'dyneq') {
-            table(name, DYNEQ_PARAMS);
-            print(`${name}.low.pregain, ${name}.high.pregain   ${describe(EQ_PREGAIN)}`);
-            table(`${name}.low.b1..b10`, EQ_BAND_PARAMS);
-            print(`${name}.high.b1..b10   (same fields as low)`, 'cli-dim');
+        else if (EQ_SIDES[g.kind]) {
+            const [a, b] = Object.keys(EQ_SIDES[g.kind]);
+            if (g.kind === 'dyneq') table(name, DYNEQ_PARAMS);
+            print(`${name}.${a}.pregain, ${name}.${b}.pregain   ${describe(EQ_PREGAIN)}`);
+            table(`${name}.${a}.b1..b10`, EQ_BAND_PARAMS);
+            print(`${name}.${b}.b1..b10   (same fields as ${a})`, 'cli-dim');
         } else if (g.kind === 'drc') {
             table(name, DRC_PARAMS);
             table(`${name}.<full|low|mid|high>`, DRC_BAND_PARAMS);
@@ -1116,22 +1179,15 @@ function createCli(io, opts = {}) {
             case 'save': {
                 const i = slotArg(args);
                 await refreshed();
-                const r = await withTimeout((done) => {
-                    acks = { want: 1, list: [], resolve: done };
-                    io.savePreset(i);
-                }, () => { const l = acks ? acks.list : []; acks = null; return l; }, timeoutMs);
+                const r = await collectAcks(1, true, () => io.savePreset(i), timeoutMs);
                 if (!r.length) fail('no answer to the save command');
                 if (r[0].code !== 0) fail('the device could not save the preset');
                 return print(`preset ${i + 1} saved`, 'cli-ok');
             }
             case 'load': {
                 const i = slotArg(args);
-                const ok = await withTimeout((done) => {
-                    model = emptyModel();
-                    waiter = { resolve: done, sawPreset: false };
-                    io.loadPreset(i);           // the device answers with a full state dump
-                }, () => { waiter = null; return false; }, timeoutMs);
-                if (!ok) fail('no answer to the load command (empty slot?)');
+                const ok = await dump(() => io.loadPreset(i), true);        // the device answers with a full state dump
+                if (!ok) fail(ok === false ? 'the device could not load the preset' : 'no answer to the load command');
                 return print(`preset ${i + 1} loaded`, 'cli-ok');
             }
             case 'chain':
@@ -1159,18 +1215,21 @@ function createCli(io, opts = {}) {
         let list;
         if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'chain', 'graph', 'sys', 'wifi', 'reboot', 'log', 'prof', 'help', 'clear'];
         else if (words[0].toLowerCase() === 'graph') {
-            list = words.length === 2 ? ['connect', 'cut', 'add', 'remove', 'apply', 'revert', 'factory']
-                 : words.length === 4 && words[1] === 'add' ? ['before'] : graphCore.blockNames();
+            const g = draft ? draft.graph : model.graph;
+            if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'apply', 'revert', 'factory'];
+            else if (words.length === 4 && /^(add|move)$/.test(words[1])) list = ['before'];
+            else list = !g ? [] : words.length === 3 && words[1] === 'add' ? graphCore.addNames(g) : graphCore.blockNames(g);
         } else {
             list = [];
-            for (const [name, g] of Object.entries(GROUPS)) {
+            for (const [name, g] of Object.entries(allGroups())) {
                 list.push(name);
-                const add = (o) => Object.keys(o).forEach(k => list.push(`${name}.${k}`));
+                const add = (o, at = name) => Object.keys(o).forEach(k => list.push(`${at}.${k}`));
+                const addEq = (at) => { list.push(`${at}.pregain`); for (let i = 1; i <= (g.bands || NUM_BANDS); i++) list.push(`${at}.b${i}`); };
                 if (g.kind === 'flat') add(g.params);
-                else if (g.kind === 'dyneq') add(DYNEQ_PARAMS);
-                else if (g.kind === 'drc') { add(DRC_PARAMS); for (const b of ['full', 'low', 'mid', 'high']) Object.keys(DRC_BAND_PARAMS).forEach(k => list.push(`${name}.${b}.${k}`)); }
+                else if (g.kind === 'eq') addEq(name);
+                else if (EQ_SIDES[g.kind]) { if (g.kind === 'dyneq') add(DYNEQ_PARAMS); Object.keys(EQ_SIDES[g.kind]).forEach(side => addEq(`${name}.${side}`)); }
+                else if (g.kind === 'drc') { add(DRC_PARAMS); ['full', 'low', 'mid', 'high'].forEach(b => add(DRC_BAND_PARAMS, `${name}.${b}`)); }
                 else if (g.kind === 'isf') add(ISF_PARAMS);
-                else if (g.kind === 'eq') { list.push(`${name}.pregain`); for (let i = 1; i <= (g.bands || NUM_BANDS); i++) list.push(`${name}.b${i}`); }
                 else add(SYS_PARAMS);
                 if (!g.locked && g.kind !== 'sys') list.push(`${name}.enable`);
             }

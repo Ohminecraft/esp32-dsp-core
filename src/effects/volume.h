@@ -23,6 +23,8 @@ public:
     const char* getName() const override { return "Volume"; }
     uint8_t getModuleId() const override { return _moduleId; }
     void setModuleId(uint8_t id) { _moduleId = id; }
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_VOLUME;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // ---- Parameter API ----
 

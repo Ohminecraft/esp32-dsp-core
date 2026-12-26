@@ -15,13 +15,18 @@ class Compander : public DspModule {
     friend class PresetManager;
     friend class ParamController;
     friend class Display;
+    friend struct BlockParams;
 public:
+    ~Compander() override { PSRAM_FREE(_laDelayBuf); }
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
     void reset() override;
 
     const char* getName() const override { return "Compander"; }
-    uint8_t getModuleId() const override { return MODULE_ID_COMPANDER; }
+    uint8_t getModuleId() const override { return _moduleId; }
+    void    setModuleId(uint8_t id) { _moduleId = id; }
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_COMPANDER;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // ---- Parameter API ----
     void setThreshold(float db);
@@ -45,6 +50,7 @@ public:
     }
 
 private:
+    uint8_t _moduleId = MODULE_ID_COMPANDER;
     // ── Raw parameter storage (written by setters) ──
     int32_t _ratioBelowQ88;
     int32_t _ratioAboveQ88;

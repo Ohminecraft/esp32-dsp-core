@@ -21,6 +21,7 @@
 #include "helper/biquad.h"
 #include "eq.h"
 #include "../utils/fixed_math.h"
+#include "../utils/psram.h"
 #include <string.h>
 #include <math.h>
 
@@ -58,8 +59,10 @@ class IndexSelectableFilter : public DspModule {
     friend class PresetManager;
     friend class ParamController;
     friend class Display;
+    friend struct BlockParams;
 
 public:
+    ~IndexSelectableFilter() override { PSRAM_FREE(_laDelayBuf); }
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
     void reset() override;
@@ -67,6 +70,8 @@ public:
     const char* getName()     const override { return "ISF"; }
     uint8_t     getModuleId() const override { return _moduleId; }
     void        setModuleId(uint8_t id)      { _moduleId = id; }
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_ISF;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // ── Preset management ─────────────────────────────────────────────────────
 

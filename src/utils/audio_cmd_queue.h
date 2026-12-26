@@ -123,6 +123,11 @@ public:
         return true;
     }
 
+    // Run f() on the calling task while the audio task is parked. Commands of other tasks wait until it
+    // is done instead of being applied in between. f() must not use the queue.
+    template <class F>
+    void exclusive(F& f) { Guard g(this); f(); }
+
     // Barrier: returns after everything queued before it has been applied.
     bool fence() { struct N0 { void operator()() {} } n; return runSync(n); }
 

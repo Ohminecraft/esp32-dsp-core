@@ -370,6 +370,7 @@ parser.onFrame((frame) => {
     }
 
     watchCliFrame(frame);       // the CLI only watches; the handlers below still process the frame
+    if (frame.moduleId >= 0x20 && frame.moduleId < 0x80) return;        // blocks added to the graph: only the CLI has them
     // Chain-order reports first: the sub chain's report carries module ID 0x10 and must not reach the Sub Out handler
     if (handleChainFrame(frame)) return;
     // Sub-out chain frames (module IDs 0x10..0x14) are handled by the Sub Out tab.

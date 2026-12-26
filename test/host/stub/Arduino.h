@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 inline uint32_t micros() {
     return (uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -26,8 +27,18 @@ inline uint32_t millis() { return micros() / 1000u; }
 #define OUTPUT 3
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t level);
-struct Print {};
-struct String : std::string { String(const std::string& s) : std::string(s) {} explicit String(int v) : std::string(std::to_string(v)) {} };
+struct Print { size_t write(const uint8_t*, size_t n) { return n; } };
+struct String : std::string {
+    String(const std::string& s) : std::string(s) {}
+    explicit String(int v) : std::string(std::to_string(v)) {}
+    int indexOf(char c) const { return (int)find(c); }
+    int lastIndexOf(char c) const { return (int)rfind(c); }
+    String substring(size_t a) const { return a < size() ? substr(a) : std::string(); }
+    String substring(size_t a, size_t b) const { return a < size() ? substr(a, b - a) : std::string(); }
+    long toInt() const { return atol(c_str()); }
+};
+using std::min;
+using std::max;
 struct HardwareSerial : Print {};
 extern HardwareSerial Serial, Serial0;
 struct EspStub { uint32_t getCpuFreqMHz() const { return 240; } };

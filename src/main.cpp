@@ -158,9 +158,10 @@ static void reinitPipeline(uint32_t newRateHz) {
         rateChanged = g_lastReinitSampleRate != 0;      // the first clock after boot is not a change
         g_lastReinitSampleRate = newRateHz;
         g_audioIO.reinit(newRateHz);
-        g_pipeline.init((int32_t)newRateHz, DSP_NUM_CHANNELS);
-        g_presetMgr.loadPreset(g_presetMgr.getCurrentSlotIndex(), g_pipeline, nullptr, nullptr, /*viaQueue=*/false);
-        g_display.setPipeline(&g_pipeline, &g_presetMgr);
+        g_presetMgr.reinit(g_pipeline, (int32_t)newRateHz, DSP_NUM_CHANNELS);
+#if defined(USING_DISPLAY) && !defined(CONFIG_IDF_TARGET_ESP32)
+        g_display.setPipeline(&g_pipeline, &g_presetMgr);       // lays volume and tone of the TFT menu over the preset
+#endif
     }
 
     g_currentSampleRate = (newRateHz > 0) ? newRateHz : g_currentSampleRate;
@@ -441,6 +442,10 @@ void IRAM_ATTR controlTask(void* param) {
         BtAt::poll(g_uart);           // BT module -> app log (BT Passthrough tab)
         #endif
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
+        {   // blocks that were removed from the graph: delete them once the audio task has let go of them
+            std::unique_lock<std::recursive_mutex> lock(g_pipeline.graphLock(), std::try_to_lock);
+            if (lock) g_pipeline.freeRetired();
+        }
         logStreamPoll(g_uart, g_pipeline, g_isclockabsent ? 0 : (uint32_t)g_currentSampleRate);   // Debug tab
 
         if (g_usingWifi && g_webServer.isWsConnected()) {
@@ -698,10 +703,8 @@ void setup() {
 
     // 4. Load preset from default slot (configured in settings)
     uint8_t defaultSlot = g_presetMgr.getCurrentSlotIndex();
-    if (g_presetMgr.hasPreset(defaultSlot)) {
-        LOG_INFO("INIT", "Auto-loading Preset Slot %d from NVS", defaultSlot);
-        g_presetMgr.loadPreset(defaultSlot, g_pipeline);
-    }
+    LOG_INFO("INIT", "Auto-loading Preset Slot %d from NVS", defaultSlot);
+    g_presetMgr.loadPreset(defaultSlot, g_pipeline);
 
     // 5. Init battery monitor
     #ifdef USING_BATTERY_MON

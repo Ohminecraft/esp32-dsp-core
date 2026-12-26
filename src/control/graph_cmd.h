@@ -7,11 +7,21 @@
  *  device -> app  CMD_REPORT_GRAPH (module SYSTEM)  one frame of a graph. Also inside every GET_ALL_STATE dump.
  *
  * Frame: [index][number of frames][up to 60 bytes], index from 0. The joined data is the blob of graphPack(), which is
- * also what a preset slot stores (NVS key "graph").
+ * also part of what a preset slot stores (preset_manager.cpp).
  *
  * Every CMD_SET_GRAPH frame gets an ACK: 0 = taken; after the last frame 0 = the graph is accepted (the output fades out,
- * switches and fades in, well below 0.1 s) and the reports of the graph and the chain orders follow. A refused graph
+ * switches and fades in, well below 0.1 s). Then follow the reports of the graph and the chain orders, the parameters of
+ * the blocks that are new in it (factory values, as frames of the state dump) and the list of blocks. A refused graph
  * changes nothing: [1][GraphError][node ID, 0xFF = none].
+ *
+ *  app -> device  CMD_GET_BLOCKS (module SYSTEM)     no payload
+ *  device -> app  CMD_REPORT_BLOCKS (module SYSTEM)  every effect of the graph. Also inside every GET_ALL_STATE dump.
+ *
+ * Frame: [index][number of frames] and up to 12 times [ID][BlockType][flags][load u16]. Flags: bit 0 = switched on,
+ * bit 1 = running (on, connected, and not on the way to a sub output that is off). Load: what the block needed when it ran
+ * last, in 0.1 % of one core; 0 = it never ran.
+ *
+ * All other commands address a block by its ID in the MODULE byte, added blocks (0x20..0x7F) like built-in ones.
  */
 #ifndef GRAPH_CMD_H
 #define GRAPH_CMD_H
@@ -28,9 +38,16 @@
 #ifndef CMD_REPORT_GRAPH
 #define CMD_REPORT_GRAPH  0x5D
 #endif
+#ifndef CMD_GET_BLOCKS
+#define CMD_GET_BLOCKS    0x5E
+#endif
+#ifndef CMD_REPORT_BLOCKS
+#define CMD_REPORT_BLOCKS 0x5F
+#endif
 
 #define GRAPH_FRAME_DATA  60
 #define GRAPH_FRAMES_MAX  ((GRAPH_BLOB_MAX + GRAPH_FRAME_DATA - 1) / GRAPH_FRAME_DATA)
+#define BLOCK_ENTRY       5             // bytes per block in CMD_REPORT_BLOCKS
 
 /** Joins the frames of one transfer. Frames must arrive in order; index 0 starts again. */
 class GraphReceiver {

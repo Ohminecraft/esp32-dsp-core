@@ -60,6 +60,8 @@ public:
     const char* getName()     const override { return "VirtualBass"; }
     uint8_t     getModuleId() const override { return _moduleId; }
     void        setModuleId(uint8_t id) { _moduleId = id; }   // second instance (sub-out chain)
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_VIRTUAL_BASS;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     /** Restore factory defaults (used by presets that predate this module). */
     void setDefaults();

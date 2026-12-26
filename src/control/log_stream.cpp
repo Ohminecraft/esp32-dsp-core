@@ -4,6 +4,7 @@
 #include "../effects/dsp_pipeline.h"
 #include "../utils/log_buffer.h"
 #include <Arduino.h>
+#include <mutex>
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -35,15 +36,30 @@ static void profLine(const char* fmt, ...) {
     if (n > 0) logPush(b, ((size_t)n < sizeof(b)) ? (size_t)n : sizeof(b) - 1);
 }
 
-static void profModule(const char* chain, DspModule& m, float budget, uint32_t frameLen) {
+/** `num`: the 3 of "EQ 3", 0 = none. */
+static void profModule(const char* tag, DspModule& m, float budget, uint32_t frameLen, int num = 0) {
     const uint32_t n = m.profN, sum = m.profSum, mx = m.profMax;
     m.profN = 0; m.profSum = 0; m.profMax = 0;       // the audio task may add in between: one sample of error
     if (n == 0 || frameLen == 0) return;
     const float avg = (float)sum / (float)n;
-    profLine("[PROF] %-4s %-18.18s 0x%02X  avg %5.1f%%  max %5.1f%%  %5.0f cyc/smp\n", chain, m.getName(), m.getModuleId(),
+    char name[24];
+    snprintf(name, sizeof(name), num ? "%s %d" : "%s", m.getName(), num);
+    profLine("[PROF] %-4s %-18.18s 0x%02X  avg %5.1f%%  max %5.1f%%  %5.0f cyc/smp\n", tag, name, m.getModuleId(),
              100.0f * avg / budget, 100.0f * (float)mx / budget, avg / (float)frameLen);
 }
 
+/** The blocks of one lane; the first `core0` of them run on core 0. */
+static void profLane(DspPipeline& pl, bool sub, bool two, size_t core0, float budget, uint32_t frameLen) {
+    DspModule* m[GRAPH_MAX_MODULES];
+    const size_t n = pl.getLane(sub, m);
+    for (size_t i = 0; i < n; i++) {
+        const GraphNode* node = pl.getGraph() ? graphFindNode(*pl.getGraph(), m[i]->getModuleId()) : nullptr;
+        const char* tag = !two ? " -" : i < core0 ? (sub ? "sc0" : " c0") : (sub ? "sc1" : " c1");
+        profModule(tag, *m[i], budget, frameLen, node ? node->num : 0);
+    }
+}
+
+// Holding graphLock(): added blocks must not go away meanwhile
 static void profReport(DspPipeline& pl, uint32_t fs) {
     const uint32_t frameLen = pl.getProfFrameLen();
     if (fs == 0 || frameLen == 0) { profLine("[PROF] no audio running\n"); return; }
@@ -52,27 +68,24 @@ static void profReport(DspPipeline& pl, uint32_t fs) {
 
     profLine("[PROF] fs=%lu frame=%lu cpu=%luMHz budget=%.0fus (%.0f cyc/smp)\n", (unsigned long)fs,
              (unsigned long)frameLen, (unsigned long)mhz, (double)(budget / (float)mhz), (double)(budget / (float)frameLen));
-#if DSP_DUAL_CORE
     // Split pipeline: "c0" = stage A on core 0, "c1" = stage B on core 1 (each total includes its part of the
-    // sub chain). A module line shows the core it is on: c0/c1 main chain, sc0/sc1 sub chain.
+    // sub chain). A block line shows the core it is on: c0/c1 main path, sc0/sc1 blocks that only the sub needs.
     // If the worker could not be started everything runs as one stage: the c0 total stays empty.
-    const bool   two      = pl.profStageATotal().profN != 0;
-    const size_t split    = two ? pl.getSplit() : 0;
+#if DSP_DUAL_CORE
+    const bool   two   = pl.profStageATotal().profN != 0;
+    const size_t mainK = pl.getSplit(), subK = pl.getSubSplit();
     profModule("c0", pl.profStageATotal(), budget, frameLen);
-    profModule(two ? "c1" : "main", pl.profMainTotal(), budget, frameLen);       // dual core off: one total
-    for (size_t i = 0; i < pl.getChainLength(); i++) profModule(!two ? " -" : (i < split ? " c0" : " c1"), *pl.getChain()[i], budget, frameLen);
 #else
-    profModule("main", pl.profMainTotal(), budget, frameLen);
-    for (size_t i = 0; i < pl.getChainLength(); i++) profModule(" -", *pl.getChain()[i], budget, frameLen);
+    const bool   two   = false;
+    const size_t mainK = 0, subK = 0;
 #endif
+    profModule(two ? "c1" : "main", pl.profMainTotal(), budget, frameLen);       // dual core off: one total
+    profLane(pl, false, two, mainK, budget, frameLen);
 #ifdef USING_SUB_OUT
     profModule("sub", pl.profSubTotal(), budget, frameLen);      // one-core path only (empty when split)
-#if DSP_DUAL_CORE
-    const size_t subSplit = two ? pl.getSubSplit() : 0;
-    for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(!two ? " -" : (i < subSplit ? "sc0" : "sc1"), *pl.getSubChain()[i], budget, frameLen);
+    profLane(pl, true, two, subK, budget, frameLen);
 #else
-    for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(" -", *pl.getSubChain()[i], budget, frameLen);
-#endif
+    (void)subK;
 #endif
 }
 
@@ -84,8 +97,8 @@ void logStreamPoll(UartProtocol& uart, DspPipeline& pipeline, uint32_t sampleRat
 
     static uint32_t lastSend = 0, lastProf = 0;
     if (s_profile && now - lastProf >= PROF_MS) {
-        lastProf = now;
-        profReport(pipeline, sampleRate);
+        std::unique_lock<std::recursive_mutex> lock(pipeline.graphLock(), std::try_to_lock);     // busy: next time
+        if (lock) { lastProf = now; profReport(pipeline, sampleRate); }
     }
     if (now - lastSend >= LOG_SEND_MS && uart.txReady()) {   // Wi-Fi slower than the log: keep it in the ring
         lastSend = now;

@@ -48,6 +48,7 @@
 #include "helper/biquad.h"
 #include "helper/headroom_guard.h"
 #include "../utils/fixed_math.h"
+#include "../utils/psram.h"
 #include "config.h"
 
 #define VB_MIN_CUTOFF_FREQ  30
@@ -57,8 +58,10 @@ class DynamicBass : public DspModule {
     friend class PresetManager;
     friend class ParamController;
     friend class Display;
+    friend struct BlockParams;
 
 public:
+    ~DynamicBass() override { PSRAM_FREE(_laDelayBuf); }
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
     void reset() override;
@@ -66,6 +69,8 @@ public:
     const char* getName()     const override { return "DynamicBass"; }
     uint8_t     getModuleId() const override { return _moduleId; }
     void        setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DYNAMIC_BASS
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_DYNAMIC_BASS;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // -------------------------------------------------------------------------
     // Filter / sound parameters

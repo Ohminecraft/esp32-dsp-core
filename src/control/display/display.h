@@ -504,7 +504,7 @@ private:
     // ── EQ band edit sub-state ────────────────────────────────────────────────
     EQFilterType _bandEditType = EQFilterType::EQ_FILTER_TYPE_PEAKING;
 
-    float _maxRangeParam = 16.0f;
+    float _maxRangeParam = MENU_TONE_RANGE_DB;
     uint8_t _eqBandCount = 6;
 
     // ── Keyboard context (for applying value after ENTER) ────────────────────

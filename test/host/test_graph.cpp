@@ -1,5 +1,6 @@
 // Host test of the graph compiler (src/effects/dsp_graph.*): rules, the factory graph, and random graphs whose
 // compiled program must give the same samples as a direct evaluation of the drawing, for every allowed core split.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -10,7 +11,6 @@
 static int fails = 0;
 static void check(bool ok, const char* name) { printf("%s  graph: %s\n", ok ? "PASS" : "FAIL", name); if (!ok) fails++; }
 
-static const uint32_t ALL_MODULES = 0x3FFFFE;       // IDs 0x01..0x15
 static const uint8_t MAIN[] = { MODULE_ID_MMPARAM_GAIN, MODULE_ID_PRE_EQ, MODULE_ID_PRE_GAIN, MODULE_ID_COMPANDER, MODULE_ID_EXCITER,
     MODULE_ID_DYNAMIC_BASS, MODULE_ID_VIRTUAL_BASS, MODULE_ID_DYNAMIC_EQ, MODULE_ID_ISF_1, MODULE_ID_EQ_DSP_1, MODULE_ID_EQ_DSP_2,
     MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_DRC, MODULE_ID_POST_GAIN };
@@ -20,11 +20,16 @@ static const uint8_t SUB[] = { MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_VIRTUAL
 // ── Drawing helpers ─────────────────────────────────────────────────────────
 struct Draw {
     DspGraph g{};
-    uint8_t add(uint8_t kind) { const uint8_t id = (uint8_t)(10 + 3 * g.nNodes); g.node[g.nNodes++] = { id, kind, 0, 0 }; return id; }   // IDs are not indices
+    uint8_t put(uint8_t id, uint8_t kind) { g.node[g.nNodes++] = { id, kind, 0, 0, 0 }; return id; }
+    // A port, Mono or mixer with any free ID, or a built-in block by its ID
+    uint8_t add(uint8_t what) { return what >= 0x80 ? put((uint8_t)(0xC0 + g.nNodes), what) : put(what, builtinType(what)); }
+    uint8_t more(uint8_t type) { return put((uint8_t)(BLOCK_ID_ADDED + nMore++), type); }                       // an added block
+    int nMore = 0;
     void wire(uint8_t a, uint8_t b, uint8_t pin = 0, bool inv = false, float db = 0) {
         g.wire[g.nWires++] = { a, b, pin, (uint8_t)inv, (int16_t)lroundf(db * 256) };
     }
-    uint8_t after(uint8_t src, uint8_t kind) { const uint8_t n = add(kind); wire(src, n); return n; }
+    uint8_t after(uint8_t src, uint8_t what) { const uint8_t n = add(what); wire(src, n); return n; }
+    uint8_t moreAfter(uint8_t src, uint8_t type) { const uint8_t n = more(type); wire(src, n); return n; }
 };
 struct Base : Draw {                    // IN -> MM -> Pre EQ, Post Gain -> OUT, Sub Gain -> OUT_SUB; the middle is up to the test
     uint8_t in, mm, pre, post, out, sgain, sout;
@@ -37,11 +42,11 @@ struct Base : Draw {                    // IN -> MM -> Pre EQ, Post Gain -> OUT,
 };
 
 static GraphProgram prog;
-static GraphResult build(const DspGraph& g, int buffers = 4, uint32_t modules = ALL_MODULES, bool sub = true) {
-    return compileGraph(g, GraphLimits{ modules, (uint8_t)buffers, sub }, prog);
+static GraphResult build(const DspGraph& g, int buffers = 4, bool sub = true) {
+    return compileGraph(g, GraphLimits{ (uint8_t)buffers, sub }, prog);
 }
-static void expect(const Draw& d, GraphError err, uint8_t node, const char* name, int buffers = 4, uint32_t modules = ALL_MODULES, bool sub = true) {
-    const GraphResult r = build(d.g, buffers, modules, sub);
+static void expect(const Draw& d, GraphError err, uint8_t node, const char* name, int buffers = 4, bool sub = true) {
+    const GraphResult r = build(d.g, buffers, sub);
     const bool ok = r.err == err && (node == 0xFF || r.node == node);
     if (!ok) printf("      got error %d at node %d\n", r.err, r.node);
     check(ok, name);
@@ -50,7 +55,7 @@ static void expect(const Draw& d, GraphError err, uint8_t node, const char* name
 // ── A tiny world to run programs in: whole numbers and halves, so sums are exact in any order ───────────────
 static const int N = 4, BLOCKS = 3;
 typedef std::vector<float> Block;       // N stereo frames
-struct States { float s[32] = {}; };
+struct States { float s[128] = {}; };
 static void moduleRun(uint8_t id, float* b, States& st) {
     for (int i = 0; i < 2 * N; i++) { st.s[id] = fmodf(b[i] * (float)(1 + id % 5) + (float)id + st.s[id], 1024.0f); b[i] = st.s[id]; }
 }
@@ -68,7 +73,7 @@ static Block evalNode(const DspGraph& g, uint8_t id, const Block& in, States& st
         for (int k = 0; k < 2 * N; k++) out[k] += g.wire[w].invert && kind == GRAPH_KIND_MIXER ? -a[k] : a[k];
     }
     if (kind == GRAPH_KIND_MONO) for (int k = 0; k < N; k++) out[2 * k] = out[2 * k + 1] = 0.5f * (out[2 * k] + out[2 * k + 1]);
-    if (kind < 0x80) moduleRun(kind, out.data(), st);
+    if (kind < 0x80) moduleRun(id, out.data(), st);
     done[i] = 1; val[i] = out;
     return out;
 }
@@ -86,7 +91,7 @@ static Result evaluate(const DspGraph& g, bool subOn) {
 }
 static void runMask(const GraphProgram& p, uint64_t mask, float* const* buf, States& st) {
     for (int i = 0; i < p.nSteps; i++) if ((mask >> i) & 1) {
-        if (p.step[i].op == GRAPH_OP_MODULE) moduleRun(p.step[i].module, buf[p.step[i].dst], st);
+        if (p.step[i].op == GRAPH_OP_MODULE) moduleRun(p.step[i].block, buf[p.step[i].dst], st);
         else graphRunUtility(p.step[i], buf, N);
     }
 }
@@ -109,19 +114,20 @@ static int rnd(int n) { rs = rs * 1664525u + 1013904223u; return (int)((rs >> 8)
 
 // Random drawing: every new block takes its input(s) from blocks that exist already
 static DspGraph randomGraph() {
-    Base d; std::vector<uint8_t> mods, from{ d.pre };
+    Base d; std::vector<uint8_t> mods, from{ d.pre };               // mods: built-in IDs, or 0x80 + type for an added block
     for (int id = 1; id <= 0x15; id++) if (id != MODULE_ID_MMPARAM_GAIN && id != MODULE_ID_PRE_EQ && id != MODULE_ID_POST_GAIN && id != MODULE_ID_SUB_GAIN) mods.push_back(id);
+    for (int i = 0; i < 12; i++) mods.push_back((uint8_t)(0x80 + 1 + rnd(BLOCK_TYPES - 1)));
     for (size_t i = mods.size(); i > 1; i--) std::swap(mods[i - 1], mods[rnd((int)i)]);
     auto grow = [&](int count, std::vector<uint8_t>& src) {
         for (int i = 0; i < count && d.g.nNodes < GRAPH_MAX_NODES - 1 && d.g.nWires < GRAPH_MAX_WIRES - 7; i++) {
             const int what = rnd(10);
             auto pick = [&] { return rnd(3) ? src.back() : src[rnd((int)src.size())]; };    // mostly go on where we are
-            if (what < 7 && !mods.empty()) { src.push_back(d.after(pick(), mods.back())); mods.pop_back(); }
+            if (what < 7 && !mods.empty()) { const uint8_t m = mods.back(), at = pick(); src.push_back(m >= 0x80 ? d.moreAfter(at, m - 0x80) : d.after(at, m)); mods.pop_back(); }
             else if (what < 9) { const uint8_t m = d.add(GRAPH_KIND_MIXER); const int pins = 1 + rnd(4); for (int p = 0; p < pins; p++) d.wire(pick(), m, (uint8_t)((p + 1) % 4), rnd(2)); src.push_back(m); }
             else src.push_back(d.after(pick(), GRAPH_KIND_MONO));
         }
     };
-    grow(rnd(14), from);
+    grow(rnd(18), from);
     d.wire(from.back(), d.post);
     std::vector<uint8_t> sub{ d.after(from[rnd((int)from.size())], GRAPH_KIND_MONO) };
     grow(rnd(8), sub);
@@ -136,10 +142,10 @@ static bool sameGraph(const DspGraph& a, const DspGraph& b) { return memcmp(&a, 
 // ── Storage and transfer format ─────────────────────────────────────────────
 static void testBlob() {
     DspGraph g{}, back{};
-    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);
+    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g);
     uint8_t b[GRAPH_BLOB_MAX];
     size_t n = graphPack(g, b);
-    check(n == 228 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 228 bytes, read back equal");
+    check(n == 253 && b[0] == 2 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 253 bytes, read back equal");
     bool ok = true;
     for (int i = 0; i < 300; i++) { const DspGraph r = randomGraph(); const size_t m = graphPack(r, b); ok = ok && m <= GRAPH_BLOB_MAX && graphUnpack(b, m, back) && sameGraph(r, back); }
     check(ok, "blob: random graphs with mixers, gains and polarity read back equal");
@@ -157,81 +163,145 @@ static void testBlob() {
         return rx.push(f, len + 2);
     };
     GraphReceiver rx;
-    ok = send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 1, 4) == GraphReceiver::MORE && send(rx, 2, 4) == GraphReceiver::MORE && send(rx, 3, 4) == GraphReceiver::DONE;
-    check(ok && rx.size() == n && !memcmp(rx.data(), b, n), "transfer: four frames give the blob");
-    ok = send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 2, 4) == GraphReceiver::BAD && send(rx, 3, 4) == GraphReceiver::BAD;
+    auto more = [&](int i) { return send(rx, i, 5) == GraphReceiver::MORE; };
+    ok = more(0) && more(1) && more(2) && more(3) && send(rx, 4, 5) == GraphReceiver::DONE;
+    check(ok && rx.size() == n && !memcmp(rx.data(), b, n), "transfer: five frames give the blob");
+    ok = more(0) && send(rx, 2, 5) == GraphReceiver::BAD && send(rx, 3, 5) == GraphReceiver::BAD;
     check(ok, "transfer: a lost frame is refused");
-    ok = send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 1, 4) == GraphReceiver::MORE && send(rx, 0, 4) == GraphReceiver::MORE && send(rx, 1, 4) == GraphReceiver::MORE
-         && send(rx, 2, 4) == GraphReceiver::MORE && send(rx, 3, 4) == GraphReceiver::DONE && rx.size() == n;
+    ok = more(0) && more(1) && more(0) && more(1) && more(2) && more(3) && send(rx, 4, 5) == GraphReceiver::DONE && rx.size() == n;
     check(ok, "transfer: frame 0 starts again");
     uint8_t big[62] = { 0, 200 };
     ok = rx.push(big, 62) == GraphReceiver::BAD; big[1] = 0; ok = ok && rx.push(big, 62) == GraphReceiver::BAD && rx.push(big, 1) == GraphReceiver::BAD && rx.push(big, 64) == GraphReceiver::BAD;
     check(ok, "transfer: impossible frames are refused");
 }
 
+// ── Drawings of firmware before added blocks (blob version 1) ────────────────
+// Node [place in the list][module ID or kind][x][y], wire [source][destination][pin, bit 7 = inverted][gain i16]
+struct OldNode { uint8_t kind, x, y; };
+struct OldWire { uint8_t src, dst, pin; int16_t gain; };
+static size_t packOld(const std::vector<OldNode>& nodes, const std::vector<OldWire>& wires, uint8_t* out) {
+    std::vector<uint8_t> b{ 1, (uint8_t)nodes.size(), (uint8_t)wires.size(), 0, 0, 0, 0, 0 };
+    for (size_t i = 0; i < nodes.size(); i++) b.insert(b.end(), { (uint8_t)i, nodes[i].kind, nodes[i].x, nodes[i].y });
+    for (const OldWire& w : wires) b.insert(b.end(), { w.src, w.dst, w.pin, (uint8_t)(w.gain & 0xFF), (uint8_t)((uint16_t)w.gain >> 8) });
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < b.size(); i++) if (i != 6 && i != 7) { crc ^= (uint16_t)(b[i] << 8); for (int k = 0; k < 8; k++) crc = (uint16_t)(crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1); }
+    b[6] = (uint8_t)crc; b[7] = (uint8_t)(crc >> 8);
+    memcpy(out, b.data(), b.size());
+    return b.size();
+}
+static void testOldBlob() {
+    // What that firmware stored for its factory graph: IN, MM Param Gain, Pre EQ in a row, main chain in column 2, sub in column 3
+    std::vector<OldNode> nodes{ { GRAPH_KIND_IN, 0, 0 } }; std::vector<OldWire> wires;
+    auto add = [&](uint8_t kind, uint8_t x, uint8_t y, int from) { nodes.push_back({ kind, x, y }); wires.push_back({ (uint8_t)from, (uint8_t)(nodes.size() - 1), 0, 0 }); };
+    for (size_t i = 0; i < sizeof(MAIN); i++) add(MAIN[i], (uint8_t)(i < 2 ? i + 1 : 2), (uint8_t)(i < 2 ? 0 : i - 1), (int)nodes.size() - 1);
+    add(GRAPH_KIND_OUT, 2, (uint8_t)(sizeof(MAIN) - 1), (int)nodes.size() - 1);
+    add(GRAPH_KIND_MONO, 3, 1, 2);
+    for (size_t i = 0; i < sizeof(SUB); i++) add(SUB[i], 3, (uint8_t)(i + 2), (int)nodes.size() - 1);
+    add(GRAPH_KIND_OUT_SUB, 3, (uint8_t)(sizeof(SUB) + 2), (int)nodes.size() - 1);
+    uint8_t b[1024]; size_t n = packOld(nodes, wires, b);
+    DspGraph g{}, want{};
+    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 2, want);
+    check(n == 228 && graphUnpack(b, n, g) && sameGraph(g, want), "old blob: the factory graph becomes the same drawing with block IDs");
+    int missed = 0; for (size_t i = 0; i < n * 8; i++) { b[i / 8] ^= 1 << (i % 8); missed += graphUnpack(b, n, g); b[i / 8] ^= 1 << (i % 8); }
+    check(missed == 0, "old blob: every single wrong bit is noticed");
+
+    // Several Mono blocks and a mixer with gain and polarity
+    n = packOld({ { GRAPH_KIND_IN, 0, 0 }, { MODULE_ID_MMPARAM_GAIN, 1, 0 }, { MODULE_ID_PRE_EQ, 2, 0 }, { GRAPH_KIND_MIXER, 255, 100 }, { MODULE_ID_DRC, 0, 0 }, { MODULE_ID_POST_GAIN, 0, 0 },
+                  { GRAPH_KIND_OUT, 0, 0 }, { GRAPH_KIND_MONO, 0, 0 }, { GRAPH_KIND_MONO, 0, 0 }, { MODULE_ID_SUB_GAIN, 0, 0 }, { GRAPH_KIND_OUT_SUB, 0, 0 } },
+                { { 0, 1, 0, 0 }, { 1, 2, 0, 0 }, { 2, 3, 0, -1536 }, { 2, 4, 0, 0 }, { 4, 3, 0x81, 256 }, { 3, 5, 0, 0 }, { 5, 6, 0, 0 }, { 2, 7, 0, 0 }, { 7, 8, 0, 0 }, { 8, 9, 0, 0 }, { 9, 10, 0, 0 } }, b);
+    const bool ok = graphUnpack(b, n, g);
+    int monos = 0; bool ids = true;
+    for (int i = 0; i < g.nNodes; i++) { monos += g.node[i].kind == GRAPH_KIND_MONO; ids = ids && (g.node[i].kind < 0x80) == (g.node[i].id < 0x80); }
+    check(ok && monos == 2 && ids && g.wire[4].src == MODULE_ID_DRC && g.wire[4].invert == 1 && g.wire[4].pin == 1 && g.wire[4].gainQ88 == 256 && g.wire[2].gainQ88 == -1536, "old blob: mixer wires keep pin, polarity and gain");
+    check(ok && build(g, 3).err == GRAPH_OK && g.node[3].x == 255, "old blob: compiles, positions stay in range");
+    n = packOld({ { GRAPH_KIND_IN, 0, 0 }, { 0x1F, 0, 0 }, { GRAPH_KIND_OUT, 0, 0 } }, { { 0, 1, 0, 0 }, { 1, 2, 0, 0 }, { 1, 9, 0, 0 } }, b);
+    check(graphUnpack(b, n, g) && build(g).err != GRAPH_OK, "old blob: an unknown module is refused by the compiler");
+}
+
 // ── Two plain chains ────────────────────────────────────────────────────────
 static void testChains() {
-    uint8_t m[GRAPH_MAX_MODULES], s[GRAPH_MAX_MODULES]; size_t nm = 0, ns = 0;
+    uint8_t m[GRAPH_MAX_MODULES], s[GRAPH_MAX_MODULES]; size_t nm = 0, ns = 0, tap = 0;
     DspGraph g{};
-    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);
-    for (int i = g.nNodes; i > 1; i--) std::swap(g.node[i - 1], g.node[rnd(i)]);
-    for (int i = g.nWires; i > 1; i--) std::swap(g.wire[i - 1], g.wire[rnd(i)]);
-    check(graphToChains(g, m, nm, s, ns) && nm == sizeof(MAIN) && ns == sizeof(SUB) && !memcmp(m, MAIN, nm) && !memcmp(s, SUB, ns), "chains: read from the drawing");
-    graphFromChains(MAIN, sizeof(MAIN), nullptr, 0, g);
-    check(graphToChains(g, m, nm, s, ns) && nm == sizeof(MAIN) && ns == 0, "chains: without a sub output");
+    for (size_t t = 2; t <= 3; t++) {
+        graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), t, g);
+        for (int i = g.nNodes; i > 1; i--) std::swap(g.node[i - 1], g.node[rnd(i)]);
+        for (int i = g.nWires; i > 1; i--) std::swap(g.wire[i - 1], g.wire[rnd(i)]);
+        check(graphToChains(g, m, nm, s, ns, tap) && nm == sizeof(MAIN) && ns == sizeof(SUB) && !memcmp(m, MAIN, nm) && !memcmp(s, SUB, ns) && tap == t,
+              t == 2 ? "chains: read from the drawing, sub after Pre EQ" : "chains: read from the drawing, sub after Pre Gain");
+    }
+    graphFromChains(MAIN, sizeof(MAIN), nullptr, 0, 3, g);
+    check(graphToChains(g, m, nm, s, ns, tap) && nm == sizeof(MAIN) && ns == 0, "chains: without a sub output");
 
-    // Layout: IN, MM Param Gain and Pre EQ in a row, the rest of the main chain down from Pre EQ, the sub in its own column
-    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);
+    // Layout: IN and the blocks both outputs share in a row, the rest of the main chain down from there, the sub in the next column
     bool row = true, column = true, subColumn = true, free = true;
-    for (int i = 0; i < g.nNodes; i++) {
-        const GraphNode& n = g.node[i];
-        if (i < 3) row = row && n.x == i && n.y == 0;
-        else if (i < (int)sizeof(MAIN) + 2) column = column && n.x == 2 && n.y == i - 2;
-        else subColumn = subColumn && n.x == 3 && n.y == i - (int)sizeof(MAIN) - 1;
-        for (int k = 0; k < i; k++) free = free && (g.node[k].x != n.x || g.node[k].y != n.y);
+    for (int t = 2; t <= 3; t++) {
+        graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), (size_t)t, g);
+        for (int i = 0; i < g.nNodes; i++) {
+            const GraphNode& n = g.node[i];
+            if (i <= t) row = row && n.x == 10 * i && n.y == 0;
+            else if (i < (int)sizeof(MAIN) + 2) column = column && n.x == 10 * t && n.y == 4 * (i - t);
+            else subColumn = subColumn && n.x == 10 * (t + 1) && n.y == 4 * (i - (int)sizeof(MAIN) - 1);
+            for (int k = 0; k < i; k++) free = free && (g.node[k].x != n.x || g.node[k].y != n.y);
+        }
     }
     check(row && column && subColumn && free, "chains: layout of the default drawing");
 
-    { Base d; const uint8_t e = d.after(d.pre, MODULE_ID_EXCITER); d.wire(e, d.post); d.wire(d.after(e, GRAPH_KIND_MONO), d.sgain); check(!graphToChains(d.g, m, nm, s, ns), "chains: another sub source is not a plain chain"); }
-    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.add(MODULE_ID_DRC); check(!graphToChains(d.g, m, nm, s, ns), "chains: a loose block is not a plain chain"); }
-    { Base d; const uint8_t x = d.add(GRAPH_KIND_MIXER); d.wire(d.pre, x, 0); d.wire(d.after(d.pre, MODULE_ID_DRC), x, 1); d.wire(x, d.post); d.plainSub(); check(!graphToChains(d.g, m, nm, s, ns), "chains: parallel branches are not a plain chain"); }
-    { Base d; d.wire(d.after(d.pre, GRAPH_KIND_MONO), d.post); d.plainSub(); check(!graphToChains(d.g, m, nm, s, ns), "chains: Mono in the main path is not a plain chain"); }
-    { Draw d; const uint8_t in = d.add(GRAPH_KIND_IN), a = d.after(in, MODULE_ID_DRC), b = d.after(a, MODULE_ID_EXCITER); d.wire(b, a); d.add(GRAPH_KIND_OUT); check(!graphToChains(d.g, m, nm, s, ns), "chains: a loop ends"); }
-    { DspGraph e{}; check(!graphToChains(e, m, nm, s, ns), "chains: an empty drawing"); }
+    { Base d; const uint8_t e = d.after(d.pre, MODULE_ID_EXCITER); d.wire(e, d.post); d.wire(d.after(e, GRAPH_KIND_MONO), d.sgain); check(!graphToChains(d.g, m, nm, s, ns, tap), "chains: another sub source is not a plain chain"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.add(MODULE_ID_DRC); check(!graphToChains(d.g, m, nm, s, ns, tap), "chains: a loose block is not a plain chain"); }
+    { Base d; const uint8_t x = d.add(GRAPH_KIND_MIXER); d.wire(d.pre, x, 0); d.wire(d.after(d.pre, MODULE_ID_DRC), x, 1); d.wire(x, d.post); d.plainSub(); check(!graphToChains(d.g, m, nm, s, ns, tap), "chains: parallel branches are not a plain chain"); }
+    { Base d; d.wire(d.after(d.pre, GRAPH_KIND_MONO), d.post); d.plainSub(); check(!graphToChains(d.g, m, nm, s, ns, tap), "chains: Mono in the main path is not a plain chain"); }
+    { Draw d; const uint8_t in = d.add(GRAPH_KIND_IN), a = d.after(in, MODULE_ID_DRC), b = d.after(a, MODULE_ID_EXCITER); d.wire(b, a); d.add(GRAPH_KIND_OUT); check(!graphToChains(d.g, m, nm, s, ns, tap), "chains: a loop ends"); }
+    { DspGraph e{}; check(!graphToChains(e, m, nm, s, ns, tap), "chains: an empty drawing"); }
 }
 
 int main() {
     testBlob();
+    testOldBlob();
     testChains();
 
-    // ── Factory graph ──
+    // ── The factory graph (sub after Pre Gain) and the one of older presets (sub after Pre EQ) ──
     DspGraph g{};
-    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), g);
-    GraphResult r = build(g, 2);
-    bool same = r.err == GRAPH_OK && prog.nMain == sizeof(MAIN) && prog.nSub == sizeof(SUB);
-    for (size_t i = 0; same && i < sizeof(MAIN); i++) same = prog.step[prog.laneMain[i]].module == MAIN[i];
-    for (size_t i = 0; same && i < sizeof(SUB); i++) same = prog.step[prog.laneSub[i]].module == SUB[i];
-    check(same, "factory chains keep their order in two buffers");
-    check(r.err == GRAPH_OK && prog.nSteps == sizeof(MAIN) + sizeof(SUB) + 1 && prog.step[2].op == GRAPH_OP_MONO && prog.step[2].align,
-          "factory graph has no copies, only the aligned mono tap after Pre EQ");
-    check(r.err == GRAPH_OK && prog.cutMain[2] == 7 && prog.subNeeds[7] == 2 && prog.mainBuf == 0, "the tap is on core 0 with Pre EQ, all sub modules may join it");
-    { size_t k = 0, j = 7; graphClampCut(prog, k, j); check(r.err == GRAPH_OK && k == 2 && j == 7, "smallest split is two main modules");
-      k = 99; j = 99; graphClampCut(prog, k, j); check(r.err == GRAPH_OK && k == sizeof(MAIN) && j == sizeof(SUB), "split is limited to the lanes"); }
-    graphFromChains(MAIN, sizeof(MAIN), nullptr, 0, g);
-    r = build(g, 1, ALL_MODULES, false);
+    GraphResult r;
+    for (size_t t = 2; t <= 3; t++) {
+        graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), t, g);
+        r = build(g, 2);
+        bool same = r.err == GRAPH_OK && prog.nMain == sizeof(MAIN) && prog.nSub == sizeof(SUB);
+        for (size_t i = 0; same && i < sizeof(MAIN); i++) same = prog.step[prog.laneMain[i]].block == MAIN[i];
+        for (size_t i = 0; same && i < sizeof(SUB); i++) same = prog.step[prog.laneSub[i]].block == SUB[i];
+        check(same, "factory chains keep their order in two buffers");
+        check(r.err == GRAPH_OK && prog.nSteps == sizeof(MAIN) + sizeof(SUB) + 1 && prog.step[t].op == GRAPH_OP_MONO && prog.step[t].align,
+              "factory graph has no copies, only the aligned mono tap");
+        check(r.err == GRAPH_OK && prog.cutMain[t] == (2u << t) - 1 && prog.subNeeds[7] == t && prog.mainBuf == 0, "the tap is on core 0 with the block before it, all sub modules may join it");
+        size_t k = 0, j = 7; graphClampCut(prog, k, j); check(r.err == GRAPH_OK && k == 2 && j == (t == 2 ? 7 : 0), "smallest split is two main modules");
+        k = 99; j = 99; graphClampCut(prog, k, j); check(r.err == GRAPH_OK && k == sizeof(MAIN) && j == sizeof(SUB), "split is limited to the lanes");
+    }
+    graphFromChains(MAIN, sizeof(MAIN), nullptr, 0, 3, g);
+    r = build(g, 1, false);
     check(r.err == GRAPH_OK && prog.nSteps == sizeof(MAIN) && prog.nBuffers == 1, "without a sub output one buffer is enough");
 
     // ── Rules ──
     { Base d; d.wire(d.pre, d.post); d.plainSub(); expect(d, GRAPH_OK, 0xFF, "smallest graph"); }
     { Base d; d.wire(d.pre, d.post); d.plainSub(); const uint8_t x = d.add(MODULE_ID_DRC); d.after(x, MODULE_ID_EXCITER);
       expect(d, GRAPH_OK, 0xFF, "blocks that reach no output are ignored"); check(prog.nMain == 3, "ignored blocks are not run"); }
-    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.g.nNodes = 33; expect(d, GRAPH_ERR_LIMIT, 0xFF, "too many nodes"); }
-    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.g.nWires = 41; expect(d, GRAPH_ERR_LIMIT, 0xFF, "too many wires"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.g.nNodes = GRAPH_MAX_NODES + 1; expect(d, GRAPH_ERR_LIMIT, 0xFF, "too many nodes"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.g.nWires = GRAPH_MAX_WIRES + 1; expect(d, GRAPH_ERR_LIMIT, 0xFF, "too many wires"); }
     { Base d; d.wire(d.pre, d.post); d.plainSub(); const uint8_t x = d.add(0x99); expect(d, GRAPH_ERR_NODE, x, "unknown block"); }
-    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.add(MODULE_ID_DRC); d.g.node[d.g.nNodes - 1].id = d.mm; expect(d, GRAPH_ERR_NODE, d.mm, "node ID used twice"); }
-    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.add(MODULE_ID_DRC); const uint8_t x = d.add(MODULE_ID_DRC); expect(d, GRAPH_ERR_MODULE, x, "module used twice"); }
-    { Base d; d.wire(d.after(d.pre, MODULE_ID_DRC), d.post); d.plainSub(); expect(d, GRAPH_ERR_MODULE, 0xFF, "module not in this firmware", 4, ALL_MODULES & ~(1u << MODULE_ID_DRC)); }
-    { Base d; d.wire(d.pre, d.post); d.plainSub(); expect(d, GRAPH_ERR_PORT, d.sout, "sub output on a firmware without one", 4, ALL_MODULES, false); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.add(MODULE_ID_DRC); d.add(MODULE_ID_DRC); expect(d, GRAPH_ERR_NODE, MODULE_ID_DRC, "block ID used twice"); }
+    { Base d; d.plainSub(); uint8_t at = d.pre; for (int i = 0; i < 12; i++) at = d.moreAfter(at, BLOCK_EQ); d.wire(at, d.post); expect(d, GRAPH_OK, 0xFF, "twelve added EQs in a row"); check(prog.nMain == 15, "and all of them run"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(MODULE_ID_DRC, BLOCK_EQ); expect(d, GRAPH_ERR_MODULE, MODULE_ID_DRC, "built-in ID with another type"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x16, BLOCK_EQ); expect(d, GRAPH_ERR_MODULE, 0x16, "reserved ID"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0, BLOCK_EQ); expect(d, GRAPH_ERR_MODULE, 0, "ID 0"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x20, BLOCK_TYPES); expect(d, GRAPH_ERR_MODULE, 0x20, "type this firmware does not know"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x20, 0); expect(d, GRAPH_ERR_MODULE, 0x20, "type 0"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x20, GRAPH_KIND_MONO); expect(d, GRAPH_ERR_NODE, 0x20, "Mono with the ID of an effect"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x90, BLOCK_EQ); expect(d, GRAPH_ERR_NODE, 0x90, "effect with the ID of a port"); }
+    for (int extra = 0; extra < 2; extra++) {           // MM Param Gain, Pre EQ, Post Gain, Sub Gain and 36 more
+        Base d; d.plainSub(); uint8_t at = d.pre; for (int i = 0; i < GRAPH_MAX_MODULES - 4 + extra; i++) at = d.moreAfter(at, BLOCK_VOLUME); d.wire(at, d.post);
+        expect(d, extra ? GRAPH_ERR_LIMIT : GRAPH_OK, 0xFF, extra ? "one effect too many" : "as many effects as fit"); }
+    { Draw d; const uint8_t p = d.after(d.after(d.add(GRAPH_KIND_IN), MODULE_ID_MMPARAM_GAIN), MODULE_ID_PRE_EQ); d.after(d.after(p, MODULE_ID_POST_GAIN), GRAPH_KIND_OUT); const uint8_t o = d.after(p, GRAPH_KIND_OUT_SUB);
+      expect(d, GRAPH_ERR_PORT, o, "sub output on a firmware without one", 4, false); }
+    { Draw d; const uint8_t p = d.after(d.after(d.add(GRAPH_KIND_IN), MODULE_ID_MMPARAM_GAIN), MODULE_ID_PRE_EQ); d.after(d.after(d.after(p, MODULE_ID_SUB_EQ), MODULE_ID_POST_GAIN), GRAPH_KIND_OUT);
+      expect(d, GRAPH_ERR_MODULE, MODULE_ID_SUB_EQ, "sub block on a firmware without a sub output", 4, false); }
     { Draw d; const uint8_t in = d.add(GRAPH_KIND_IN); d.after(in, MODULE_ID_MMPARAM_GAIN); expect(d, GRAPH_ERR_PORT, 0xFF, "no output"); }
     { Base d; d.wire(d.pre, d.post); d.plainSub(); const uint8_t x = d.add(GRAPH_KIND_OUT); expect(d, GRAPH_ERR_PORT, x, "two main outputs"); }
     { Base d; d.wire(d.pre, d.post); d.plainSub(); d.wire(d.pre, 200); expect(d, GRAPH_ERR_WIRE, 0xFF, "wire to nowhere"); }
@@ -245,16 +315,35 @@ int main() {
     { Base d; d.wire(d.pre, d.post); d.wire(d.after(d.in, GRAPH_KIND_MONO), d.sgain); expect(d, GRAPH_ERR_LOCKED, d.in, "sub taken from IN"); }
     { Base d; d.wire(d.pre, d.post); d.wire(d.after(d.post, GRAPH_KIND_MONO), d.sgain); expect(d, GRAPH_ERR_LOCKED, d.post, "sub taken after Post Gain"); }
     { Draw d; const uint8_t p = d.after(d.after(d.add(GRAPH_KIND_IN), MODULE_ID_MMPARAM_GAIN), MODULE_ID_PRE_EQ); const uint8_t o = d.after(p, GRAPH_KIND_OUT);
-      expect(d, GRAPH_ERR_LOCKED, o, "OUT not fed by Post Gain", 4, ALL_MODULES, false); }
-    { Base d; d.wire(d.pre, d.post); d.wire(d.after(d.pre, MODULE_ID_SUB_EQ), d.sgain); expect(d, GRAPH_ERR_SUB_MONO, 0xFF, "sub path without Mono"); }
+      expect(d, GRAPH_ERR_LOCKED, o, "OUT not fed by Post Gain", 4, false); }
     { Base d; d.wire(d.pre, d.post); const uint8_t e = d.after(d.pre, MODULE_ID_SUB_EQ), m = d.after(e, GRAPH_KIND_MONO), x = d.add(GRAPH_KIND_MIXER);
       d.wire(m, x, 0); d.wire(d.after(m, GRAPH_KIND_MONO), x, 1); d.wire(x, d.sgain); expect(d, GRAPH_OK, 0xFF, "a stereo block may come before the Mono");
       int aligned = 0, monos = 0; bool first = false;
       for (int i = 0; i < prog.nSteps; i++) if (prog.step[i].op == GRAPH_OP_MONO) { if (prog.step[i].align) { aligned++; first = monos == 0; } monos++; }
       check(monos == 2 && aligned == 1 && first, "the delay sits on the first common Mono"); }
-    { Base d; const uint8_t m = d.after(d.pre, GRAPH_KIND_MONO); d.wire(m, d.post); d.wire(m, d.sgain); expect(d, GRAPH_ERR_SUB_MONO, 0xFF, "Mono shared with the main path does not count"); }
-    { Base d; d.wire(d.pre, d.post); const uint8_t m = d.add(GRAPH_KIND_MIXER); d.wire(d.after(d.pre, GRAPH_KIND_MONO), m, 0); d.wire(d.after(d.pre, GRAPH_KIND_MONO), m, 1); d.wire(m, d.sgain);
-      expect(d, GRAPH_ERR_SUB_MONO, 0xFF, "two taps into the sub path"); }
+
+    // Without a Mono block of its own the sub is made mono where it leaves the main path
+    auto twin = [&](const DspGraph& without, const DspGraph& with, const char* name) {     // the same samples as the drawing with a Mono there?
+        const bool ok = build(without).err == GRAPH_OK; const GraphProgram a = prog; int aligned = 0, monos = 0;
+        for (int i = 0; ok && i < a.nSteps; i++) { aligned += a.step[i].align; monos += a.step[i].op == GRAPH_OP_MONO; }
+        bool same = ok && aligned == 1 && build(with).err == GRAPH_OK && monos == (int)std::count_if(prog.step, prog.step + prog.nSteps, [](const GraphStep& s) { return s.op == GRAPH_OP_MONO; });
+        const Result want = evaluate(with, true);
+        for (size_t k = 2; same && k <= a.nMain; k++) for (size_t j = 0; same && j <= a.nSub; j++) {
+            size_t kk = k, jj = j; graphClampCut(a, kk, jj); if (kk != k || jj != j) continue;
+            const Result got = execute(a, true, k, j); same = got.main == want.main && got.sub == want.sub; }
+        check(same, name);
+    };
+    { Base a, b; for (Base* d : { &a, &b }) { const uint8_t c = d->after(d->pre, MODULE_ID_COMPANDER); d->wire(d->after(c, MODULE_ID_DRC), d->post);
+        d->wire(d->after(d == &b ? d->after(c, GRAPH_KIND_MONO) : c, MODULE_ID_SUB_EQ), d->sgain); } twin(a.g, b.g, "sub straight after a main effect, without Mono"); }
+    { Base a, b; for (Base* d : { &a, &b }) { const uint8_t e = d->after(d->after(d->pre, GRAPH_KIND_MONO), MODULE_ID_SUB_EQ); d->wire(d->after(e, MODULE_ID_DRC), d->post);
+        d->wire(d == &b ? d->after(e, GRAPH_KIND_MONO) : e, d->sgain); } twin(a.g, b.g, "main straight after a sub effect"); }
+    { Base a, b; for (Base* d : { &a, &b }) { const uint8_t c = d->after(d->pre, MODULE_ID_COMPANDER), m = d->add(GRAPH_KIND_MIXER); d->wire(c, d->post); const uint8_t s = d == &b ? d->after(c, GRAPH_KIND_MONO) : c;
+        d->wire(d->after(s, MODULE_ID_SUB_EQ), m, 0); d->wire(d->after(s, MODULE_ID_SUB_DRC), m, 1); d->wire(m, d->sgain); } twin(a.g, b.g, "two sub branches from one main effect"); }
+    { Base d; d.wire(d.pre, d.post); const uint8_t m = d.add(GRAPH_KIND_MIXER); d.wire(d.pre, m, 0); d.wire(d.mm, m, 1); d.wire(m, d.sgain); expect(d, GRAPH_ERR_LOCKED, d.mm, "sub taken before Pre EQ"); }
+    { Base d; const uint8_t c = d.after(d.pre, MODULE_ID_COMPANDER), m = d.add(GRAPH_KIND_MIXER); d.wire(c, d.post); d.wire(d.pre, m, 0); d.wire(c, m, 1); d.wire(m, d.sgain);
+      expect(d, GRAPH_ERR_SUB_MONO, 0xFF, "sub from two places of the main path without Mono"); }
+    { Base d; const uint8_t c = d.after(d.pre, MODULE_ID_COMPANDER), m = d.add(GRAPH_KIND_MIXER); d.wire(c, d.post); d.wire(d.after(d.pre, GRAPH_KIND_MONO), m, 0); d.wire(d.after(c, GRAPH_KIND_MONO), m, 1); d.wire(m, d.sgain);
+      expect(d, GRAPH_ERR_SUB_MONO, 0xFF, "two Mono blocks at different places of the main path"); }
     { Base d; d.plainSub(); const uint8_t m = d.add(GRAPH_KIND_MIXER); d.wire(d.after(d.pre, MODULE_ID_COMPANDER), m, 0); d.wire(d.after(d.pre, MODULE_ID_DRC), m, 1); d.wire(m, d.post);
       expect(d, GRAPH_ERR_BUFFERS, 0xFF, "parallel branches with two buffers", 2); expect(d, GRAPH_OK, 0xFF, "the same with three", 3); }
     { Base d; d.plainSub(); const uint8_t m = d.add(GRAPH_KIND_MIXER); d.wire(d.pre, m, 0, false, -6.0f); d.wire(d.after(d.pre, MODULE_ID_DRC), m, 1, true, 3.5f); d.wire(m, d.post);

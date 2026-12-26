@@ -59,7 +59,9 @@ class DRC : public DspModule {
     friend class PresetManager;
     friend class ParamController;
     friend class Display;
+    friend struct BlockParams;
 public:
+    ~DRC() override { for (DRCBand& b : _bands) PSRAM_FREE(b.laDelayBuf); }
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
     void reset() override;
@@ -67,6 +69,8 @@ public:
     const char* getName() const override { return "DRC"; }
     uint8_t getModuleId() const override { return _moduleId; }
     void    setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DRC
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_DRC;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
     int     latencySamples() const override {
         const DRCBand& b = _bands[getNumBands() == 1 ? 0 : 1];   // multi-band: all bands share one delay
         return b.laDelayBuf ? b.lookaheadSamples : 0;

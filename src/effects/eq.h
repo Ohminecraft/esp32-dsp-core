@@ -17,6 +17,7 @@ class ParametricEQ : public DspModule {
     friend class IndexSelectableFilter;
     friend class DynamicEQ;
     friend class Display;
+    friend struct BlockParams;
 public:
     ParametricEQ() : _pregain(1.0f) {
         // _params used to be left uninitialised: a stack-allocated ParametricEQ (e.g. the "flat"
@@ -38,6 +39,8 @@ public:
     uint8_t getModuleId() const override { return _moduleId; }
 
     void setModuleId(uint8_t id) { _moduleId = id; }
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_EQ;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // ---- Parameter API ----
     void setBand(uint8_t bandIndex, const EQFilterParams& params);

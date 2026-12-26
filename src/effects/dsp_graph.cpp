@@ -3,11 +3,36 @@
 #include <math.h>
 #include <string.h>
 #include <esp_attr.h>
+#include "../utils/crc16.h"
 
 static const uint8_t NONE = 0xFF;
 
 static inline uint64_t bit(size_t i) { return (uint64_t)1 << i; }
 static inline bool isModule(uint8_t kind) { return kind < 0x80; }
+
+uint8_t builtinType(uint8_t id) {
+    switch (id) {
+        case MODULE_ID_MMPARAM_GAIN: case MODULE_ID_PRE_GAIN: case MODULE_ID_POST_GAIN: case MODULE_ID_SUB_GAIN: return BLOCK_VOLUME;
+        case MODULE_ID_PRE_EQ: case MODULE_ID_EQ_DSP_1: case MODULE_ID_EQ_DSP_2: case MODULE_ID_SUB_EQ:          return BLOCK_EQ;
+        case MODULE_ID_COMPANDER:                                 return BLOCK_COMPANDER;
+        case MODULE_ID_EXCITER:                                   return BLOCK_EXCITER;
+        case MODULE_ID_DYNAMIC_BASS: case MODULE_ID_SUB_DYNAMIC_BASS: return BLOCK_DYNAMIC_BASS;
+        case MODULE_ID_VIRTUAL_BASS: case MODULE_ID_SUB_VIRTUAL_BASS: return BLOCK_VIRTUAL_BASS;
+        case MODULE_ID_DYNAMIC_EQ: case MODULE_ID_SUB_DYNAMIC_EQ: return BLOCK_DYNAMIC_EQ;
+        case MODULE_ID_ISF_1: case MODULE_ID_ISF_2:               return BLOCK_ISF;
+        case MODULE_ID_LEFTRIGHT_EQ:                              return BLOCK_LEFTRIGHT_EQ;
+        case MODULE_ID_DRC: case MODULE_ID_SUB_DRC:               return BLOCK_DRC;
+        default:                                                  return 0;
+    }
+}
+
+// Can a block with this ID and type exist?
+static bool blockExists(uint8_t id, uint8_t type, bool sub) {
+    if (type == 0 || type >= BLOCK_TYPES) return false;
+    if (id >= BLOCK_ID_ADDED) return true;
+    const bool isSub = id >= MODULE_ID_SUB_GAIN && id <= MODULE_ID_SUB_VIRTUAL_BASS;
+    return builtinType(id) == type && (sub || !isSub);
+}
 
 static uint8_t pinsOf(uint8_t kind) {
     return kind == GRAPH_KIND_IN ? 0 : (kind == GRAPH_KIND_MIXER ? GRAPH_MAX_PINS : 1);
@@ -15,19 +40,21 @@ static uint8_t pinsOf(uint8_t kind) {
 
 namespace {
 
-// Everything below works on node indices, not on the IDs of the drawing.
+// Everything below works on node indices, not on the IDs of the drawing. addSubTap() can add one node and one wire.
 struct Compiler {
+    static const size_t N = GRAPH_MAX_NODES + 1, W = GRAPH_MAX_WIRES + 1;
     const DspGraph&    g;
     const GraphLimits& lim;
     GraphProgram&      p;
 
-    uint8_t in[GRAPH_MAX_NODES][GRAPH_MAX_PINS];      // wire on each input pin, or NONE
-    uint8_t from[GRAPH_MAX_WIRES];                    // source node of each wire
-    uint8_t to[GRAPH_MAX_WIRES];
-    uint8_t need[GRAPH_MAX_NODES];                    // GRAPH_USE_*: outputs that depend on the node
-    uint8_t order[GRAPH_MAX_NODES], nOrder = 0;
-    uint8_t uses[GRAPH_MAX_NODES];                    // consumers that have not read the node's buffer yet
-    uint8_t bufOf[GRAPH_MAX_NODES];
+    uint8_t nNodes = 0, nWires = 0;
+    uint8_t id[N], kind[N];
+    uint8_t in[N][GRAPH_MAX_PINS];                    // wire on each input pin, or NONE
+    uint8_t from[W], to[W];                           // nodes at the ends of each wire
+    uint8_t need[N];                                  // GRAPH_USE_*: outputs that depend on the node
+    uint8_t order[N], nOrder = 0;
+    uint8_t uses[N];                                  // consumers that have not read the node's buffer yet
+    uint8_t bufOf[N];
     uint8_t usedBufs = 0;                             // bit n = buffer n holds something that is still needed
     uint8_t out = NONE, outSub = NONE, input = NONE;  // the ports
     GraphResult res = { GRAPH_OK, NONE };
@@ -35,28 +62,30 @@ struct Compiler {
     Compiler(const DspGraph& graph, const GraphLimits& l, GraphProgram& prog) : g(graph), lim(l), p(prog) {}
 
     bool fail(GraphError e, uint8_t node = NONE) {
-        res = { e, node == NONE ? NONE : g.node[node].id };
+        res = { e, node == NONE ? NONE : id[node] };
         return false;
     }
-    uint8_t kind(uint8_t n) const { return g.node[n].kind; }
-    uint8_t indexOf(uint8_t id) const {
-        for (uint8_t i = 0; i < g.nNodes; i++) if (g.node[i].id == id) return i;
+    uint8_t indexOf(uint8_t blockId) const {
+        for (uint8_t i = 0; i < nNodes; i++) if (id[i] == blockId) return i;
         return NONE;
     }
 
     bool readNodes() {
         if (g.nNodes > GRAPH_MAX_NODES || g.nWires > GRAPH_MAX_WIRES) return fail(GRAPH_ERR_LIMIT);
-        uint32_t seen = 0;
+        uint8_t modules = 0;
         for (uint8_t i = 0; i < g.nNodes; i++) {
-            if (indexOf(g.node[i].id) != i) return fail(GRAPH_ERR_NODE, i);
-            const uint8_t k = kind(i);
+            const uint8_t k = g.node[i].kind;
+            id[i] = g.node[i].id;
+            kind[i] = k;
+            nNodes = i + 1;
+            if (indexOf(id[i]) != i || id[i] == NONE || isModule(k) != (id[i] < BLOCK_ID_PORT)) return fail(GRAPH_ERR_NODE, i);
             uint8_t* port = k == GRAPH_KIND_IN ? &input : (k == GRAPH_KIND_OUT ? &out : (k == GRAPH_KIND_OUT_SUB ? &outSub : nullptr));
             if (port) {
                 if (*port != NONE || (k == GRAPH_KIND_OUT_SUB && !lim.sub)) return fail(GRAPH_ERR_PORT, i);
                 *port = i;
             } else if (isModule(k)) {
-                if (k >= 32 || !((lim.modules >> k) & 1u) || ((seen >> k) & 1u)) return fail(GRAPH_ERR_MODULE, i);
-                seen |= 1u << k;
+                if (!blockExists(id[i], k, lim.sub)) return fail(GRAPH_ERR_MODULE, i);
+                if (++modules > GRAPH_MAX_MODULES) return fail(GRAPH_ERR_LIMIT, i);
             } else if (k != GRAPH_KIND_MIXER && k != GRAPH_KIND_MONO) {
                 return fail(GRAPH_ERR_NODE, i);
             }
@@ -70,13 +99,14 @@ struct Compiler {
         for (uint8_t w = 0; w < g.nWires; w++) {
             const uint8_t a = indexOf(g.wire[w].src), b = indexOf(g.wire[w].dst), pin = g.wire[w].pin;
             if (a == NONE || b == NONE) return fail(GRAPH_ERR_WIRE);
-            if (kind(a) == GRAPH_KIND_OUT || kind(a) == GRAPH_KIND_OUT_SUB) return fail(GRAPH_ERR_WIRE, a);
-            if (pin >= pinsOf(kind(b))) return fail(GRAPH_ERR_WIRE, b);
+            if (kind[a] == GRAPH_KIND_OUT || kind[a] == GRAPH_KIND_OUT_SUB) return fail(GRAPH_ERR_WIRE, a);
+            if (pin >= pinsOf(kind[b])) return fail(GRAPH_ERR_WIRE, b);
             if (in[b][pin] != NONE) return fail(GRAPH_ERR_PIN_USED, b);
             in[b][pin] = w;
             from[w] = a;
             to[w]   = b;
         }
+        nWires = g.nWires;
         return true;
     }
 
@@ -87,15 +117,15 @@ struct Compiler {
         if (outSub != NONE) need[outSub] = GRAPH_USE_SUB;
         for (bool changed = true; changed;) {
             changed = false;
-            for (uint8_t w = 0; w < g.nWires; w++) {
+            for (uint8_t w = 0; w < nWires; w++) {
                 const uint8_t add = need[to[w]] & ~need[from[w]];
                 if (add) { need[from[w]] |= add; changed = true; }
             }
         }
-        for (uint8_t i = 0; i < g.nNodes; i++) {
+        for (uint8_t i = 0; i < nNodes; i++) {
             if (!need[i]) continue;
             uint8_t wires = 0;
-            for (uint8_t pin = 0; pin < pinsOf(kind(i)); pin++) wires += in[i][pin] != NONE;
+            for (uint8_t pin = 0; pin < pinsOf(kind[i]); pin++) wires += in[i][pin] != NONE;
             if (wires == 0 && i != input) return fail(GRAPH_ERR_OPEN_INPUT, i);
         }
         return true;
@@ -109,71 +139,92 @@ struct Compiler {
     // Topological order. Mono and mixers as early as possible (a tap before the block that overwrites its source, a
     // mixer frees buffers), then the main path before the sub path, then the block that follows the previous one.
     bool sort() {
-        uint8_t waiting[GRAPH_MAX_NODES] = {0}, left = 0;
-        for (uint8_t i = 0; i < g.nNodes; i++) left += need[i] != 0;
-        for (uint8_t w = 0; w < g.nWires; w++) if (need[to[w]]) waiting[to[w]]++;
-        bool done[GRAPH_MAX_NODES] = {false};
+        uint8_t waiting[N] = {0}, left = 0;
+        for (uint8_t i = 0; i < nNodes; i++) left += need[i] != 0;
+        for (uint8_t w = 0; w < nWires; w++) if (need[to[w]]) waiting[to[w]]++;
+        bool done[N] = {false};
         uint8_t prev = NONE;
         while (left) {
             uint8_t best = NONE, bestRank = 0;
-            for (uint8_t i = 0; i < g.nNodes; i++) {
+            for (uint8_t i = 0; i < nNodes; i++) {
                 if (!need[i] || done[i] || waiting[i]) continue;
-                const uint8_t rank = 1 + (isModule(kind(i)) ? 0 : 4) + ((need[i] & GRAPH_USE_MAIN) ? 2 : 0) +
+                const uint8_t rank = 1 + (isModule(kind[i]) ? 0 : 4) + ((need[i] & GRAPH_USE_MAIN) ? 2 : 0) +
                                      (prev != NONE && fedBy(i, prev) ? 1 : 0);
                 if (rank > bestRank) { best = i; bestRank = rank; }
             }
             if (best == NONE) {                                  // only nodes that wait for each other are left
-                for (uint8_t i = 0; i < g.nNodes; i++) if (need[i] && !done[i]) return fail(GRAPH_ERR_LOOP, i);
+                for (uint8_t i = 0; i < nNodes; i++) if (need[i] && !done[i]) return fail(GRAPH_ERR_LOOP, i);
             }
             done[best] = true;
             order[nOrder++] = best;
             left--;
-            for (uint8_t w = 0; w < g.nWires; w++) if (from[w] == best && need[to[w]]) waiting[to[w]]--;
+            for (uint8_t w = 0; w < nWires; w++) if (from[w] == best && need[to[w]]) waiting[to[w]]--;
             prev = best;
         }
         return true;
     }
 
-    // The only block fed by node n is a `next`
+    // The only node fed by n is `next`
     bool leadsOnlyTo(uint8_t n, uint8_t next) const {
         uint8_t count = 0;
-        for (uint8_t w = 0; w < g.nWires; w++) {
+        for (uint8_t w = 0; w < nWires; w++) {
             if (from[w] != n || !need[to[w]]) continue;
-            if (kind(to[w]) != next) return false;
+            if (to[w] != next) return false;
             count++;
         }
         return count == 1;
     }
     uint8_t source(uint8_t n) const { return from[in[n][0]]; }
+    // `gain` sits right before an output and feeds nothing else
+    bool lockedOutput(uint8_t port, uint8_t gain) {
+        const uint8_t n = source(port);
+        if (id[n] != gain) return fail(GRAPH_ERR_LOCKED, port);
+        return leadsOnlyTo(n, port) || fail(GRAPH_ERR_LOCKED, n);
+    }
 
     bool checkLocks() {
-        if (!leadsOnlyTo(input, MODULE_ID_MMPARAM_GAIN)) return fail(GRAPH_ERR_LOCKED, input);
-        for (uint8_t i = 0; i < g.nNodes; i++)
-            if (need[i] && kind(i) == MODULE_ID_MMPARAM_GAIN && !leadsOnlyTo(i, MODULE_ID_PRE_EQ)) return fail(GRAPH_ERR_LOCKED, i);
-        if (kind(source(out)) != MODULE_ID_POST_GAIN) return fail(GRAPH_ERR_LOCKED, out);
-        if (!leadsOnlyTo(source(out), GRAPH_KIND_OUT)) return fail(GRAPH_ERR_LOCKED, source(out));
-#ifdef MODULE_ID_SUB_GAIN
-        if (outSub != NONE) {
-            if (kind(source(outSub)) != MODULE_ID_SUB_GAIN) return fail(GRAPH_ERR_LOCKED, outSub);
-            if (!leadsOnlyTo(source(outSub), GRAPH_KIND_OUT_SUB)) return fail(GRAPH_ERR_LOCKED, source(outSub));
-        }
-#endif
-        return true;
+        const uint8_t mm = indexOf(MODULE_ID_MMPARAM_GAIN);
+        if (!leadsOnlyTo(input, mm)) return fail(GRAPH_ERR_LOCKED, input);
+        if (!leadsOnlyTo(mm, indexOf(MODULE_ID_PRE_EQ))) return fail(GRAPH_ERR_LOCKED, mm);
+        return lockedOutput(out, MODULE_ID_POST_GAIN) && (outSub == NONE || lockedOutput(outSub, MODULE_ID_SUB_GAIN));
     }
 
     // Is there a way from the main path to OUT_SUB that does not go through node `without`?
     bool subBypasses(uint8_t without) const {
-        uint32_t todo = 1u << outSub, seen = 1u << without;
+        uint64_t todo = bit(outSub), seen = bit(without);
         while (todo) {
             uint8_t n = 0;
-            while (!((todo >> n) & 1u)) n++;
-            todo &= ~(1u << n);
+            while (!(todo & bit(n))) n++;
+            todo &= ~bit(n);
             if (need[n] & GRAPH_USE_MAIN) return true;
-            seen |= 1u << n;
+            seen |= bit(n);
             for (uint8_t pin = 0; pin < GRAPH_MAX_PINS; pin++)
-                if (in[n][pin] != NONE) todo |= (1u << from[in[n][pin]]) & ~seen;
+                if (in[n][pin] != NONE) todo |= bit(from[in[n][pin]]) & ~seen;
         }
         return false;
+    }
+    bool isSubTap(uint8_t n) const { return kind[n] == GRAPH_KIND_MONO && need[n] == GRAPH_USE_SUB && !subBypasses(n); }
+
+    // A sub path that has no Mono block of its own gets one where it leaves the main path, if that is a single place.
+    void addSubTap() {
+        if (outSub == NONE) return;
+        for (uint8_t n = 0; n < nNodes; n++) if (isSubTap(n)) return;
+        uint8_t src = NONE;
+        for (uint8_t w = 0; w < nWires; w++) {
+            if (need[to[w]] != GRAPH_USE_SUB || !(need[from[w]] & GRAPH_USE_MAIN)) continue;
+            if (src != NONE && src != from[w]) return;
+            src = from[w];
+        }
+        if (src == NONE) return;
+        for (uint8_t w = 0; w < nWires; w++) if (need[to[w]] == GRAPH_USE_SUB && from[w] == src) from[w] = nNodes;
+        id[nNodes]    = NONE;
+        kind[nNodes]  = GRAPH_KIND_MONO;
+        need[nNodes]  = GRAPH_USE_SUB;
+        in[nNodes][0] = nWires;
+        from[nWires]  = src;
+        to[nWires]    = nNodes;
+        nNodes++;
+        nWires++;
     }
 
     // The first Mono that everything on its way to OUT_SUB has to pass: the alignment delay sits there.
@@ -181,8 +232,7 @@ struct Compiler {
         tap = NONE;
         if (outSub == NONE) return true;
         for (uint8_t o = 0; o < nOrder; o++) {
-            const uint8_t n = order[o];
-            if (kind(n) == GRAPH_KIND_MONO && need[n] == GRAPH_USE_SUB && !subBypasses(n)) { tap = n; return true; }
+            if (isSubTap(order[o])) { tap = order[o]; return true; }
         }
         return fail(GRAPH_ERR_SUB_MONO, outSub);
     }
@@ -242,9 +292,9 @@ struct Compiler {
 
     bool emitSteps(uint8_t tap) {
         memset(uses, 0, sizeof(uses));
-        for (uint8_t w = 0; w < g.nWires; w++) if (need[to[w]]) uses[from[w]]++;
+        for (uint8_t w = 0; w < nWires; w++) if (need[to[w]]) uses[from[w]]++;
         for (uint8_t o = 0; o < nOrder; o++) {
-            const uint8_t n = order[o], k = kind(n);
+            const uint8_t n = order[o], k = kind[n];
             if (n == input) { bufOf[n] = alloc(n); if (bufOf[n] == NONE) return false; continue; }
             if (k == GRAPH_KIND_MIXER) { if (!emitMixer(n)) return false; continue; }
             const uint8_t src = source(n), sb = bufOf[src];
@@ -263,7 +313,7 @@ struct Compiler {
                 if (!inPlace && !emit(GRAPH_OP_COPY, bufOf[n], sb, n)) return false;
                 GraphStep* s = emit(GRAPH_OP_MODULE, bufOf[n], bufOf[n], n);
                 if (!s) return false;
-                s->module = k;
+                s->block = id[n];
             }
         }
         return true;
@@ -316,7 +366,9 @@ struct Compiler {
 
     bool run() {
         uint8_t tap;
-        if (!(readNodes() && readWires() && findNeeded() && sort() && checkLocks() && findSubTap(tap) && emitSteps(tap))) return false;
+        if (!(readNodes() && readWires() && findNeeded())) return false;
+        addSubTap();
+        if (!(sort() && checkLocks() && findSubTap(tap) && emitSteps(tap))) return false;
         makeLanes();
         return true;
     }
@@ -331,34 +383,31 @@ GraphResult compileGraph(const DspGraph& g, const GraphLimits& lim, GraphProgram
     return c.res;
 }
 
-void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds, size_t nSub, DspGraph& g) {
+static const uint8_t COLUMN = 10, ROW = 4;              // spacing of blocks in the grid of the drawing
+static const uint8_t ID_IN = 0x80, ID_OUT = 0x81, ID_OUT_SUB = 0x82, ID_MONO = 0x83;
+static inline uint8_t place(unsigned n, uint8_t step) { return (uint8_t)(n * step > 255 ? 255 : n * step); }
+
+void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds, size_t nSub, size_t tap, DspGraph& g) {
     memset(&g, 0, sizeof(g));
-    uint8_t prev = NONE, tapFrom = NONE;
-    auto add = [&](uint8_t kind, uint8_t x, uint8_t y) {
-        const uint8_t id = g.nNodes;
-        g.node[g.nNodes++] = { id, kind, x, y };
+    uint8_t prev = NONE;
+    auto add = [&](uint8_t id, uint8_t kind, size_t col, size_t row) {
+        g.node[g.nNodes++] = { id, kind, place((unsigned)col, COLUMN), place((unsigned)row, ROW), 0 };
         if (prev != NONE) g.wire[g.nWires++] = { prev, id, 0, 0, 0 };
         prev = id;
     };
-    // Drawn as IN, MM Param Gain, Pre EQ in a row, the main chain down from there and the sub chain in the next column
-    add(GRAPH_KIND_IN, 0, 0);
-    uint8_t y = 0;
-    for (size_t i = 0; i < nMain; i++) {
-        if (i < 2) add(mainIds[i], (uint8_t)(i + 1), 0);
-        else       add(mainIds[i], 2, ++y);
-        if (i == 1) tapFrom = prev;
-    }
-    add(GRAPH_KIND_OUT, 2, ++y);
+    // IN and the blocks both outputs share in a row, the rest of the main chain down from there, the sub in the next column
+    add(ID_IN, GRAPH_KIND_IN, 0, 0);
+    for (size_t i = 0; i < nMain; i++) add(mainIds[i], builtinType(mainIds[i]), i < tap ? i + 1 : tap, i < tap ? 0 : i - tap + 1);
+    add(ID_OUT, GRAPH_KIND_OUT, tap, nMain - tap + 1);
     if (nSub == 0) return;
-    prev = tapFrom;
-    y = 1;
-    add(GRAPH_KIND_MONO, 3, y);
-    for (size_t i = 0; i < nSub; i++) add(subIds[i], 3, ++y);
-    add(GRAPH_KIND_OUT_SUB, 3, ++y);
+    prev = mainIds[tap - 1];
+    add(ID_MONO, GRAPH_KIND_MONO, tap + 1, 1);
+    for (size_t i = 0; i < nSub; i++) add(subIds[i], builtinType(subIds[i]), tap + 1, i + 2);
+    add(ID_OUT_SUB, GRAPH_KIND_OUT_SUB, tap + 1, nSub + 2);
 }
 
-bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub) {
-    nMain = nSub = 0;
+bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub, size_t& tapAfter) {
+    nMain = nSub = tapAfter = 0;
     if (g.nNodes > GRAPH_MAX_NODES || g.nWires > GRAPH_MAX_WIRES) return false;
     auto kindOf = [&](uint8_t id) -> uint8_t {
         for (uint8_t i = 0; i < g.nNodes; i++) if (g.node[i].id == id) return g.node[i].kind;
@@ -368,14 +417,15 @@ bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* 
     for (uint8_t i = 0; i < g.nNodes; i++) if (g.node[i].kind == GRAPH_KIND_IN) in = g.node[i].id;
     if (kindOf(in) != GRAPH_KIND_IN) return false;
 
-    // Follow the only wire that leaves each block; the Mono of the sub may leave as well, after the second module
+    // Follow the only wire that leaves each block; the Mono of the sub may leave as well, after Pre EQ or Pre Gain
     auto follow = [&](uint8_t id, uint8_t end, uint8_t* ids, size_t& n, bool isMain) {
         for (;;) {
             uint8_t next = NONE, wires = 0;
+            const bool tapHere = isMain && tap == NONE && (n == 2 || (n == 3 && id == MODULE_ID_PRE_GAIN));
             for (uint8_t w = 0; w < g.nWires; w++) {
                 if (g.wire[w].src != id) continue;
                 const uint8_t dst = g.wire[w].dst;
-                if (isMain && n == 2 && tap == NONE && kindOf(dst) == GRAPH_KIND_MONO) { tap = dst; used++; continue; }
+                if (tapHere && tap == NONE && kindOf(dst) == GRAPH_KIND_MONO) { tap = dst; tapAfter = n; used++; continue; }
                 next = dst;
                 wires++;
             }
@@ -384,7 +434,7 @@ bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* 
             const uint8_t k = kindOf(next);
             if (k == end) return true;
             if (!isModule(k) || n == GRAPH_MAX_MODULES) return false;
-            ids[n++] = k;
+            ids[n++] = next;
             id = next;
         }
     };
@@ -393,23 +443,38 @@ bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* 
     return used == g.nNodes && g.nWires == g.nNodes - 1;
 }
 
-static uint16_t blobCrc(const uint8_t* b, size_t len) {     // CRC-16/CCITT; the CRC field itself is left out
-    uint16_t crc = 0xFFFF;
-    for (size_t i = 0; i < len; i++) {
-        if (i == 6 || i == 7) continue;
-        crc ^= (uint16_t)(b[i] << 8);
-        for (int k = 0; k < 8; k++) crc = (uint16_t)((crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1);
+// Block IDs and types for a drawing whose nodes were numbered in order and had the module ID as their kind. What does not
+// exist becomes a type or an ID the compiler refuses.
+static void fromVersion1(DspGraph& g) {
+    uint8_t was[GRAPH_MAX_NODES], next = ID_MONO;
+    for (uint8_t i = 0; i < g.nNodes; i++) {
+        GraphNode& n = g.node[i];
+        was[i] = n.id;
+        n.x = place(n.x, COLUMN);
+        n.y = place(n.y, ROW);
+        if (isModule(n.kind))                   { n.id = n.kind; n.kind = builtinType(n.kind); }
+        else if (n.kind == GRAPH_KIND_IN)       n.id = ID_IN;
+        else if (n.kind == GRAPH_KIND_OUT)      n.id = ID_OUT;
+        else if (n.kind == GRAPH_KIND_OUT_SUB)  n.id = ID_OUT_SUB;
+        else                                    n.id = next++;
     }
-    return crc;
+    auto now = [&](uint8_t id) -> uint8_t {
+        for (uint8_t i = 0; i < g.nNodes; i++) if (was[i] == id) return g.node[i].id;
+        return NONE;
+    };
+    for (uint8_t i = 0; i < g.nWires; i++) { g.wire[i].src = now(g.wire[i].src); g.wire[i].dst = now(g.wire[i].dst); }
 }
+
+static uint16_t graphCrc(const uint8_t* b, size_t len) { return blobCrc(b + 8, len - 8, blobCrc(b, 6)); }   // [6..7] = the CRC itself
 
 size_t graphPack(const DspGraph& g, uint8_t* out) {
     uint8_t* b = out;
     memset(b, 0, 8);
     b[0] = GRAPH_BLOB_VERSION; b[1] = g.nNodes; b[2] = g.nWires;
     b += 8;
-    for (uint8_t i = 0; i < g.nNodes; i++, b += 4) {
-        b[0] = g.node[i].id; b[1] = g.node[i].kind; b[2] = g.node[i].x; b[3] = g.node[i].y;
+    for (uint8_t i = 0; i < g.nNodes; i++, b += 5) {
+        const GraphNode& n = g.node[i];
+        b[0] = n.id; b[1] = n.kind; b[2] = n.x; b[3] = n.y; b[4] = n.num;
     }
     for (uint8_t i = 0; i < g.nWires; i++, b += 5) {
         const GraphWire& w = g.wire[i];
@@ -417,20 +482,23 @@ size_t graphPack(const DspGraph& g, uint8_t* out) {
         b[3] = (uint8_t)(w.gainQ88 & 0xFF); b[4] = (uint8_t)((uint16_t)w.gainQ88 >> 8);
     }
     const size_t   n   = (size_t)(b - out);
-    const uint16_t crc = blobCrc(out, n);
+    const uint16_t crc = graphCrc(out, n);
     out[6] = (uint8_t)(crc & 0xFF); out[7] = (uint8_t)(crc >> 8);
     return n;
 }
 
 bool graphUnpack(const uint8_t* b, size_t len, DspGraph& g) {
     memset(&g, 0, sizeof(g));
-    if (len < 8 || b[0] != GRAPH_BLOB_VERSION || b[1] > GRAPH_MAX_NODES || b[2] > GRAPH_MAX_WIRES) return false;
-    if (len != 8u + 4u * b[1] + 5u * b[2] || blobCrc(b, len) != (uint16_t)(b[6] | (b[7] << 8))) return false;
+    if (len < 8 || b[0] < 1 || b[0] > GRAPH_BLOB_VERSION || b[1] > GRAPH_MAX_NODES || b[2] > GRAPH_MAX_WIRES) return false;
+    const bool   old  = b[0] == 1;
+    const size_t node = old ? 4 : 5;
+    if (len != 8u + node * b[1] + 5u * b[2] || graphCrc(b, len) != (uint16_t)(b[6] | (b[7] << 8))) return false;
     g.nNodes = b[1]; g.nWires = b[2];
     b += 8;
-    for (uint8_t i = 0; i < g.nNodes; i++, b += 4) g.node[i] = { b[0], b[1], b[2], b[3] };
+    for (uint8_t i = 0; i < g.nNodes; i++, b += node) g.node[i] = { b[0], b[1], b[2], b[3], old ? (uint8_t)0 : b[4] };
     for (uint8_t i = 0; i < g.nWires; i++, b += 5)
         g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x7F), (uint8_t)(b[2] >> 7), (int16_t)(b[3] | (b[4] << 8)) };
+    if (old) fromVersion1(g);
     return true;
 }
 
@@ -439,6 +507,11 @@ void IRAM_ATTR graphClampCut(const GraphProgram& p, size_t& k, size_t& j) {
     if (k > p.nMain) k = p.nMain;
     if (j > p.nSub) j = p.nSub;
     while (j > 0 && p.subNeeds[j] > k) j--;
+}
+
+const GraphNode* graphFindNode(const DspGraph& g, uint8_t id) {
+    for (size_t i = 0; i < g.nNodes; i++) if (g.node[i].id == id) return &g.node[i];
+    return nullptr;
 }
 
 void IRAM_ATTR graphRunUtility(const GraphStep& s, float* const* buf, size_t n) {

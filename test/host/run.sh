@@ -1,102 +1,148 @@
 #!/usr/bin/env bash
-# Host tests of the effect graph (compiler, switching, presets, commands, CLI), the pipeline, the mute logic, the I2S clock setup
-# and the output fades. Needs g++ with C++20, and node for the CLI test; run from anywhere.
-#   test/host/run.sh [seeds]      REF=<commit> compares with another version
-# The pipeline test compares every output sample with firmware v20 (REF), bit by bit.
+# Host tests of the firmware: effect graph (compiler, blocks, switching), presets, commands, CLI, pipeline, mute logic, I2S
+# clock setup and output fades. Needs g++ with C++20, and node for the CLI test; run from anywhere.
+#   test/host/run.sh [seeds]
+#   REF=<commit>            compare with this version instead of firmware v20
+#   ONLY="swap control"     only these tests
+# pipeline: every output sample equal to REF, bit by bit. protocol: every answer to the commands of the app equal to REF.
+# slots: presets saved by REF come back as they do in REF.
 set -u
 REF="${REF:-a91c573}"
 SEEDS="${1:-40}"
+ONLY="${ONLY:-}"
 cd "$(dirname "$0")" || exit 2
 ROOT=../..
 B=build
+FLAGS="-std=gnu++20 -O2 -ffp-contract=off -w -Istub -DDSP_DUAL_CORE=1 -DDSP_SPLIT_HOST -DAQ_HOST -DCONFIG_IDF_TARGET_ESP32S3 -DCONFIG_SPIRAM"
+MAX=$(( $(nproc) > 3 ? $(nproc) - 2 : 1 ))
+LIBS=$([ "${OS:-}" = Windows_NT ] && echo -lwinmm)
 mkdir -p "$B"
-FLAGS="-std=gnu++20 -O2 -ffp-contract=off -w -Istub -DDSP_DUAL_CORE=1 -DDSP_SPLIT_HOST"
-fail=0
+
+wanted() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
+job()    { while [ "$(jobs -rp | wc -l)" -ge "$MAX" ]; do wait -n; done; "$@" & }
 
 if [ "$(cat "$B/ref.id" 2>/dev/null)" != "$REF" ]; then
-    rm -rf "$B/ref" && mkdir -p "$B/ref"
+    rm -rf "$B/ref" "$B"/ref_* && mkdir -p "$B/ref"
     git -C "$ROOT" archive "$REF" include src | tar -x -C "$B/ref" || exit 2
     echo "$REF" > "$B/ref.id"
 fi
 
-build() {   # <tree> <exe> [sub|nosub]: nosub = config.h without USING_SUB_OUT
-    local t="$1" exe="$2" inc="$B/inc_$2"
-    rm -rf "$inc" && mkdir -p "$inc" && cp "$t"/include/*.h "$inc"/
-    if [ "$3" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$inc/config.h"; fi
+# ── Firmware as objects: effects and commands, for <ref|new>_<sub|nosub>. nosub = config.h without USING_SUB_OUT ──
+tree() { if [ "${1%%_*}" = ref ]; then echo "$B/ref"; else echo "$ROOT"; fi; }
+compile() {   # <dir> <source> [more flags]
+    local d="$1" src="$2"; shift 2
     # shellcheck disable=SC2086
-    g++ $FLAGS -I"$inc" -I"$t/src" -o "$B/$exe" test_pipeline.cpp "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp
+    g++ $FLAGS "$@" -I"$B/$d/inc" -I"$(tree "$d")/src" -c -o "$B/$d/$(basename "$src" .cpp).o" "$src" || touch "$B/failed"
 }
-
-# Effects as objects, shared by the tests below: <sub|nosub>
-effects() {
-    local v="$1" inc="$B/inc_fx_$1" o="$B/fx_$1" f p=()
-    rm -rf "$inc" "$o" && mkdir -p "$inc" "$o" && cp "$ROOT"/include/*.h "$inc"/
-    if [ "$v" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$inc/config.h"; fi
-    for f in "$ROOT"/src/effects/*.cpp "$ROOT"/src/effects/helper/*.cpp; do
-        # shellcheck disable=SC2086
-        g++ $FLAGS $S3 -I"$inc" -I"$ROOT/src" -c -o "$o/$(basename "$f" .cpp).o" "$f" & p+=($!)
+objects() {   # <dir>
+    local d="$1" t f; t=$(tree "$d")
+    if [ -f "$B/$d/stamp" ] && [ -z "$(find "$t/include" "$t/src" stub -newer "$B/$d/stamp" ! -name embedded_ui.h -type f 2>/dev/null | head -1)" ]; then return; fi
+    rm -rf "${B:?}/$d" && mkdir -p "$B/$d/inc" && cp "$t"/include/*.h "$B/$d/inc/"
+    if [ "${d#*_}" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$B/$d/inc/config.h"; fi
+    for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp; do
+        [ -f "$f" ] && job compile "$d" "$f"
     done
-    for f in "${p[@]}"; do wait "$f" || return 1; done
+    stamps+=("$B/$d/stamp")
 }
-with_effects() {   # <sub|nosub> <exe> <sources>
-    local v="$1" exe="$2"; shift 2
+rm -f "$B/failed"
+stamps=()
+for v in sub nosub; do
+    objects new_$v
+    if wanted pipeline || wanted protocol || wanted slots || wanted preset; then objects ref_$v; fi
+done
+wait
+[ -f "$B/failed" ] && { echo "FAIL  build"; exit 1; }
+for s in "${stamps[@]}"; do touch "$s"; done
+
+# ── Tests ──
+link() {      # <dir> <exe> <sources, objects and flags>
+    local d="$1" exe="$2"; shift 2
     # shellcheck disable=SC2086
-    g++ $FLAGS $S3 -I"$B/inc_fx_$v" -I"$ROOT/src" -o "$B/${exe}_$v.exe" "$@" "$B/fx_$v"/*.o
+    g++ $FLAGS -I"$B/$d/inc" -I"$(tree "$d")/src" -o "$B/$exe.exe" "$@" $LIBS || touch "$B/failed"
 }
-S3="-DAQ_HOST -DCONFIG_IDF_TARGET_ESP32S3"
+effects() { ls "$B/$1"/*.o | grep -v -e param_controller -e preset_ -e graph_control; }
+control() { ls "$B/$1"/*.o | grep -e param_controller -e preset_ -e graph_control; }
+fw="$ROOT/src"
+fake="-DHOST_FAKE_TIME"
+wanted graph    && job link new_sub graph test_graph.cpp "$fw/effects/dsp_graph.cpp"
+wanted audio_io && job link new_sub audio_io $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
+wanted system   && job link new_sub system $fake test_system.cpp "$fw/control/system_control.cpp"
+for v in sub nosub; do
+    n=new_$v
+    # shellcheck disable=SC2046
+    {
+        wanted blocks      && job link $n blocks_$v test_blocks.cpp $(effects $n)
+        wanted prof        && job link $n prof_$v $fake test_prof.cpp "$fw/control/log_stream.cpp" "$fw/utils/log_buffer.cpp" $(effects $n)
+        wanted swap        && job link $n swap_$v test_swap.cpp "$fw/audio/audio_io.cpp" $(effects $n)
+        wanted preset      && job link $n preset_$v test_preset.cpp $(control $n) $(effects $n)
+        wanted graph_cmd   && job link $n graph_cmd_$v test_graph_cmd.cpp $(control $n) $(effects $n)
+        wanted control     && job link $n control_$v test_control.cpp $(control $n) $(effects $n)
+        wanted control_tft && job link $n control_tft_$v -DUSING_DISPLAY test_control.cpp "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" $(effects $n)
+        for w in ref new; do
+            wanted pipeline && job link ${w}_$v pipeline_${w}_$v test_pipeline.cpp $(effects ${w}_$v)
+            wanted protocol && job link ${w}_$v protocol_${w}_$v test_protocol.cpp $(control ${w}_$v) $(effects ${w}_$v)
+            if wanted slots || wanted preset; then job link ${w}_$v slots_${w}_$v test_slots.cpp $(control ${w}_$v) $(effects ${w}_$v); fi
+        done
+    }
+done
+# shellcheck disable=SC2046
+wanted cli && job link new_sub device cli_device.cpp $(control new_sub) $(effects new_sub)
+wait
+[ -f "$B/failed" ] && { echo "FAIL  build"; exit 1; }
 
-pids=()
-if [ -f "$ROOT/src/effects/dsp_graph.cpp" ]; then
-    g++ $FLAGS -I"$ROOT/include" -I"$ROOT/src" -o "$B/graph.exe" test_graph.cpp "$ROOT/src/effects/dsp_graph.cpp" & pids+=($!)
+# Presets as REF saves them, for the tests that load them
+if wanted slots || wanted preset; then
+    for v in sub nosub; do job "$B/slots_ref_$v.exe" write "$B/slots_$v.txt" "$SEEDS" > "$B/slots_out_$v.ref.txt"; done
+    wait
 fi
-g++ $FLAGS -DHOST_FAKE_TIME -DCONFIG_IDF_TARGET_ESP32S3 -I"$ROOT/include" -I"$ROOT/src" -o "$B/audio_io.exe" test_audio_io.cpp "$ROOT/src/audio/audio_io.cpp" & pids+=($!)
-g++ $FLAGS -DHOST_FAKE_TIME -DCONFIG_IDF_TARGET_ESP32S3 -I"$ROOT/include" -I"$ROOT/src" -o "$B/system.exe" test_system.cpp "$ROOT/src/control/system_control.cpp" & pids+=($!)
-for v in sub nosub; do
-    r="$B/ref_$v.exe"
-    if ! { [ -x "$r" ] && [ "$r" -nt test_pipeline.cpp ] && [ "$r" -nt "$B/ref.id" ]; }; then build "$B/ref" ref_$v.exe $v & pids+=($!); fi
-    build "$ROOT" new_$v.exe $v & pids+=($!)
-done
-for v in sub nosub; do
-    (
-        effects $v || exit 1
-        q=()
-        with_effects $v swap      test_swap.cpp "$ROOT/src/audio/audio_io.cpp" & q+=($!)
-        with_effects $v preset    test_preset.cpp "$ROOT/src/control/param/preset_manager.cpp" & q+=($!)
-        with_effects $v graph_cmd test_graph_cmd.cpp "$ROOT/src/control/graph_control.cpp" & q+=($!)
-        with_effects $v device    cli_device.cpp "$ROOT/src/control/graph_control.cpp" & q+=($!)
-        for p in "${q[@]}"; do wait "$p" || exit 1; done
-    ) & pids+=($!)
-done
-for p in "${pids[@]}"; do wait "$p" || { echo "FAIL  build"; exit 1; }; done
 
-if [ -x "$B/graph.exe" ]; then "$B/graph.exe" || fail=1; fi
-"$B/system.exe" || fail=1
-"$B/audio_io.exe" || fail=1
-for v in sub nosub; do
-    for t in swap preset graph_cmd; do echo "-- $t, $v"; "$B/${t}_$v.exe" || fail=1; done
-done
-if command -v node > /dev/null; then node --no-warnings test_cli_graph.mjs "$B/device_sub.exe" || fail=1
-else echo "SKIP  CLI: node not found"; fi
-
-# All configurations at once, one process at a time in each
-one() {   # <sub|nosub> <mode> <fs>
-    local v="$1"; shift
-    local tag="${v}_$1_$2"
-    "$B/ref_$v.exe" "$1" "$2" "$SEEDS" > "$B/ref_$tag.txt"
-    "$B/new_$v.exe" "$1" "$2" "$SEEDS" > "$B/new_$tag.txt"
-    local n; n=$(wc -l < "$B/new_$tag.txt")
-    if [ "$n" -gt 0 ] && cmp -s "$B/ref_$tag.txt" "$B/new_$tag.txt"; then
-        echo "PASS  pipeline = v20, $v, $1 core, $2 Hz ($n lines)"
-    else
-        echo "FAIL  pipeline differs from v20, $v, $1 core, $2 Hz"
-        diff "$B/ref_$tag.txt" "$B/new_$tag.txt" | head -4
-        return 1
-    fi
+# All at once, the output in order
+names=()
+run() {       # <name> <command>
+    local o="$B/out_$1.txt"; shift
+    "$@" > "$o" 2>&1 || echo "FAIL  exit code $? of $*" >> "$o"
 }
-pids=()
-for mode in single dual; do
-    for fs in 44100 48000 96000; do one sub $mode $fs & pids+=($!); done
-    one nosub $mode 96000 & pids+=($!)
+start() { names+=("$1"); job run "$@"; }
+same() {      # <test> <sub|nosub> <arguments>: same output from both versions?
+    local t="$1" v="$2" tag w n; shift 2
+    tag="$t, $v$(printf ', %s' "$@")"
+    local o="$B/${t}_out_$v$(printf '_%s' "$@")"
+    for w in ref new; do "$B/${t}_${w}_$v.exe" "$@" > "$o.$w.txt" & done; wait
+    n=$(wc -l < "$o.new.txt")
+    if [ "$n" -gt 0 ] && cmp -s "$o.ref.txt" "$o.new.txt"; then echo "PASS  same as $REF: $tag ($n lines)"; return; fi
+    echo "FAIL  differs from $REF: $tag"
+    diff "$o.ref.txt" "$o.new.txt" | head -4
+}
+slots() {     # <sub|nosub>
+    local o="$B/slots_out_$1" n
+    "$B/slots_new_$1.exe" read "$B/slots_$1.txt" > "$o.new.txt"
+    n=$(wc -l < "$o.new.txt")
+    if [ "$n" -gt 0 ] && cmp -s "$o.ref.txt" "$o.new.txt"; then echo "PASS  presets of $REF load as they do there: $1 ($n lines)"; return; fi
+    echo "FAIL  presets of $REF: $1"
+    diff "$o.ref.txt" "$o.new.txt" | head -6
+}
+for t in graph system audio_io; do wanted $t && start $t "$B/$t.exe"; done
+for v in sub nosub; do
+    for t in blocks prof swap control control_tft; do wanted $t && start ${t}_$v "$B/${t}_$v.exe"; done
+    if wanted graph_cmd; then for p in commands websocket control rate; do start graph_cmd_${v}_$p "$B/graph_cmd_$v.exe" $p; done; fi
+    wanted preset && start preset_$v "$B/preset_$v.exe" "$B/slots_$v.txt"
 done
-for p in "${pids[@]}"; do wait "$p" || fail=1; done
+if wanted cli; then
+    if command -v node > /dev/null; then start cli node --no-warnings test_cli_graph.mjs "$B/device.exe"; else echo "SKIP  CLI: node not found"; fi
+fi
+if wanted protocol; then for v in sub nosub; do start protocol_$v same protocol $v "$SEEDS"; done; fi
+if wanted slots; then for v in sub nosub; do start slots_$v slots $v; done; fi
+if wanted pipeline; then
+    for mode in single dual; do
+        for fs in 44100 48000 96000; do start pipeline_sub_${mode}_$fs same pipeline sub $mode $fs "$SEEDS"; done
+        start pipeline_nosub_$mode same pipeline nosub $mode 96000 "$SEEDS"
+    done
+fi
+wait
+fail=0
+for n in "${names[@]}"; do
+    echo "-- $n"; cat "$B/out_$n.txt"
+    grep -q '^FAIL' "$B/out_$n.txt" && fail=1
+    grep -q '^PASS' "$B/out_$n.txt" || { echo "FAIL  no result"; fail=1; }
+done
 exit $fail

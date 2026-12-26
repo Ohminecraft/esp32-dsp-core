@@ -1,151 +1,169 @@
 # Plan: vẽ sơ đồ effect kiểu ADAU (SigmaStudio)
 
-Trạng thái: **đã duyệt** với các đề xuất ở mục 9 (2026-12-26). Branch `feature/effect-graph`, tách từ `Dev` (`a91c573`).
+Trạng thái: **đã duyệt**. Bản đầu duyệt ngày 26/12/2026; cùng ngày người dùng đổi hướng giai đoạn 3 (block tự cấp ID, một tab Schematic thay ba tab, xuất/nạp sơ đồ) và đã duyệt. Branch `feature/effect-graph`, tách từ `Dev` (`a91c573`).
 
-- Giai đoạn 1: code xong, host test đạt, build đạt cả hai chip. Đã chạy 110 giây trên board (26/12/2026, sub tắt): lõi mới không tốn thêm CPU, mọi bộ đếm lỗi đứng yên. Sau đó người dùng chạy 90 giây với sub bật và đổi thứ tự khi đang phát, báo không có vấn đề (không có log).
-- ESP32 thường gần hết RAM tĩnh, nên chương trình trên chip đó giới hạn 32 bước (S3: 48). Phần thêm của giai đoạn 2 nằm trên heap.
-- Giai đoạn 2: code xong, host test đạt, build đạt cả hai chip. Người dùng đã chạy trên board (26/12/2026), báo log không có vấn đề (tôi không xem log). Mixer còn bị từ chối tới giai đoạn 4, vì trộn hai nhánh khác lookahead khi chưa bù trễ sẽ bị comb.
-- Giai đoạn 3 đến 5: chưa làm.
+| Giai đoạn | Tình trạng |
+|---|---|
+| 1. Lõi | Xong, đã chạy trên board: không tốn thêm CPU, mọi bộ đếm lỗi đứng yên |
+| 2. Lưu và truyền | Xong, đã chạy trên board. Người dùng báo log không có vấn đề (tôi không xem log) |
+| 3a. Block tự do trong firmware và CLI | Code xong, host test và build cả hai chip đạt. **Chưa chạy trên board** |
+| 3b. Tab Schematic | Chưa |
+| 3c. Xuất/nạp file | Chưa |
+| 4. Nhánh song song | Chưa. Tới lúc đó Mixer vẫn bị từ chối, vì trộn hai nhánh khác lookahead khi chưa bù trễ sẽ bị comb |
+| 5. Hoàn thiện | Chưa |
 
 ## 1. Mục tiêu
 
-Thay danh sách kéo lên/xuống hiện tại bằng một tab vẽ sơ đồ: kéo block ra canvas, nối dây giữa các chân, bấm Apply là DSP chạy đúng như hình vẽ. Tôi hiểu yêu cầu theo mục roadmap "ADAU-style drawing of the effect graph instead of fixed reorderable modules", tức là vẽ **đường đi tín hiệu**, không phải đổi cách vẽ đường cong EQ.
+Một tab vẽ sơ đồ thay cho danh sách kéo thứ tự và ba tab Main, Left Right, Sub Out: kéo block ra canvas, nối dây, bấm Apply là DSP chạy đúng như hình vẽ.
 
-Vẽ được những thứ chuỗi hiện tại không làm được:
-
+- Thêm bao nhiêu block cùng loại cũng được (EQ 3, DRC 2...), tới giới hạn CPU và RAM. Block mới tự nhận ID.
 - Bỏ hẳn một block khỏi đường tín hiệu, đổi chỗ tự do.
-- Lấy nguồn sub ở bất kỳ điểm nào (làm luôn mục roadmap "Sub source").
-- Chạy song song rồi trộn lại, ví dụ Compander song song với tín hiệu gốc.
-- Dùng module của sub cho main khi không cần sub (thêm 1 DRC, 1 Dynamic Bass, 1 Virtual Bass, 1 Dynamic EQ, 1 ISF, 1 EQ).
+- Lấy nguồn sub sau bất kỳ effect nào của main, hoặc cho main lấy tín hiệu từ một effect của sub.
+- Xuất sơ đồ kèm mọi tham số ra file và nạp lại.
+- Chạy song song rồi trộn lại (giai đoạn 4).
 
 Không được làm hỏng: preset cũ, chất lượng âm thanh hiện tại, dual core, và quy tắc chỉ audio task được sửa DSP đang chạy.
 
-## 2. Các hướng làm
+## 2. Hướng làm
 
-| Hướng | Được gì | Mất gì |
-|---|---|---|
-| A. Chỉ đổi giao diện, bên dưới vẫn là chuỗi thẳng | Nhanh, gần như không đụng firmware | Không rẽ nhánh, không trộn. Chỉ là chain editor vẽ đẹp hơn |
-| **B. Sơ đồ thật, dùng các module đang có (đề xuất)** | Nối dây tự do, có rẽ nhánh và trộn. Module ID giữ nguyên nên toàn bộ panel chỉnh, CLI, meter và preset tiếp tục dùng được | Mỗi module chỉ dùng một lần: tối đa số EQ, DRC... đang có trong firmware |
-| C. Như SigmaStudio đầy đủ, thêm bao nhiêu block cũng được | Tự do nhất | Phải đổi cách đánh địa chỉ tham số, viết lại preset, store, CLI. CPU cũng không đủ cho nhiều block nặng |
+| Hướng | Kết quả |
+|---|---|
+| A. Chỉ đổi giao diện, bên dưới vẫn là chuỗi thẳng | Bỏ: không rẽ nhánh, không thêm block được |
+| B. Sơ đồ thật, mỗi module có sẵn dùng một lần | Đã chọn cho giai đoạn 1 và 2 |
+| **C. Sơ đồ thật, block thêm tự do, ID tự cấp** | **Đang làm từ giai đoạn 3a** |
 
-Chọn B. Định dạng sơ đồ dùng số node riêng, tách khỏi module ID, nên sau này lên C không phải bỏ đi làm lại.
+Cách đi từ B sang C: các module có sẵn giữ nguyên ID cũ (`0x01` đến `0x15`), nên preset cũ, lệnh cũ và menu TFT vẫn dùng được. Block thêm vào là đối tượng mới trên heap, nhận ID từ `0x20` trở đi và dùng chung bộ lệnh với module cùng loại.
 
-## 3. Giao diện
+## 3. Giao diện (3b)
 
-Tab mới **Schematic**, chỉ hiện khi firmware báo có tính năng này.
+Tab **Schematic** thay Main, Left Right và Sub Out. Tab BT Passthrough và CLI giữ nguyên. Bỏ hẳn phần kéo thứ tự chuỗi.
 
 ```
-[Apply] [Undo] [Redo] [Auto layout] [Factory] [Fit]                    ● chưa Apply
-┌───────────────┬──────────────────────────────────────────────────────────────┐
-│ Chưa dùng     │                                                              │
-│  Exciter      │ [IN]─[MM Gain]─[Pre EQ]─┬─[Pre Gain]─┬─[Compander]─┐          │
-│  EQ 2         │   🔒     🔒       🔒     │            └────────────[Mixer]─… │
-│  ISF 1        │                         │                                    │
-│               │                         └─[Mono]─[Sub EQ]─[Sub DRC]─[Sub Gain]─[OUT SUB]
-│ Tiện ích      │                                                 🔒       🔒   │
-│  Mixer        │                                                              │
-│  Mono         │                                                              │
-└───────────────┴──────────────────────────────────────────────────────────────┘
+[Apply] [Undo] [Redo] [Sắp lại] [Factory] [Xuất] [Nạp]     Core 0 34 %  Core 1 41 %   ● chưa Apply
+┌──────────────┬───────────────────────────────────────────────────────────────────────┐
+│ Thêm block   │ [IN]─[MM Gain]─[Pre EQ]─[Pre Gain]─┬──────────┐                       │
+│  EQ          │   🔒     🔒       🔒               [Compander]  [Mono]                │
+│  DRC         │                                    [Exciter]    [Sub Dynamic Bass]    │
+│  Compander   │                                       ...       [Sub EQ]              │
+│  ISF         │                                    [DRC]           ...                │
+│  ...         │                                    [Post Gain]🔒 [Sub Gain]🔒         │
+│              │                                    [OUT L/R]     [OUT SUB]            │
+└──────────────┴───────────────────────────────────────────────────────────────────────┘
 ```
 
 - Kéo từ chân ra sang chân vào để nối. Trên điện thoại: chạm chân ra rồi chạm chân vào. Chọn dây hoặc block rồi Delete để xoá.
 - Một chân ra nối được nhiều dây. Chân vào chỉ nhận một dây; muốn cộng tín hiệu thì dùng Mixer.
-- Nháy đúp vào block mở panel chỉnh hiện có của module đó ở bên cạnh. App đã có sẵn kiểu chuyển accordion sang chỗ khác (ISF 2 sang tab Sub Out), nên không phải viết lại panel nào.
-- Công tắc bật/tắt nằm ngay trên block. Block tắt thì tín hiệu đi thẳng qua.
-- Sửa dây chỉ có hiệu lực khi bấm **Apply**, vì lúc đang nối dở thì mạch chưa hợp lệ. Chỉnh tham số vẫn có tác dụng ngay như cũ.
+- Chọn block thì mở panel chỉnh của block đó (đồ thị EQ, DRC, ISF, đồng hồ mức như bây giờ). Công tắc bật/tắt nằm ngay trên block.
+- Sửa dây và thêm/bớt block chỉ có hiệu lực khi bấm **Apply**. Chỉnh tham số có tác dụng ngay như cũ.
+- % CPU hiện trên từng block và cho cả hai lõi, đổi màu khi gần quá tải.
+- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ nào có low-pass, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono.
 - Vẽ bằng SVG và pointer events, không thêm thư viện, để chạy được cả trong UI nhúng.
-- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua Sub EQ, tức là loa sub có thể nhận full-range.
-- Các tab Main, Left Right, Sub Out giữ nguyên. Chain editor cũ chỉ còn hiện với firmware không có sơ đồ.
 
 ## 4. Firmware
 
-### 4.1 Mô hình
+### 4.1 Block
 
-- **Node**: IN, OUT L/R, OUT SUB, các module hiện có, và hai block mới **Mixer** (2 đến 4 chân vào, mỗi chân có gain và đảo pha) và **Mono** ((L+R)/2).
-- **Dây**: luôn là stereo float32.
-- Giới hạn: 32 node, 40 dây, 4 buffer stereo sống cùng lúc. Có sub thì 21 module + 3 cổng = 24 node, còn 8 chỗ cho Mixer/Mono.
-- **Khoá**: `IN → MM Param Gain → Pre EQ` ở đầu, `Post Gain` ngay trước OUT L/R, `Sub Gain` ngay trước OUT SUB. Lý do: volume và tone trên TFT phải tác động lên cả hai đầu ra, và Sub Gain đang là công tắc của sub. `Pre Gain` được mở khoá.
-- **Đường sub phải đi qua Mono**: mọi đường từ main tới OUT SUB phải qua chung một block Mono, delay căn sub đặt ở đó. Block stereo đứng trước Mono vẫn được.
-- Vị trí mặc định theo hình người dùng vẽ: IN, MM Gain, Pre EQ nằm một hàng, phần còn lại của main đi xuống từ Pre EQ tới OUT, sub ở cột bên cạnh.
-- Sơ đồ mặc định giống hệt chuỗi v20: sub rẽ ra sau Pre EQ qua Mono, nên EQ/DRC của main vẫn không ảnh hưởng tới sub.
+- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Virtual Bass, Dynamic EQ, ISF, Left/Right EQ, DRC. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
+- **ID** là địa chỉ của một block trong lệnh, CLI và preset. `0x01-0x15` là block có sẵn, `0x16-0x1F` để dành, `0x20-0x7F` là block thêm vào, từ `0x80` là cổng, Mono và Mixer.
+- Thêm một EQ khi EQ 2 đang không dùng thì lấy lại EQ 2 trước, hết mới tạo block mới. Tên block mới là loại cộng số (`eq3`, `drc2`); số đó lưu trong sơ đồ nên xoá block khác không làm đổi tên.
+- Block mới có tham số mặc định và ở trạng thái tắt, trừ block Volume.
 
-### 4.2 Từ hình vẽ sang code chạy
+### 4.2 Sơ đồ mặc định và phần khoá
 
-1. App gửi sơ đồ. Core 0 nhận, kiểm tra rồi dịch thành **danh sách bước** đã sắp theo thứ tự: chạy module trên buffer x, copy, trộn, mono, delay.
-2. Kiểm tra sai thì từ chối kèm mã lỗi và node gây lỗi; sơ đồ đang chạy không đổi. Các lỗi bắt: vòng lặp, chân vào hở, trùng module, sai khoá, quá 4 buffer, CRC sai.
-3. Danh sách mới nằm ở ô nhớ thứ hai. Audio task chỉ việc đổi con trỏ giữa hai frame: fade ra 512 frame (5 ms ở 96 kHz), đổi, reset các module mới thêm vào, chờ âm cũ ra khỏi các đường delay, fade lại 2048 frame. Sơ đồ dịch ra giống hệt cái đang chạy (chỉ dời vị trí) thì không ngắt tiếng.
+- Mặc định: `IN → MM Param Gain → Pre EQ → Pre Gain`, rồi chia hai: main (Compander đến Post Gain) và sub (Mono đến Sub Gain).
+- **Khoá**: `IN → MM Param Gain → Pre EQ` ở đầu, `Post Gain` ngay trước OUT, `Sub Gain` ngay trước OUT SUB. Lý do: volume và tone trên TFT phải tác động lên cả hai đầu ra, và Sub Gain là công tắc của sub.
+- **Đường sub phải đi qua một Mono chung**, delay căn sub đặt ở đó.
+- Main lấy tín hiệu từ một effect của sub được, nhưng phần đó là mono.
 
-Audio task không phải dịch, không cấp phát bộ nhớ. Lệnh `chain` cũ cũng đi qua đường này, nên xử lý luôn mục đang mở "Reordering a chain during playback has no fade".
+### 4.3 Từ hình vẽ sang code chạy
 
-### 4.3 Bù trễ
-
-Lookahead làm nhánh này chậm hơn nhánh kia, trộn lại sẽ bị comb filter. Firmware tính latency từng nhánh bằng `latencySamples()` như `subAlignDelay()` đang làm, rồi chèn delay vào nhánh ngắn hơn trước Mixer và trước đường sub. Mỗi đường delay stereo tối đa 4800 frame, tốn 38 KB PSRAM, cho phép tối đa 4 đường.
+1. Core 0 nhận sơ đồ, kiểm tra, tạo các block còn thiếu, rồi dịch thành **danh sách bước** đã sắp thứ tự.
+2. Sai thì từ chối kèm mã lỗi và block gây lỗi; sơ đồ đang chạy không đổi.
+3. Audio task nhận danh sách mới, fade ra, đổi, chờ âm cũ ra khỏi các đường delay, fade lại. Dịch ra giống hệt cái đang chạy thì không ngắt tiếng.
+4. Block bị bỏ được giải phóng ở Core 0, sau khi không còn frame nào dùng tới. Audio task không cấp phát và không giải phóng bộ nhớ.
 
 ### 4.4 Dual core
 
-Hiện tại chia ở hai điểm cắt trên hai chuỗi thẳng. Với sơ đồ, mỗi bước được gán cho core 0 hoặc core 1 theo một luật: bước nào đã ở core 1 thì mọi bước phía sau nó cũng ở core 1. Vẫn cân lại mỗi 64 frame theo `loadCyc`, vẫn giữ trần tải của core 0 và vẫn chạy tuần tự một frame khi có module đổi core. Các buffer đi theo `DspFrame` như bây giờ.
+Mỗi bước được gán cho core 0 hoặc core 1; cân lại mỗi 64 frame theo tải đo được. Block thêm vào được chia tải như block có sẵn.
 
-### 4.5 ESP32 thường
+### 4.5 Bù trễ (giai đoạn 4)
 
-Dùng chung code chạy, nhưng giới hạn 2 buffer: đổi thứ tự, bỏ block và chọn nguồn sub được, nhánh song song thì bị từ chối. Lý do là DRAM của chip này ít và không có PSRAM cho delay.
+Tính latency từng nhánh, chèn delay vào nhánh ngắn hơn trước Mixer. Mỗi đường delay stereo tối đa 4800 frame, tốn 38 KB PSRAM, cho phép tối đa 4 đường.
 
-## 5. Protocol, preset, CLI
+### 4.6 ESP32 thường
 
-**Protocol** (thêm mới, không đổi lệnh cũ): `0x5B` gửi sơ đồ, `0x5C` hỏi, `0x5D` báo về (cả trong `GET_ALL_STATE`). Mỗi frame là `[số thứ tự][tổng số][tối đa 60 byte]`.
+Dùng chung code, giới hạn nhỏ hơn (22 module trong sơ đồ, 2 buffer). Không có PSRAM nên thêm được rất ít block; hết RAM thì từ chối.
 
-- Header 8 byte, node 4 byte `[id][loại][x][y]`, dây 5 byte `[nguồn][đích][chân + đảo pha][gain i16, dB*256]`.
-- Sơ đồ mặc định 228 byte (4 frame), lớn nhất 336 byte (6 frame).
-- Vị trí x, y lưu trên thiết bị nên mở bằng Electron hay trình duyệt đều thấy cùng một hình.
+## 5. Protocol, preset, CLI, file
 
-**Preset**: thêm key `graph` cho mỗi slot. `PresetData` và `SubPresetData` không đổi, nên **không slot nào bị reset**.
+**Protocol** (không đổi lệnh cũ):
 
-- Slot cũ chưa có `graph`: dựng sơ đồ từ `order`/`suborder`, nghe như cũ. Có cả hai mà khác nhau thì `order` thắng, vì slot đó được firmware cũ lưu sau cùng.
-- `graph` hỏng hoặc sai: dùng sơ đồ mặc định.
-- Vẫn ghi `order`/`suborder` khi sơ đồ còn là hai chuỗi thẳng, để hạ về v20 không mất thứ tự. Nếu có nhánh song song thì v20 sẽ chạy thứ tự mặc định.
-- Dung lượng: một slot hiện khoảng 3,2 KB, thêm tối đa 0,3 KB; `nvs2` có 44 KB cho 5 slot.
+- Byte MODULE của mọi lệnh tham số là ID của block, nên lệnh cũ dùng được ngay cho block mới.
+- `0x5B-0x5D` gửi, hỏi, báo sơ đồ. Từ 3a dùng định dạng số 2: node 5 byte `[id][loại][x][y][số trong tên]`, dây 5 byte như cũ. Firmware vẫn đọc định dạng số 1.
+- `0x5E` hỏi, `0x5F` báo danh sách block: ID, loại, đang bật hay không, tải CPU.
+- Toạ độ lưu trên thiết bị, 1 đơn vị là một ô lưới 20 px.
 
-**CLI**: `graph` (in sơ đồ), `graph connect <a> <b[.chân]>`, `graph cut <a> <b>`, `graph add|remove <block>`, `graph apply|revert|factory`, `set mix1.in2 gain=-6 invert=on`. `chain move/set` vẫn dùng được khi sơ đồ là chuỗi thẳng, còn lại báo lỗi rõ ràng.
+**Preset**: một slot là một khối duy nhất gồm sơ đồ và tham số của từng block, có CRC, ghi vào key mới.
 
-**TFT**: chỉ hiện thứ tự các module đang nằm trong sơ đồ như bây giờ, không vẽ dây.
+- Slot cũ được đổi sang dạng mới khi nạp, nghe như cũ: sub vẫn rẽ ra sau Pre EQ. Chỉ sơ đồ mặc định mới rẽ sau Pre Gain. Dữ liệu cũ nằm yên trong NVS tới khi lưu lại slot đó.
+- Slot do bản mới lưu thì v20 không đọc được.
+- Mỗi loại chỉ thêm field ở cuối, nên thêm tham số sau này không làm mất preset.
 
-## 6. Chi phí (ước tính, chưa đo)
+**CLI**: block thêm vào có nhóm lệnh riêng (`get eq3`, `set eq3.b1.gain 3`, `enable drc2`). `graph add eq before drc`, `graph move eq3 before comp` (giữ nguyên cài đặt), `graph remove eq3`, `graph apply`. Gõ `graph` thì xem được cả % CPU từng block. Lệnh `chain` bỏ cùng lúc với giao diện kéo thứ tự ở 3b.
 
-| | Hiện tại (đo từ bản build) | Thêm |
-|---|---|---|
-| RAM trong, S3 | 44,5 % của 320 KB (giai đoạn 1: 44,3 %) | khoảng 12 KB ở giai đoạn 4, khi tăng từ 2 lên 4 buffer. Giai đoạn 1 đến 3 chỉ cần 2 buffer |
-| PSRAM | 19 KB cho delay của sub | 38 KB cho mỗi nhánh cần bù trễ |
-| CPU, sơ đồ mặc định | khoảng 1410 cycles/sample cộng cả 2 core (log ca nhẹ, sub tắt) | dưới 1 % |
-| CPU, mỗi Mixer hoặc copy | | khoảng 5 đến 15 cycles/sample trên ngân sách 2500 |
-| Latency | | 0; nhánh song song theo nhánh chậm nhất |
+**File (3c)**: JSON gồm sơ đồ và tham số từng block, cùng nội dung với một slot preset.
 
-Sơ đồ không làm module nhẹ đi. Bật nhiều block nặng vẫn quá tải như trước.
+**TFT**: chỉ sửa các block có sẵn, không sửa block thêm vào.
+
+## 6. Chi phí
+
+Mỗi block thêm vào, trên S3 (kích thước lấy từ bản build; CPU đo trên board ở các bản v16 đến v20, 96 kHz, ngân sách 2500 cycles/sample mỗi lõi):
+
+| Loại | RAM trong | PSRAM | CPU, cycles/sample |
+|---|---|---|---|
+| Volume | 56 byte | | chưa đo riêng |
+| EQ | 512 byte | | tuỳ số band |
+| Compander | 236 byte | 7,7 KB | chưa đo riêng |
+| Exciter | 1,2 KB | | chưa đo riêng |
+| Dynamic Bass | 1,6 KB | 7,7 KB | 305 |
+| Virtual Bass | 1,1 KB | | 257 |
+| Dynamic EQ | 1,1 KB | 7,7 KB | tuỳ số band |
+| ISF | 5,6 KB | 7,7 KB | 260, lúc chuyển preset tới 560 |
+| Left/Right EQ | 1,1 KB | | tuỳ số band |
+| DRC | 0,7 KB | 31 KB | tuỳ số dải |
+
+Board của người dùng còn khoảng 100 KB RAM trong và 8 MB PSRAM, nên giới hạn thật là CPU.
 
 ## 7. Rủi ro
 
-- **Trộn tín hiệu gốc với tín hiệu đã qua IIR** vẫn có thể bị lõm tần số do lệch pha. Bù trễ không sửa được việc này.
+- **Giải phóng block khi đang phát**: nhả sớm một frame là audio task đọc vùng nhớ đã mất. Host test phải chạy luồng audio thật và kiểm tra lỗi bộ nhớ.
+- **Đổi định dạng preset**: đọc sai slot cũ là mất cài đặt của người dùng. Host test phải lấy slot do code v20 thật ghi ra, nạp bằng code mới rồi so cả tham số lẫn âm thanh.
+- **Quá tải CPU**: app cảnh báo, nhưng firmware không chặn. Bật nhiều block nặng vẫn vỡ tiếng như trước.
+- **Trộn tín hiệu gốc với tín hiệu đã qua IIR** (giai đoạn 4) có thể bị lõm tần số do lệch pha. Bù trễ không sửa được việc này.
 - **Cộng hai nhánh giống nhau tăng 6 dB**, mà sau Post Gain chưa có limiter. Mixer mới tạo sẽ để mỗi chân -6 dB.
-- **Đụng vào phần lõi vừa ổn định** (`runModules`, `planStages`, `rebalance`). Vì vậy giai đoạn 1 chỉ thay lõi và bắt buộc đầu ra giống từng bit.
-- **Lỗi click ca nặng chưa có log**. Nếu làm sơ đồ trước khi có log đó thì khó biết lỗi cũ hay mới.
 
 ## 8. Các giai đoạn
 
-Mỗi giai đoạn build cả `esp32s3` lẫn `esp32`, rồi dừng lại báo bạn. Chỉ sang bước sau khi bước trước ổn trên board.
+Mỗi bước build cả `esp32s3` lẫn `esp32`, rồi dừng lại chờ chạy thử trên board.
 
 | | Làm gì | Xong khi |
 |---|---|---|
-| 1. Lõi | `dsp_graph.*` (mô hình, kiểm tra, dịch) và phần chạy trong `dsp_pipeline.*`, `dsp_split.*`. Chưa có giao diện | Host test: đầu ra **giống từng bit** với v20 ở 44,1/48/96 kHz, sub bật/tắt, 1 và 2 core, thứ tự bất kỳ. Board: `[PERF]` tương đương log trước |
-| 2. Lưu và truyền | Lệnh `0x5B-0x5D`, key `graph`, đổi sơ đồ có fade, `chain` cũ chạy trên lõi mới, lệnh `graph` trong CLI | Host test: sơ đồ sai bị từ chối, preset cũ/mới lưu và nạp đúng. Board: đổi sơ đồ khi đang phát không click |
-| 3. Tab Schematic | Vẽ, nối, Apply, Undo, mở panel, bỏ block, đổi nguồn sub | Chạy đúng qua Electron Serial, WebSocket và UI nhúng; dùng được trên điện thoại |
+| 3a. Firmware và CLI | Loại và ID block, thêm/bỏ block khi đang phát, preset dạng mới, lệnh theo ID, CLI cho block mới | Host test: chuỗi cũ vẫn giống từng bit với v20; slot của v20 nạp đúng; thêm/bỏ block không lỗi bộ nhớ; lưu và nạp đủ mọi block. Board: `graph add eq` rồi `graph apply` khi đang phát không click |
+| 3b. Tab Schematic | Vẽ, nối, Apply, Undo, panel cho mọi block, % CPU. Bỏ ba tab cũ, bỏ kéo thứ tự và lệnh `chain` | Chạy đúng qua Electron Serial, WebSocket và UI nhúng; dùng được trên điện thoại |
+| 3c. Xuất/nạp file | Một file chứa sơ đồ và mọi tham số | Xuất, xoá, nạp lại cho ra cùng trạng thái |
 | 4. Song song | Mixer, bù trễ, chia core cho nhánh song song | Host test: hai nhánh cùng nội dung nhưng khác lookahead trộn lại không bị comb. Board: đo CPU của Mixer và delay |
-| 5. Hoàn thiện | Cảnh báo, TFT, `[PROF]` theo sơ đồ, cập nhật `CLAUDE.md` và docs | Firmware v21, app v17 |
+| 5. Hoàn thiện | Cảnh báo, TFT, docs | Người dùng chốt |
 
-File đụng tới: thêm `src/effects/dsp_graph.{h,cpp}`, `src/control/graph_cmd.h`, `dsp-control-app/js/graph-edit.js`, `test/host/`; sửa `dsp_pipeline.*`, `dsp_split.*`, `param_controller.*`, `preset_manager.cpp`, `log_stream.cpp`, `display.cpp`, `protocol.js`, `app.js`, `cli-core.js`, `chain-edit.js`, `index.html`, `style.css`. Không đụng `config.h`, `pin_config.h`, I2S hay clock.
+Không đụng `config.h`, `pin_config.h`, I2S hay clock.
 
-**Để sau**: nhiều bản của cùng một effect (hướng C), block Crossover/Delay riêng, tách L và R thành hai dây, hiện % CPU trên từng block, xuất/nhập sơ đồ ra file.
+**Để sau**: block Crossover/Delay riêng, tách L và R thành hai dây.
 
-## 9. Đã quyết (theo đề xuất)
+## 9. Đã quyết
 
-1. **Hướng B** (mỗi module dùng một lần) có đủ cho bạn không, hay cần thêm nhiều bản của cùng một effect ngay từ đầu? Đề xuất: B.
-2. **Khoá** MM Param Gain, Pre EQ, Post Gain, Sub Gain như mục 4.1. Đề xuất: đồng ý. Nếu mở khoá Pre EQ thì tone trên TFT có thể không còn tác động lên sub.
-3. **Apply bằng nút** thay vì đổi ngay khi nối dây. Đề xuất: nút.
-4. **Commit v20 trước khi code**. Branch này đang mang 31 file chưa commit; không commit trước thì phần sơ đồ sẽ lẫn vào v20 và khó quay lại. Đề xuất: commit v20 trên `Dev` rồi mới làm giai đoạn 1.
+1. Block thêm tự do, ID tự cấp; block có sẵn giữ ID cũ.
+2. Khoá MM Param Gain, Pre EQ, Post Gain, Sub Gain như mục 4.2. Pre Gain không khoá.
+3. Đổi sơ đồ bằng nút Apply, không đổi ngay khi nối dây.
+4. Sơ đồ mặc định chia main và sub sau Pre Gain. Preset cũ giữ điểm chia cũ.
+5. Bỏ kéo thứ tự chuỗi; ba tab Main, Left Right, Sub Out gộp vào Schematic.
+6. TFT chỉ sửa block có sẵn.
+7. Slot do bản mới lưu không cần đọc được bằng v20.

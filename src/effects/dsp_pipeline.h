@@ -2,7 +2,10 @@
  * @file dsp_pipeline.h
  * @brief DSP Pipeline orchestrator — manages all modules in processing order
  *
- * Chain order (index = processing order, [mask bit] = bit in the persisted/reported enable mask):
+ * What runs is an effect graph (dsp_graph.h) of built-in blocks, which are members of this class, and of blocks the user
+ * added, which live on the heap (dsp_blocks.h).
+ *
+ * Built-in main blocks in factory order ([mask bit] = bit in the persisted/reported enable mask):
  *  [00] MM Param Gain      [bit 0]
  *  [01] Pre EQ             [bit 1]
  *  [02] Pre Gain           [bit 2]
@@ -40,6 +43,7 @@
 #include "leftrighteq.h"
 #include "dsp_split_cfg.h"
 #include "dsp_graph.h"
+#include <mutex>
 #include <string.h>
 
 struct SharedScratchpad {
@@ -67,7 +71,6 @@ struct DspFrame {
     // Fixed when the block enters: a later reorder does not touch a block in flight
     const GraphProgram* prog = nullptr;
     uint64_t maskA = 0, maskB = 0;          // steps of stage A (core 0) and stage B (core 1, one frame later)
-    uint32_t resA = 0, resB = 0;            // what those steps keep state in: bit n = module ID n, bit 0 = sub delay line
     size_t   n = 0;
 #ifdef USING_SUB_OUT
     int      subDelay = 0;
@@ -91,7 +94,7 @@ public:
     void planStages(DspFrame& f, size_t numSamples);
     void runStageA(DspFrame& f);            // core 0
     void runStageB(DspFrame& f);            // core 1
-    static bool stagesShareModule(const DspFrame& next, const DspFrame& pending) { return (next.resA & pending.resB) != 0; }
+    static bool stagesShareModule(const DspFrame& next, const DspFrame& pending);
     void rebalance(size_t numSamples);      // move the split so both cores get a similar load
     bool takeGuardReset();                  // true: stage B saw NaN/Inf, state has now been cleared
     // k = main modules on core 0, j = sub modules on core 0. k = 0: both automatic (default).
@@ -139,13 +142,13 @@ public:
     // Peak |sample| seen since the last call (post-chain, pre-DAC). Values > 1.0 will be hard-clipped.
     float    takePeak()           { float p = _peak; _peak = 0.0f; return p; }
 
+    /** Built-in or added block; nullptr: there is none with this ID. An added block can be removed at any time: see graphLock(). */
     DspModule* getModuleById(uint8_t moduleId) const;
 
 #ifdef USING_SUB_OUT
     // ── Sub-out chain ─────────────────────────────────────────────────────────
     // Independent of _chain[] (so DSP_MODULE_COUNT and the preset enable mask are unchanged).
-    // Signal flow:  mono tap (L+R)/2 taken in processFrame() after chain slots [0] MM Param Gain and [1] Pre EQ
-    //               (tap = mono mix right after MM Param Gain + Pre EQ; independent of the rest of the main chain)
+    // Signal flow of the factory graph:  mono tap (L+R)/2 after MM Param Gain, Pre EQ and Pre Gain
     //               -> SubDynamicBass -> SubVirtualBass -> SubEQ (holds the low-pass) -> SubDynamicEQ -> ISF 2 -> SubDRC -> SubGain
     // ISF 2 moved here from the main chain (same class, same MODULE_ID_ISF_2, same ISF commands; its presets
     // are still stored in PresetData::isf2). Its enable flag is bit 6 of the sub mask.
@@ -182,25 +185,53 @@ public:
     // What runs is a drawing of blocks and wires. Core 0 checks and compiles a new one, the audio task takes it over:
     //   prepareGraph() (any task) -> useGraph() (audio task) -> serviceGraph() switches once the output is silent.
     // While graphBusy() the audio task keeps the output faded out, so a change is not heard as a click.
-    struct GraphUpdate { DspGraph graph; GraphProgram prog; };      // about 2 KB: allocate it on the heap
-    /** Compile u.graph into u.prog. Touches nothing that is running. */
+    // Blocks that a graph adds are created by prepareGraph(). Blocks it no longer has are put aside by useGraph() and
+    // deleted by freeRetired() when no frame can use them any more: the audio task never allocates and never frees.
+
+    /** Held by the tasks of core 0 from prepareGraph() to useGraph(), and while they use added blocks (state report,
+     *  meters, presets). A queued command does not need it: it looks its block up when it runs. The audio task never takes it. */
+    std::recursive_mutex& graphLock() { return _graphLock; }
+
+    struct GraphUpdate {                                            // about 3 KB: allocate it on the heap
+        DspGraph     graph;
+        GraphProgram prog;
+        DspModule*   fresh = nullptr;                               // blocks made by prepareGraph() that useGraph() has not taken yet
+        GraphUpdate() = default;
+        GraphUpdate(const GraphUpdate&) = delete;
+        GraphUpdate& operator=(const GraphUpdate&) = delete;
+        ~GraphUpdate() { dropFresh(); }
+        void dropFresh();
+    };
+    /** Compile u.graph into u.prog and create the blocks that do not exist yet. Touches nothing that is running. */
     GraphResult prepareGraph(GraphUpdate& u) const;
-    /** Audio task, between blocks. `u` must have been accepted by prepareGraph(). */
-    void     useGraph(const GraphUpdate& u);
+    /** Audio task, between blocks. `u` must have been accepted by prepareGraph(), with no other graph in between. A built-in
+     *  block that was not in the last graph gets its factory values, like a new one. */
+    void     useGraph(GraphUpdate& u);
+    /** Core 0, holding graphLock(): delete the blocks that were removed, as far as they are no longer in use. */
+    void     freeRetired();
     /** Audio task, every block before processing, stage A idle. `silent`: the block written next is silent. */
     void     serviceGraph(bool silent);
-    bool     graphBusy() const { return _graphPending || _settle > 0 || _wantSilence; }
+    bool     graphBusy() const { return _next != _active || _settle > 0 || _wantSilence; }
     /** Any task: fade out ahead of a useGraph() that comes together with other changes (preset load). useGraph() ends it. */
     void     requestSilence()  { _isSilent = false; _wantSilence = true; }
     bool     isSilent() const  { return _isSilent; }
     bool     isRunning(const GraphUpdate& u) const { return memcmp(&u.prog, &_prog[_active], sizeof(GraphProgram)) == 0; }
-    /** The graph asked for last (the switch may still be waiting for silence). nullptr: no memory for it at start. */
+    /** The graph asked for last (the switch may still be waiting for silence). nullptr: no memory for it at start.
+     *  Other tasks than the audio task: hold graphLock(). */
     const DspGraph* getGraph() const { return _graph; }
-    void     factoryGraph(DspGraph& g) const;
-
-    // Chain order: only for a graph that is still two plain chains with every module in them. MM Param Gain, Pre EQ and
-    // Pre Gain at the head, Post Gain and Sub Gain at the end are locked; `ids` are the modules in between.
+    /** Does the block work on the sound: switched on, connected, and not on the way to a sub output that is off?
+     *  In the graph asked for last. Core 0, holding graphLock(). */
+    bool     runs(const DspModule& m) const;
+    /** What the block needed when it ran last, in 0.1 % of one core. */
+    uint16_t getLoad(const DspModule& m) const;
+    /** The blocks that are wired up, in the order they run (at most GRAPH_MAX_MODULES); sub: those that only the sub needs.
+     *  Core 0, holding graphLock(). */
+    size_t   getLane(bool sub, DspModule** m) const;
+    // Chain order: only for a graph that is still two plain chains with every built-in block in them. MM Param Gain, Pre EQ
+    // and Pre Gain at the head, Post Gain and Sub Gain at the end are locked; `ids` are the modules in between.
     static const size_t CHAIN_FIXED_HEAD = 3;
+    /** `tap`: after how many main blocks the sub leaves the main path. */
+    void     factoryGraph(DspGraph& g, size_t tap = CHAIN_FIXED_HEAD) const;
     /** All module IDs in processing order (CHAIN_LENGTH and SUB_CHAIN_LENGTH entries). false: not two plain chains. */
     bool     getChains(const DspGraph& g, uint8_t* mainIds, uint8_t* subIds) const;
     /** IDs of the movable modules; returns how many, 0 = not two plain chains. */
@@ -223,6 +254,7 @@ private:
     // DSP_MODULE_COUNT (config.h) stays 15 = all modules; with USING_SUB_OUT ISF 2 runs in the sub chain instead.
     static const size_t CHAIN_LENGTH = PIPELINE_MAIN_COUNT;
 
+    bool readChains(const DspGraph& g, uint8_t* mainIds, uint8_t* subIds, size_t& tap) const;
     void swapGraph();                                        // the prepared program takes over
     void resetModules(uint8_t use);                          // GRAPH_USE_MAIN: all on the main path, GRAPH_USE_SUB: sub only
     void runSteps(const GraphProgram& p, uint64_t mask, float* const* buf, size_t numSamples, SharedScratchpad* pad, int subDelay);
@@ -240,9 +272,9 @@ private:
     size_t   _fixedSplit = 0;
     size_t   _subSplit      = 0;            // sub modules on core 0
     size_t   _fixedSubSplit = 0;
-    float    _cycPerSample = 0.0f;          // CPU cycles available per sample frame
     bool     _guardPending = false;
 #endif
+    float    _cycPerSample = 0.0f;          // CPU cycles one core has per sample frame
 
     VolumeControl           _mmparamGain;   // [00]
     VolumeControl           _preGain;       // [01]
@@ -266,9 +298,13 @@ private:
     DspGraph*    _graph = nullptr;          // allocated by init(): static RAM is nearly full on the classic ESP32
     GraphProgram _prog[2] = {};             // [_active] is in use, the other one is free once the block in flight is out
     volatile uint8_t _active = 0;
-    volatile bool _graphPending = false;    // the program that is not active waits for its turn
+    volatile uint8_t _next = 0;             // program of the graph asked for last; not _active: it waits for silence
     volatile int  _settle = 0;              // frames to stay silent after a switch: old audio in delay lines and core 1's block
     volatile bool _wantSilence = false, _isSilent = false;
+    DspModule*   _added = nullptr;          // blocks the user added, changed by useGraph() only
+    DspModule*   _retired = nullptr;        // removed ones that wait for freeRetired()
+    int32_t      _rate = DSP_SAMPLE_RATE_DEFAULT;
+    std::recursive_mutex _graphLock;
 #if GRAPH_MAX_BUFFERS > 1
     float __attribute__((aligned(16))) _buf[GRAPH_MAX_BUFFERS - 1][DSP_FRAME_SAMPLES];   // one core: buffers after `samples`
 #endif

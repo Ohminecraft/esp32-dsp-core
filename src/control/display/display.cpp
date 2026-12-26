@@ -356,25 +356,6 @@ float Display::getParamValue(NavEntry nav, uint8_t idx) {
     return 0.0f;
 }
 
-struct DisplayToneCtx { MainMenuParam mm; float maxRange; };
-
-// Runs on the audio task right after a preset was applied (same job).
-static void applyDisplayTone(void* c, DspPipeline& pl) {
-    const DisplayToneCtx& t = *static_cast<DisplayToneCtx*>(c);
-    VolumeControl& pre = pl.getMMParamGain();
-    float db = -64.0f + t.mm.vol * 64.0f / 32.0f;
-    pre.setGainDb(FLOAT_TO_DB_Q8(db));
-    pre.setMute(t.mm.vol <= 0);
-    ParametricEQ& preEq = pl.getPreEq();
-    const int8_t toneParams[3] = { t.mm.bass, t.mm.mid, t.mm.treble };
-    for (uint8_t i = 0; i < 3; i++) {
-        EQFilterParams p = preEq.getBandParams(i);
-        float gainDb = ((float)toneParams[i] / 100.0f) * (t.maxRange * 2.0f) - t.maxRange;
-        p.gain = FLOAT_TO_DB_Q8(gainDb);
-        preEq.setBand(i, p);
-    }
-}
-
 // UI edits must not touch live DSP state from the display task: run them on the audio task.
 void Display::setParamValue(NavEntry nav, uint8_t idx, float val, UiParam* param) {
     if (!_pipeline) return;
@@ -577,20 +558,7 @@ void Display::setPipeline(DspPipeline* pipeline, PresetManager* presetMgr) {
     _mmparam.bass = constrain(_mmparam.bass, 0, 100);
     _mmparam.mid = constrain(_mmparam.mid, 0, 100);
     _mmparam.treble = constrain(_mmparam.treble, 0, 100);
-    if (_pipeline) {
-        VolumeControl& pre = _pipeline->getMMParamGain();
-        float db = -64.0f + _mmparam.vol * 64.0f / 32.0f;
-        pre.setGainDb(FLOAT_TO_DB_Q8(db));
-        pre.setMute(_mmparam.vol <= 0);
-        ParametricEQ& preEq = _pipeline->getPreEq();
-        const int8_t toneParams[3] = { _mmparam.bass, _mmparam.mid, _mmparam.treble };
-        for (uint8_t i = 0; i < 3; i++) {
-            EQFilterParams p = preEq.getBandParams(i);
-            float gainDb = ((float)toneParams[i] / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
-            p.gain = FLOAT_TO_DB_Q8(gainDb);
-            preEq.setBand(i, p);
-        }
-    }
+    if (_pipeline) applyMainMenuParam(&_mmparam, *_pipeline);
 }
 
 void Display::setSettings(SettingsManager* settingsMgr) {
@@ -1092,9 +1060,9 @@ void Display::handleEncoder(EncoderEvent enc) {
                     int8_t oldSlot = (int8_t) _presetTargetSlot;
                     _presetTargetSlot = _focusIdx;
                     // Preset + menu volume/tone override are applied together, as one job on the audio task.
-                    DisplayToneCtx tone{ _mmparam, _maxRangeParam };
-                    _presetMgr->loadPreset(_presetTargetSlot, *_pipeline, &applyDisplayTone, &tone);
-                    _presetMgr->saveCurrentSlotIndex(_presetTargetSlot);
+                    MainMenuParam menu = _mmparam;
+                    if (_presetMgr->loadPreset(_presetTargetSlot, *_pipeline, &applyMainMenuParam, &menu))
+                        _presetMgr->saveCurrentSlotIndex(_presetTargetSlot);
 
                     // Preset sweep: old slot exit → new slot entry
                     if (oldSlot != (int8_t)_focusIdx) {

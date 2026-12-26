@@ -85,6 +85,8 @@ export const CMD = {
     SET_GRAPH:    0x5B,        // app -> device: one frame, empty = factory graph; ACK 0 = accepted, [1][error][block] = refused
     GET_GRAPH:    0x5C,        // app -> device: no payload
     REPORT_GRAPH: 0x5D,        // device -> app: one frame
+    GET_BLOCKS:    0x5E,       // app -> device: no payload
+    REPORT_BLOCKS: 0x5F,       // device -> app: [index][count] and up to 12 x [ID][type][flags: 1 = on, 2 = running][load u16, 0.1 % of one core]
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };

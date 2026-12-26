@@ -1,6 +1,11 @@
 /**
  * @file preset_manager.h
  * @brief NVS-based preset storage — save/load DSP configurations
+ *
+ * A slot is one namespace of the partition "nvs2" with one key, "preset": the effect graph and one record per block in it.
+ *   [version][0][CRC-16 of the rest][length of the graph u16][graph, see graphPack()][block records, see dsp_blocks.h]
+ * Slots of older firmware (preset_v20.h) are read too; saving over one replaces it. While an old slot and the new key are
+ * both there, older firmware was on the board in between: what the user saved with it counts.
  */
 
 #ifndef PRESET_MANAGER_H
@@ -14,11 +19,6 @@
 
 extern volatile bool g_inNvsSaving;
 
-struct PresetData;   // defined in preset_manager.cpp
-#ifdef USING_SUB_OUT
-struct SubPresetData; // sub-out chain, stored under its own NVS key (preset_manager.cpp)
-#endif
-
 /** Optional hook executed inside the same audio-task job right after a preset is applied. */
 typedef void (*PresetPostApplyFn)(void* ctx, DspPipeline& pipeline);
 
@@ -28,6 +28,11 @@ struct MainMenuParam {
     int8_t mid;
     int8_t treble;
 };
+#define MENU_TONE_RANGE_DB 16.0f        // bass, mid, treble: 0..100 = -16..+16 dB
+
+/** Volume and tone of the TFT menu, laid over a preset: MM Param Gain and the gains of the first three Pre EQ bands.
+ *  `mm` = MainMenuParam (a PresetPostApplyFn). Only for builds with a TFT: without one nobody can change these values. */
+void applyMainMenuParam(void* mm, DspPipeline& pl);
 
 class PresetManager {
 public:
@@ -42,24 +47,22 @@ public:
     bool savePreset(uint8_t slot, DspPipeline& pipeline);
 
     /**
-     * Load preset from NVS slot into pipeline.
+     * Load preset from NVS slot into pipeline. A slot nobody saved gives the factory settings.
      * @param slot 0..MAX_PRESET_SLOTS-1
      * @param pipeline Reference to the DSP pipeline to load into
-     * @return true if load was successful, false otherwise
+     * @return false: no such slot, or no memory; nothing changed
      */
     bool loadPreset(uint8_t slot, DspPipeline& pipeline,
-                    PresetPostApplyFn post = nullptr, void* postCtx = nullptr,
-                    bool viaQueue = true);
+                    PresetPostApplyFn post = nullptr, void* postCtx = nullptr) { return load(slot, pipeline, post, postCtx, true); }
+
+    /**
+     * While the audio task is parked: make the pipeline ready for another sample rate and load the current slot again.
+     * Commands that come in meanwhile wait.
+     */
+    void reinit(DspPipeline& pipeline, int32_t sampleRate, int32_t numChannels);
 
     /** Route live-DSP mutations through the Core0->audio-task queue (see audio_cmd_queue.h). */
     void setAudioQueue(AudioCmdQueue* q) { _aq = q; }
-
-    /**
-     * Check if a preset slot has saved data.
-     * @param slot 0..MAX_PRESET_SLOTS-1
-     * @return true if the slot has saved data, false otherwise
-     */
-    bool hasPreset(uint8_t slot);
 
     /**
      * Save the current preset slot index.
@@ -102,22 +105,12 @@ private:
     uint8_t currentpresetidx = 0;
     AudioCmdQueue* _aq = nullptr;
 
-    bool readSlot(uint8_t slot, PresetData& pd);                  // NVS only
-    size_t readKey(uint8_t slot, const char* name, uint8_t* out, size_t cap);   // NVS only; 0 = not there (or longer than cap)
-    /** Effect graph of a slot, checked and compiled: key "graph", or for slots of older firmware "order" / "suborder"
-     *  (module IDs of the movable slots), or else the factory graph. NVS only. */
-    bool readGraph(uint8_t slot, const DspPipeline& pipeline, DspPipeline::GraphUpdate& u);
-
-    void applyPresetData(const PresetData& pd, DspPipeline& pl);  // live DSP only
-
-#ifdef USING_SUB_OUT
-    bool readSub(uint8_t slot, SubPresetData& sd);               // NVS only (Core 0)
-    static void captureSub(SubPresetData& sd, DspPipeline& pl);  // snapshot of the sub chain
-    static void applySub(const SubPresetData& sd, DspPipeline& pl);  // live DSP only (audio task)
-    static void applySubNone(DspPipeline& pl);                    // slot without sub data: whole sub chain back to factory defaults
-#endif
+    /** Run f() on the audio task between two blocks, or (viaQueue = false, while it is parked) here. */
+    template <class F> void onAudio(F& f, bool viaQueue) { if (viaQueue && _aq) _aq->runSync(f); else f(); }
+    bool   load(uint8_t slot, DspPipeline& pipeline, PresetPostApplyFn post, void* postCtx, bool viaQueue);
+    /** Check, compile and create what the graph of a preset needs. If need be: without the blocks in use now, or the factory graph. */
+    bool   prepare(DspPipeline& pl, DspPipeline::GraphUpdate& u, uint8_t slot, bool viaQueue);
     String getSlotKey(uint8_t slot);
-    void saveDefault(uint8_t slot);
 };
 
 #endif // PRESET_MANAGER_H

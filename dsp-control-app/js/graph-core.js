@@ -3,18 +3,24 @@
  * @brief The effect graph on the app's side: block names, transfer format (src/control/graph_cmd.h, dsp_graph.h) and edits.
  *        No DOM. Whether a graph is allowed is decided by the device alone; it answers with an error and a block.
  *
- * Graph: { nodes: [{ id, kind, x, y }], wires: [{ src, dst, pin, invert, gain }] }   kind = module ID or graphCore.KIND.*
+ * Graph: { nodes: [{ id, kind, x, y, num }], wires: [{ src, dst, pin, invert, gain }] }
+ *   id:   address of the block in every command. Built-in blocks have their MODULE.* ID, added ones a free one from 0x20 on.
+ *   kind: what it does, graphCore.TYPE.* or KIND.*
+ *   num:  the 3 of "eq3"; 0 for built-in blocks
  */
 
 import { CMD, MODULE, buildFrame } from './protocol.js';
 
 export const graphCore = (() => {
 const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84 };
-const VERSION = 1, FRAME_DATA = 60;
-const MAX_NODES = 32, MAX_WIRES = 40;
+const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, VIRTUAL_BASS: 6, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10 };
+const VERSION = 2, FRAME_DATA = 60;
+const MAX_NODES = 48, MAX_WIRES = 64;
+const ADDED = 0x20, PORT = 0x80, MONO_ID = 0x83;        // first ID of added blocks, of ports, of the Mono blocks
+const COLUMN = 10, ROW = 4;                             // spacing of blocks in the drawing
 
-const NAMES = {
-    in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB, mix: KIND.MIXER, mono: KIND.MONO,
+// Built-in blocks: name -> ID
+const BUILT_IN = {
     menu_gain: MODULE.MMPARAMGAIN, pre_eq: MODULE.PRE_EQ, pre_gain: MODULE.PRE_GAIN, comp: MODULE.COMPANDER,
     exciter: MODULE.EXCITER, dynbass: MODULE.DYNAMIC_BASS, vbass: MODULE.VIRTUAL_BASS, dyneq: MODULE.DYNAMIC_EQ,
     isf1: MODULE.ISF_1, isf2: MODULE.ISF_2, eq1: MODULE.EQ_DSP_1, eq2: MODULE.EQ_DSP_2, lreq: MODULE.LEFTRIGHT_EQ,
@@ -22,54 +28,75 @@ const NAMES = {
     'sub.dynbass': MODULE.SUB_DYNAMIC_BASS, 'sub.vbass': MODULE.SUB_VIRTUAL_BASS, 'sub.eq': MODULE.SUB_EQ,
     'sub.dyneq': MODULE.SUB_DYNAMIC_EQ, 'sub.drc': MODULE.SUB_DRC, sub: MODULE.SUB_GAIN
 };
+// Added blocks are called by type and number, eq3 or drc2: name -> [type, number of the first one]
+const TYPES = {
+    gain: [TYPE.VOLUME, 1], eq: [TYPE.EQ, 3], comp: [TYPE.COMPANDER, 2], exciter: [TYPE.EXCITER, 2], dynbass: [TYPE.DYNAMIC_BASS, 2],
+    vbass: [TYPE.VIRTUAL_BASS, 2], dyneq: [TYPE.DYNAMIC_EQ, 2], isf: [TYPE.ISF, 3], lreq: [TYPE.LEFTRIGHT_EQ, 2], drc: [TYPE.DRC, 2],
+    mono: [KIND.MONO, 2]
+};
+const PORTS = { in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB, mix: KIND.MIXER };
 const ALIASES = { 'sub.isf': 'isf2', input: 'in', output: 'out' };
-const SUB_ONLY = new Set([KIND.OUT_SUB, KIND.MONO, MODULE.SUB_DYNAMIC_BASS, MODULE.SUB_VIRTUAL_BASS, MODULE.SUB_EQ,
-                          MODULE.SUB_DYNAMIC_EQ, MODULE.SUB_DRC, MODULE.SUB_GAIN]);
 // Blocks that keep their place; they cannot be taken out
 const FIXED = new Set([KIND.IN, KIND.OUT, KIND.OUT_SUB, MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.POST_GAIN, MODULE.SUB_GAIN]);
 
-const isModule = (kind) => kind < 0x80;
+const isPort  = (n) => n.kind >= PORT;
+const isAdded = (id) => id >= ADDED && id < PORT;
+const isFixed = (n) => FIXED.has(isPort(n) ? n.kind : n.id);
+const hasSub  = (g) => g.nodes.some(n => n.kind === KIND.OUT_SUB);
+const keyOf   = (table, test) => Object.keys(table).find(k => test(table[k]));
+
+/** Type of a built-in block, by its name: eq2, pre_eq and sub.eq are an eq. */
+const typeName = (name) => name.replace(/^(sub\.|\w+_)/, '').replace(/\d$/, '');
+/** Only there in a firmware with a sub output. */
+const ofSub = (name) => /^(sub|mono|out_sub)/.test(name);
 
 // GraphError of the firmware
 const ERRORS = {
     1: () => 'too many blocks or wires',
-    2: (b) => `${b}: unknown block`,
-    3: (b) => `${b}: not in this firmware, or used twice`,
+    2: (b) => `${b}: a block of its kind cannot have this ID, or it is there twice`,
+    3: (b) => `${b}: not in this firmware`,
     4: () => 'in, out and out_sub must be there once each',
     5: () => 'a wire leads to a block that does not exist',
     6: (b) => `${b}: two wires on one input`,
     7: (b) => `${b}: nothing is connected to its input`,
     8: (b) => `${b}: loop`,
     9: (b) => `${b}: fixed block, not in its place (in > menu_gain > pre_eq, post_gain > out, sub > out_sub)`,
-    10: () => 'one mono block must be between the main path and out_sub',
+    10: () => 'the sub leaves the main path at several places: lead them through one mono block',
     11: () => 'this firmware has no mixers or parallel branches',
     12: () => 'too many blocks for one pass',
     13: () => 'the transfer was damaged, try again',
-    14: () => 'not enough memory on the device'
+    14: (b) => `${b}: not enough memory on the device`
 };
 
 // ─── Names ───────────────────────────────────────────────────────────────────
 
-function nameOfKind(kind) { return Object.keys(NAMES).find(n => NAMES[n] === kind) || `0x${kind.toString(16)}`; }
+function plainName(n) {
+    const own = isPort(n) ? keyOf(PORTS, k => k === n.kind) : keyOf(BUILT_IN, id => id === n.id);
+    return own || (keyOf(TYPES, t => t[0] === n.kind) || 'block') + (n.num || '');
+}
 
-/** Name of a block. The second mono or mixer is called mono2, mix2, ... */
+/** Name of a block, another one for each: with its ID if the number is missing or taken, eq3_x25. */
 function nameOf(g, id) {
     const n = g.nodes.find(b => b.id === id);
-    if (!n) return `block ${id}`;
-    if (isModule(n.kind)) return nameOfKind(n.kind);
-    const i = g.nodes.filter(b => b.kind === n.kind).indexOf(n);
-    return nameOfKind(n.kind) + (i > 0 ? i + 1 : '');
+    if (!n) return `block 0x${id.toString(16)}`;
+    const name = plainName(n);
+    const taken = isAdded(id) && (!n.num || BUILT_IN[name] !== undefined) || g.nodes.some(b => b !== n && plainName(b) === name);
+    return taken ? `${name}_x${id.toString(16)}` : name;
 }
 
 /** Block with this name in the graph, or undefined. */
 function find(g, name) {
-    const s = String(name).toLowerCase();
-    const want = ALIASES[s] || s;
+    const want = ALIASES[name] || name;
     return g.nodes.find(n => nameOf(g, n.id) === want);
 }
 
-/** Kind for a block name that need not be in the graph, or undefined. */
-function kindOf(name) { const s = String(name).toLowerCase(); return NAMES[ALIASES[s] || s]; }
+/** What a name can stand for: { id } of a port or a built-in block, { kind, first, num } of a type, or both (drc). Else undefined. */
+function meaningOf(name) {
+    const s = ALIASES[name] || name, id = PORTS[s] ?? BUILT_IN[s];
+    const m = s.match(/^([a-z]+)([1-9]\d{0,2})?$/), t = m && TYPES[m[1]], num = m && m[2] ? Number(m[2]) : undefined;
+    const type = t && !(num < t[1] || num > 255) && { kind: t[0], first: t[1], num };
+    return id !== undefined || type ? { id, ...type } : undefined;
+}
 
 // ─── Transfer format ─────────────────────────────────────────────────────────
 
@@ -85,7 +112,7 @@ function crc16(b) {                             // CRC-16/CCITT without the CRC 
 
 function pack(g) {
     const b = [VERSION, g.nodes.length, g.wires.length, 0, 0, 0, 0, 0];
-    for (const n of g.nodes) b.push(n.id, n.kind, n.x, n.y);
+    for (const n of g.nodes) b.push(n.id, n.kind, n.x, n.y, n.num);
     for (const w of g.wires) {
         const q = Math.round(w.gain * 256) & 0xFFFF;
         b.push(w.src, w.dst, w.pin | (w.invert ? 0x80 : 0), q & 0xFF, q >> 8);
@@ -97,11 +124,11 @@ function pack(g) {
 
 /** null: damaged, or another version. */
 function unpack(b) {
-    if (b.length < 8 || b[0] !== VERSION || b[1] > MAX_NODES || b[2] > MAX_WIRES || b.length !== 8 + 4 * b[1] + 5 * b[2]) return null;
+    if (b.length < 8 || b[0] !== VERSION || b[1] > MAX_NODES || b[2] > MAX_WIRES || b.length !== 8 + 5 * b[1] + 5 * b[2]) return null;
     if (crc16(b) !== (b[6] | (b[7] << 8))) return null;
     const g = { nodes: [], wires: [] };
     let o = 8;
-    for (let i = 0; i < b[1]; i++, o += 4) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3] });
+    for (let i = 0; i < b[1]; i++, o += 5) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3], num: b[o + 4] });
     for (let i = 0; i < b[2]; i++, o += 5)
         g.wires.push({ src: b[o], dst: b[o + 1], pin: b[o + 2] & 0x7F, invert: b[o + 2] >> 7, gain: (((b[o + 3] | (b[o + 4] << 8)) << 16) >> 16) / 256 });
     return g;
@@ -144,7 +171,7 @@ function errorText(g, ack) {
 // ─── Edits: change `g`, return nothing, throw an Error with a readable text ──
 
 const refuse = (msg) => { throw new Error(msg); };
-const need = (g, name) => find(g, name) || refuse(kindOf(name) === undefined ? `unknown block "${name}"` : `${name} is not in the graph (graph add ${name})`);
+const need = (g, name) => find(g, name) || refuse(meaningOf(name) === undefined ? `unknown block "${name}"` : `${name} is not in the graph (graph add ${name})`);
 const inputOf = (g, id) => g.wires.find(w => w.dst === id);
 
 /** Wire a -> b. It replaces the wire that was on the input of b. */
@@ -165,48 +192,81 @@ function cut(g, a, b) {
     g.wires.splice(i, 1);
 }
 
-/** New block; with `before` it goes into the wire that leads there. */
-function add(g, name, before) {
-    const kind = kindOf(name);
-    if (kind === undefined) refuse(`unknown block "${name}"`);
-    if (kind === KIND.MIXER) refuse('this firmware has no mixers');
-    if (kind !== KIND.MONO && g.nodes.some(n => n.kind === kind)) refuse(`${nameOfKind(kind)} is in the graph already`);
-    if (SUB_ONLY.has(kind) && !g.nodes.some(n => n.kind === KIND.OUT_SUB)) refuse('this firmware has no sub output (USING_SUB_OUT)');
+/** A block for `name`: a built-in one, or a new one of a type. An unused built-in block of the type comes first, it needs no memory.
+ *  `device`: the graph in use. A new block gets none of its IDs, otherwise the device would take it for the old one. */
+function newBlock(g, name, device) {
+    const own = ALIASES[name] || name, what = meaningOf(own);
+    if (!what) refuse(`unknown block "${name}"`);
+    if (what.id === KIND.MIXER) refuse('this firmware has no mixers');
+    if (!hasSub(g) && ofSub(own)) refuse('this firmware has no sub output (USING_SUB_OUT)');
     if (g.nodes.length >= MAX_NODES) refuse('too many blocks');
-    let id = 0;
-    while (g.nodes.some(n => n.id === id)) id++;
-    const node = { id, kind, x: 4, y: 0 };
+    const has = (id) => g.nodes.some(n => n.id === id);
+
+    // A built-in block: by its name, or a free one of the type (never one of the sub's)
+    const spare = BUILT_IN[own] !== undefined ? own : what.num ? undefined
+                : Object.keys(BUILT_IN).find(k => k.replace(/\d$/, '') === own && !has(BUILT_IN[k]));
+    if (spare && !has(BUILT_IN[spare])) return { id: BUILT_IN[spare], kind: TYPES[typeName(spare)]?.[0] ?? TYPE.VOLUME, num: 0 };
+    if (what.kind === undefined || (what.num && find(g, own))) refuse(`${name} is in the graph already`);
+
+    const mono = what.kind === KIND.MONO;
+    const taken = (num) => g.nodes.some(n => n.kind === what.kind && n.id >= ADDED && n.num === num);
+    let id = mono ? MONO_ID : ADDED;
+    while (has(id) || (!mono && device?.nodes.some(n => n.id === id))) id++;
+    if (!mono && id >= PORT) refuse('too many blocks');
+    let num = what.num ?? (mono && !taken(0) ? 0 : what.first);
+    if (!what.num) while (taken(num)) num++;
+    return { id, kind: what.kind, num };
+}
+
+/** Into the wire that leads to `before`, or next to the others without a wire. */
+function insert(g, node, before) {
     if (before === undefined) {
-        while (g.nodes.some(n => n.x === node.x && n.y === node.y)) node.y++;
+        Object.assign(node, { x: 4 * COLUMN, y: 0 });
+        while (g.nodes.some(n => n.x === node.x && n.y === node.y)) node.y += ROW;
     } else {
         const d = need(g, before);
         if (d.kind === KIND.IN) refuse(`${before} has no input`);
         const w = inputOf(g, d.id);
         if (!w) refuse(`nothing is connected to ${before}`);
         Object.assign(node, { x: d.x, y: d.y });
-        g.nodes.forEach(n => { if (n.x === node.x && n.y >= node.y && n.y < 255) n.y++; });
-        g.wires.push({ ...w, src: id });         // new -> before keeps pin and gain of the old wire
-        Object.assign(w, { dst: id, pin: 0, invert: 0, gain: 0 });
+        g.nodes.forEach(n => { if (n.x === node.x && n.y >= node.y) n.y = Math.min(255, n.y + ROW); });
+        g.wires.push({ ...w, src: node.id });    // new -> before keeps pin and gain of the old wire
+        Object.assign(w, { dst: node.id, pin: 0, invert: 0, gain: 0 });
     }
     g.nodes.push(node);
+}
+
+/** New block, see newBlock() and insert(). Returns its name. */
+function add(g, name, before, device) {
+    const node = newBlock(g, name, device);
+    insert(g, node, before);
+    return nameOf(g, node.id);
+}
+
+/** Take a block to another place, with its settings. */
+function move(g, name, before) {
+    const n = need(g, name);
+    if (n === need(g, before)) refuse(`${name} cannot be moved before itself`);
+    remove(g, name);
+    insert(g, n, before);
 }
 
 /** Take a block out and close the gap. */
 function remove(g, name) {
     const n = need(g, name);
-    if (FIXED.has(n.kind)) refuse(`${name} is fixed`);
+    if (isFixed(n)) refuse(`${name} is fixed`);
     const w = inputOf(g, n.id);
     g.wires = g.wires.filter(v => v.dst !== n.id && (w || v.src !== n.id));
     g.wires.forEach(v => { if (v.src === n.id) v.src = w.src; });
     g.nodes = g.nodes.filter(b => b !== n);
-    g.nodes.forEach(b => { if (b.x === n.x && b.y > n.y) b.y--; });
+    g.nodes.forEach(b => { if (b.x === n.x && b.y > n.y) b.y = Math.max(0, b.y - ROW); });
 }
 
 // ─── Text ────────────────────────────────────────────────────────────────────
 
 /** Lines for the CLI: both paths read back from their output, and the blocks that are on none. */
 function describe(g) {
-    const label = (n) => (FIXED.has(n.kind) && isModule(n.kind) ? `[${nameOf(g, n.id)}]` : nameOf(g, n.id));
+    const label = (n) => (isFixed(n) && !isPort(n) ? `[${nameOf(g, n.id)}]` : nameOf(g, n.id));
     const used = new Set();
     const path = (end) => {
         const names = [], here = new Set();
@@ -227,15 +287,18 @@ function describe(g) {
     const out = g.nodes.find(n => n.kind === KIND.OUT), outSub = g.nodes.find(n => n.kind === KIND.OUT_SUB);
     if (out) lines.push('main: ' + path(out));
     if (outSub) lines.push('sub: ' + path(outSub));
-    const rest = Object.keys(NAMES).filter(k => isModule(NAMES[k]) && (outSub || !SUB_ONLY.has(NAMES[k])) &&
-        ![...used].some(n => n.kind === NAMES[k]));
-    g.nodes.forEach(n => { if (!isModule(n.kind) && !used.has(n)) rest.push(nameOf(g, n.id)); });
+    const rest = Object.keys(BUILT_IN).filter(k => (outSub || !ofSub(k)) && ![...used].some(n => n.id === BUILT_IN[k]));
+    g.nodes.forEach(n => { if ((isPort(n) || isAdded(n.id)) && !used.has(n)) rest.push(nameOf(g, n.id)); });
     if (rest.length) lines.push('not used: ' + rest.join(', '));
     return lines;
 }
 
-const blockNames = () => Object.keys(NAMES).filter(n => NAMES[n] !== KIND.MIXER);
+/** Names of the blocks in a graph. */
+const blockNames = (g) => g.nodes.map(n => nameOf(g, n.id));
+/** What add() takes: every type, and the built-in blocks that are not in the graph. */
+const addNames = (g) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(k => !TYPES[k] && !g.nodes.some(n => n.id === BUILT_IN[k]))]
+    .filter(k => hasSub(g) || !ofSub(k));
 
-return { KIND, nameOf, find, kindOf, isModule, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
-         connect, cut, add, remove, describe, blockNames };
+return { TYPE, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
+         connect, cut, add, move, remove, describe, blockNames, addNames };
 })();

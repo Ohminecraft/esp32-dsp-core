@@ -79,6 +79,7 @@ export function watchCliFrame(frame) { if (dbgCli) dbgCli.onFrame(frame); }
 
 /** Called for every frame; returns true when the frame belonged to the log / CLI only. */
 export function handleDebugFrame(frame) {
+    if (frame.cmd === CMD.REPORT_GRAPH || frame.cmd === CMD.REPORT_BLOCKS) return true;     // watchCliFrame() has read it
     if (frame.cmd !== CMD.LOG_DATA && frame.cmd !== CMD.SYS_REPORT) return false;
     if (!dbg.present) {
         dbg.present = true;

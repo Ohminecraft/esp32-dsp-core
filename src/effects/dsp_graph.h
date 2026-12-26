@@ -2,15 +2,18 @@
  * @file dsp_graph.h
  * @brief The effect graph: blocks and wires, and the compiler that turns them into a list of steps for the audio task.
  *
- *   DspGraph      what the user draws: nodes (ports, modules, mixer, mono) and wires, always stereo
+ *   DspGraph      what the user draws: nodes (ports, effects, mixer, mono) and wires, always stereo
  *   compileGraph  checks it and produces a GraphProgram, or says what is wrong and at which node
  *   GraphProgram  steps in execution order, each working on numbered stereo buffers. Nothing to decide at run time.
  *
+ * Every node has an ID of its own, and any number of them can have the same type: see BlockType and BLOCK_ID_*.
+ *
  * Rules checked by the compiler:
- *   - one IN, one OUT and (with a sub output) one OUT_SUB; every module at most once
+ *   - one IN, one OUT and (with a sub output) one OUT_SUB
  *   - IN -> MM Param Gain -> Pre EQ is fixed at the head; OUT is fed by Post Gain, OUT_SUB by Sub Gain
  *   - no loops, no open input on the way to an output (blocks that reach no output are ignored)
- *   - every way from the main path to OUT_SUB goes through one common Mono block (the sub is aligned with the mains there)
+ *   - every way from the main path to OUT_SUB goes through one common Mono block (the sub is aligned with the mains
+ *     there). A sub path that leaves the main path at a single place does not need one: the compiler puts it there.
  *
  * Dual core: the steps form two lanes, "main" (everything the main output needs, plus what must come before it) and
  * "sub". Any prefix of the main lane together with a prefix of the sub lane can run on core 0 with the rest one block
@@ -24,26 +27,53 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "config.h"
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"      // CONFIG_IDF_TARGET_ESP32: every file must see the same limits below
+#endif
 
 class DspModule;
 
-// Node kinds: a value below 0x80 is a module ID (config.h)
+/** What a block does. Stored in presets and known to the app: never renumber, append only. */
+enum BlockType : uint8_t {
+    BLOCK_VOLUME = 1,
+    BLOCK_EQ,
+    BLOCK_COMPANDER,
+    BLOCK_EXCITER,
+    BLOCK_DYNAMIC_BASS,
+    BLOCK_VIRTUAL_BASS,
+    BLOCK_DYNAMIC_EQ,
+    BLOCK_ISF,
+    BLOCK_LEFTRIGHT_EQ,
+    BLOCK_DRC,
+    BLOCK_TYPES                        // one past the last
+};
+
+// Block IDs: the address of a block in commands, presets and the CLI
+//   0x01..0x15  built-in blocks (MODULE_ID_* in config.h), 0x16..0x1F reserved for more of them
+#define BLOCK_ID_ADDED       0x20      // ..0x7F: added by the user, any type
+#define BLOCK_ID_PORT        0x80      // ..0xFE: ports, Mono and mixers
+
+/** Type of a built-in block; 0: no built-in block has this ID. */
+uint8_t builtinType(uint8_t id);
+
+// Kinds of a node: a BlockType, or
 #define GRAPH_KIND_IN        0x80
 #define GRAPH_KIND_OUT       0x81
 #define GRAPH_KIND_OUT_SUB   0x82
 #define GRAPH_KIND_MIXER     0x83
 #define GRAPH_KIND_MONO      0x84      // (L+R)/2 on both channels
 
-#define GRAPH_MAX_NODES      32
-#define GRAPH_MAX_WIRES      40
 #define GRAPH_MAX_PINS       4         // inputs of a mixer
-#define GRAPH_MAX_MODULES    22
-#ifndef GRAPH_MAX_STEPS                // <= 64 (step masks)
-  #ifdef CONFIG_IDF_TARGET_ESP32
-    #define GRAPH_MAX_STEPS  32        // no parallel branches there, and static RAM is nearly full
-  #else
-    #define GRAPH_MAX_STEPS  48
-  #endif
+#ifdef CONFIG_IDF_TARGET_ESP32         // static RAM is nearly full there
+  #define GRAPH_MAX_NODES    32
+  #define GRAPH_MAX_WIRES    40
+  #define GRAPH_MAX_MODULES  22        // effects (every node but ports, Mono and mixers)
+  #define GRAPH_MAX_STEPS    32
+#else
+  #define GRAPH_MAX_NODES    48
+  #define GRAPH_MAX_WIRES    64
+  #define GRAPH_MAX_MODULES  40
+  #define GRAPH_MAX_STEPS    64        // not more: step masks have 64 bits
 #endif
 
 // Stereo buffers of one block. Two reordered chains need one each; parallel branches need more.
@@ -55,7 +85,7 @@ class DspModule;
   #endif
 #endif
 
-struct GraphNode { uint8_t id, kind, x, y; };                 // x, y: position in the drawing
+struct GraphNode { uint8_t id, kind, x, y, num; };            // x, y: place in the drawing, in steps of its grid; num: the 3 of "eq3", 0 = none
 struct GraphWire { uint8_t src, dst, pin, invert; int16_t gainQ88; };   // node IDs; invert and gain (dB*256): mixer inputs only
 
 struct DspGraph {
@@ -66,16 +96,16 @@ struct DspGraph {
 
 enum GraphError : uint8_t {
     GRAPH_OK = 0,
-    GRAPH_ERR_LIMIT,             // too many nodes or wires
-    GRAPH_ERR_NODE,              // unknown kind, or node ID used twice
-    GRAPH_ERR_MODULE,            // module not in this firmware, or used twice
+    GRAPH_ERR_LIMIT,             // too many nodes, wires or effects
+    GRAPH_ERR_NODE,              // unknown kind, ID used twice, or an ID that does not fit the kind
+    GRAPH_ERR_MODULE,            // effect not in this firmware: unknown type or built-in ID
     GRAPH_ERR_PORT,              // IN / OUT / OUT_SUB missing, used twice, or no sub output in this firmware
     GRAPH_ERR_WIRE,              // wire to a node or pin that does not exist
     GRAPH_ERR_PIN_USED,          // two wires on one input
     GRAPH_ERR_OPEN_INPUT,
     GRAPH_ERR_LOOP,
     GRAPH_ERR_LOCKED,            // a fixed block is not in its place
-    GRAPH_ERR_SUB_MONO,          // no Mono block that every way from the main path to OUT_SUB goes through
+    GRAPH_ERR_SUB_MONO,          // the sub leaves the main path at several places and has no common Mono block
     GRAPH_ERR_BUFFERS,           // too many parallel branches
     GRAPH_ERR_STEPS,
     GRAPH_ERR_DATA,              // transfer incomplete or damaged
@@ -84,9 +114,8 @@ enum GraphError : uint8_t {
 struct GraphResult { GraphError err; uint8_t node; };         // node: ID of the block to look at (0xFF: none)
 
 struct GraphLimits {
-    uint32_t modules;            // bit n = module ID n exists
     uint8_t  buffers;            // 1..8
-    bool     sub;                // firmware has a sub output
+    bool     sub;                // firmware has a sub output (and the built-in sub blocks)
 };
 
 enum GraphOp : uint8_t {
@@ -102,7 +131,7 @@ enum GraphOp : uint8_t {
 struct GraphStep {
     uint8_t    op, dst, src;
     uint8_t    use;              // GRAPH_USE_*: which outputs need this step
-    uint8_t    module;           // module ID (GRAPH_OP_MODULE)
+    uint8_t    block;            // block ID (GRAPH_OP_MODULE)
     uint8_t    align;            // GRAPH_OP_MONO: the sub alignment delay sits here
     float      gain;
     DspModule* m;                // filled in by the pipeline
@@ -125,21 +154,27 @@ struct GraphProgram {
 /** `p` is only valid when the result is GRAPH_OK. Not for the audio path of a running block (about 1 KB of stack). */
 GraphResult compileGraph(const DspGraph& g, const GraphLimits& lim, GraphProgram& p);
 
-/** The graph of two plain chains (module IDs in order); the sub leaves the main chain after main[1] (Pre EQ). nSub 0: no sub. */
-void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds, size_t nSub, DspGraph& g);
+/** The graph of two plain chains (IDs of built-in blocks in order); the sub leaves the main chain after its first `tap`
+ *  blocks. nSub 0: no sub. */
+void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds, size_t nSub, size_t tap, DspGraph& g);
 
-/** Reads two plain chains back from any drawing of them. false: the graph is something else (blocks left out, another
- *  sub source, parallel branches). Both arrays need GRAPH_MAX_MODULES entries. */
-bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub);
+/** Reads two plain chains back from any drawing of them; `tap` as above, 2 or 3 (0: no sub). false: the graph is
+ *  something else (another sub source, parallel branches, loose blocks). Both arrays need GRAPH_MAX_MODULES entries. */
+bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub, size_t& tap);
 
 // Storage and transfer format, little-endian:
 //   header 8 bytes  [version][nodes][wires][0][0][0][CRC-16 of all other bytes]
-//   node   4 bytes  [id][kind][x][y]
+//   node   5 bytes  [id][kind][x][y][num]
 //   wire   5 bytes  [source][destination][input pin, bit 7 = inverted][gain int16, dB*256]
-#define GRAPH_BLOB_VERSION 1
-#define GRAPH_BLOB_MAX     (8 + 4 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)
+// Version 1 is still read. Firmware without added blocks wrote it: nodes of 4 bytes, where the ID is only the place in
+// the list and a kind below 0x80 is a module ID.
+#define GRAPH_BLOB_VERSION 2
+#define GRAPH_BLOB_MAX     (8 + 5 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)
 size_t graphPack(const DspGraph& g, uint8_t* out);                       // returns the size, at most GRAPH_BLOB_MAX
 bool   graphUnpack(const uint8_t* in, size_t len, DspGraph& g);          // false: damaged. The graph itself is not checked
+
+/** nullptr: no node with this ID. */
+const GraphNode* graphFindNode(const DspGraph& g, uint8_t id);
 
 /** Limit a wanted core split to one that is allowed: k main modules (at least 2) and j sub modules on core 0. */
 void graphClampCut(const GraphProgram& p, size_t& k, size_t& j);

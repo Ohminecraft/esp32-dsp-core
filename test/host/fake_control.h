@@ -1,0 +1,147 @@
+// The device as the app sees it: the real command dispatcher, presets, graph commands and pipeline of the firmware, with
+// commands going in as frames and the answers collected. WiFi, battery, log, system settings and BT do nothing.
+// Also builds with firmware v20 (test_protocol.cpp).
+#pragma once
+#include <mutex>
+#include <string>
+#include <vector>
+#include "fake_nvs.h"
+#include "control/param/param_controller.h"
+#include "control/bt_at.h"
+#include "control/chain_cmd.h"
+#include "control/log_stream.h"
+#include "control/system_control.h"
+
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int);     // the queue sleeps 1 ms, not 15
+#endif
+
+HardwareSerial Serial, Serial0;
+void logPrintf(Print*, const char*, ...) {}
+volatile bool g_inNvsSaving = false, g_usingWifi = false;
+volatile uint16_t s_cpu_usage = 0;
+volatile uint8_t  s_heapPct = 0;
+volatile uint32_t s_fs = 48000;
+
+void   WiFiManager::startScan() {}
+String WiFiManager::getScanEntry(uint8_t) const { return String(std::string()); }
+void   WiFiManager::setSTAMode(const char*, const char*, IPAddress, IPAddress, IPAddress) {}
+void   WiFiManager::setAPMode() {}
+void   WiFiManager::setAPMode(const char*, const char*) {}
+void   WiFiManager::buildStatusPayload(uint8_t*, uint16_t&) const {}
+void   WiFiManager::getApCredentials(char*, size_t, char*, size_t) const {}
+void   WiFiManager::getStaCredentials(char*, size_t, char*, size_t) const {}
+IPAddress WiFiManager::getIP() const { return IPAddress(); }
+
+SystemControl g_system;
+bool SystemControl::set(uint8_t, float) { return true; }
+void SystemControl::report(UartProtocol&) {}
+void logStreamControl(const uint8_t*, uint16_t) {}
+void logStreamReportCapability(UartProtocol&) {}
+#ifdef USING_AT_COMMAND_FOR_BT
+size_t BtAt::write(const uint8_t*, size_t n) { return n; }
+void   BtAt::reportCapability(UartProtocol&) {}
+#endif
+
+// ── Answers ──
+typedef std::vector<uint8_t> Bytes;
+struct Frame {
+    uint8_t cmd, module; Bytes data;
+    bool operator==(const Frame& f) const { return cmd == f.cmd && module == f.module && data == f.data; }
+};
+typedef std::vector<Frame> Frames;
+static thread_local Frames g_sent;                           // by this thread since the last command
+static std::recursive_mutex g_tx;                            // a batch keeps the other tasks out, as in uart_protocol.cpp
+static uint32_t g_frameUs = 0;                               // time one frame takes
+void UartProtocol::sendFrame(uint8_t cmd, uint8_t module, const uint8_t* d, uint16_t n) {
+    std::lock_guard<std::recursive_mutex> one(g_tx);
+    g_sent.push_back({ cmd, module, Bytes(d, d + n) });
+    for (const uint32_t t0 = aq_micros(); aq_micros() - t0 < g_frameUs;) {}
+}
+void UartProtocol::sendAck(uint8_t module, uint8_t status, const uint8_t* d, uint16_t n) {
+    Bytes b{ status }; b.insert(b.end(), d, d + n); sendFrame(CMD_ACK_RESPONSE, module, b.data(), (uint16_t)b.size());
+}
+void UartProtocol::sendError(uint8_t code) { sendFrame(CMD_ERROR, 0, &code, 1); }
+void UartProtocol::startBatch() { g_tx.lock(); }
+void UartProtocol::endBatch()   { g_tx.unlock(); }
+
+// ── The device ──
+static UartProtocol    uart;
+static DspPipeline*    pl;
+static PresetManager   pm;
+static ParamController pc;
+static AudioCmdQueue   q;                                    // without an audio task commands run at once
+
+static void startDevice(int32_t rate = 48000) {
+#ifdef _WIN32
+    timeBeginPeriod(1);
+#endif
+    pl = new (calloc(1, sizeof(DspPipeline))) DspPipeline;   // zeroed memory, like the static instance on the board
+    pl->init(rate, 2);
+    pm.init(); pm.setAudioQueue(&q);
+    pc.init(pl, &uart, &pm); pc.setAudioQueue(&q);
+}
+/** A command as the control task runs it. One from the WebSocket task (control = false) leaves the answers of queued commands to
+    the control task. */
+static const Frames& send(uint8_t cmd, uint8_t module = MODULE_ID_SYSTEM, const Bytes& data = {}, bool control = true) {
+    UartCommand c = {}; c.cmd = cmd; c.moduleId = module; c.dataLen = (uint16_t)data.size(); c.valid = true;
+    if (data.size()) memcpy(c.data, data.data(), data.size());
+    g_sent.clear(); pc.handleCommand(c);
+    if (control) pc.flushResults();
+    return g_sent;
+}
+
+/** Answers as hex lines, to compare them with those of firmware v20. */
+static void print(const Frames& frames) {
+    for (const Frame& f : frames) {
+        if (f.cmd >= 0x5B && f.cmd <= 0x5F) continue;        // effect graph and list of blocks: v20 has neither
+#ifdef USING_SUB_OUT
+        if (f.cmd == CMD_REPORT_ISF && f.data[0] == 1 && !pl->getSubGain().isEnabled()) continue;    // stands still: v20 keeps its last reading
+#endif
+        printf("  %02x %02x ", f.cmd, f.module);
+        for (uint8_t b : f.data) printf("%02x", b);
+        printf("\n");
+    }
+}
+
+static Bytes f32(std::initializer_list<float> v) { Bytes b; for (float x : v) { uint8_t t[4]; memcpy(t, &x, 4); b.insert(b.end(), t, t + 4); } return b; }
+static Bytes operator+(Bytes a, const Bytes& b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+
+// ── Random commands ──
+struct Rng {
+    uint32_t s;
+    uint32_t next()   { s = s * 1664525u + 1013904223u; return s >> 8; }
+    int   pick(int n) { return (int)(next() % (uint32_t)n); }
+    float step(int a, int b, float unit) { return (float)(a + pick(b - a + 1)) * unit; }     // times 0.25: exact in every format of v20
+};
+struct Command { uint8_t cmd; Bytes data; };
+
+/** A command that makes sense for a block of the kind of the built-in block `like`. Some have an index that does not exist. */
+static Command randomCommand(Rng& r, uint8_t like) {
+    auto band = [&](uint8_t cmd, uint8_t flag = 0) {
+        const uint8_t i = (uint8_t)(r.pick(11) | flag);
+        return Command{ cmd, f32({ r.step(-48, 48, 0.25f) }) + Bytes{ i, (uint8_t)r.pick(2), (uint8_t)r.pick(5) }
+                             + f32({ r.step(20, 20000, 1), r.step(-48, 48, 64), r.step(300, 10000, 1) }) };
+    };
+    if (r.pick(12) == 0) return { (uint8_t)(r.pick(4) ? CMD_ENABLE_MODULE : CMD_DISABLE_MODULE), {} };
+    switch (like) {
+        case MODULE_ID_PRE_EQ: case MODULE_ID_EQ_DSP_1: case MODULE_ID_EQ_DSP_2: case MODULE_ID_SUB_EQ: return band(CMD_SET_EQ_BAND);
+        case MODULE_ID_LEFTRIGHT_EQ: return band(CMD_SET_EQ_BAND, r.pick(2) ? 0x80 : 0);
+        case MODULE_ID_DYNAMIC_EQ: case MODULE_ID_SUB_DYNAMIC_EQ:
+            if (r.pick(3)) return band(r.pick(2) ? CMD_SET_DYNEQ_LOW_BAND : CMD_SET_DYNEQ_HIGH_BAND);
+            return { CMD_SET_DYNEQ_THRESH, f32({ r.step(-80, -20, 1), r.step(-40, -10, 1), r.step(-20, 0, 1), r.step(1, 100, 1), r.step(1, 500, 1), r.step(0, 100, 0.1f) }) };
+        case MODULE_ID_ISF_1: case MODULE_ID_ISF_2:
+            switch (r.pick(4)) {
+                case 0:  return { CMD_SET_ISF_PRESET, Bytes{ (uint8_t)r.pick(11) } + f32({ r.step(-384, 0, 0.25f), r.step(-48, 48, 0.25f) }) };
+                case 1:  return { CMD_SET_ISF_CONFIG, Bytes{ (uint8_t)r.pick(11) } + f32({ r.step(0, 1000, 1), r.step(0, 2000, 1), r.pick(3) ? -9999.0f : r.step(-60, 0, 1), r.step(-10, 100, 0.1f) }) };
+                default: return { CMD_SET_ISF_BAND_PARAMS, Bytes{ (uint8_t)r.pick(11), (uint8_t)r.pick(11), (uint8_t)r.pick(2), (uint8_t)r.pick(5) }
+                                                         + f32({ r.step(20, 20000, 1), r.step(-48, 48, 64), r.step(300, 10000, 1) }) };
+            }
+        default: {
+            const bool drc = like == MODULE_ID_DRC || like == MODULE_ID_SUB_DRC;
+            const uint8_t p = (uint8_t)(!drc ? r.pick(10) : r.pick(4) ? 0x20 + r.pick(0x20) : r.pick(6));
+            const float v[] = { r.step(0, 10, 1), r.step(0, 100, 1), r.step(-240, 96, 0.25f), r.step(20, 20000, 1), r.step(100, 2000, 1), r.step(0, 100, 0.1f) };
+            return { CMD_SET_PARAM, Bytes{ p } + f32({ v[r.pick(6)] }) };
+        }
+    }
+}

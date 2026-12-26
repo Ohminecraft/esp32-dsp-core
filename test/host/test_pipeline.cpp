@@ -67,6 +67,10 @@ template <class P> static void useNow(P& p, typename P::GraphUpdate& u) {
     if (p.prepareGraph(u).err) printf("graph refused\n");
     p.useGraph(u);
 }
+static const size_t V20_TAP = 2;                 // the sub leaves the main chain after Pre EQ
+template <class P> static void likeV20(P& p) {
+    if constexpr (requires { p.getGraph(); }) { typename P::GraphUpdate u; p.factoryGraph(u.graph, V20_TAP); useNow(p, u); }
+}
 template <class P> static void service(P& p) { if constexpr (requires { p.serviceGraph(true); }) p.serviceGraph(true); }
 template <class P> static void setOrder(P& p, const uint8_t* ids, size_t n, bool sub) {
     bool ok;
@@ -92,7 +96,7 @@ template <class P> static void resetOrder(P& p, bool sub) {
     } else {
         typename P::GraphUpdate u;
         uint8_t other[32]; const size_t n = p.getOrder(*p.getGraph(), !sub, other);
-        p.factoryGraph(u.graph);
+        p.factoryGraph(u.graph, V20_TAP);
         if (n) p.setOrder(u.graph, !sub, other, n);
         useNow(p, u);
     }
@@ -193,6 +197,7 @@ int main(int argc, char** argv) {
         Rng cfg{(uint32_t)seed * 7919u}, sig{(uint32_t)seed * 104729u};
         long t = 0;
         p->init(fs, 2);
+        likeV20(*p);
         if (seed > 1) { configure(*p, cfg); if (seed > 2) shuffleMain(*p, cfg); }       // seed 1: factory defaults
 #ifdef USING_SUB_OUT
         if (seed == 2) p->getSubGain().enable();

@@ -21,6 +21,7 @@
 #include <atomic>
 #include "config.h"
 #include "dsp_types.h"
+#include "dsp_graph.h"        // BlockType
 #include "../utils/debug_log.h"
 
 struct SharedScratchpad;
@@ -114,6 +115,11 @@ public:
      * Get UART protocol module ID.
      */
     virtual uint8_t getModuleId() const = 0;
+
+    /** What kind of block this is (BlockType). Each effect also has it as the constant BLOCK_TYPE. */
+    virtual uint8_t getBlockType() const { return 0; }
+
+    DspModule* nextBlock = nullptr;     // list of blocks the user added (DspPipeline)
 
 protected:
     std::atomic<bool> _enabled = false;     // Default: disabled
