@@ -35,8 +35,20 @@ void IRAM_ATTR Exciter::process(float* __restrict samples, size_t numSamples) {
 
     const int   step    = _numChannels;
     const int   ofsR    = (_numChannels > 1) ? 1 : 0;
-    const float midGain = _dryGain - 1.0f;      // < 0 when dry<1.0 → attenuates mid
+    float       midGain = _dryGain - 1.0f;      // < 0 when dry<1.0 → attenuates mid
     const float wetGain = _wetGain;
+
+    // dry = 100%: the mid band is not touched, so its two filters are skipped. When they are needed
+    // again they first run for 10 ms unused, otherwise their start-up would be heard as a thump.
+    const bool    midOn = (midGain != 0.0f);
+    const int32_t warm  = _sampleRate / 100;
+    if (!midOn) {
+        _midWarm = warm;
+    } else if (_midWarm > 0) {
+        if (_midWarm == warm) { _midLpf.reset(); _bassLpf.reset(); }
+        _midWarm -= (int32_t)numSamples;
+        midGain = 0.0f;
+    }
 
     // Block processing: each crossover filter runs over a whole block, then one pass recombines.
     for (size_t off = 0; off < numSamples; off += BLK) {
@@ -49,16 +61,20 @@ void IRAM_ATTR Exciter::process(float* __restrict samples, size_t numSamples) {
             _inR[i] = io[i * step + ofsR];
         }
 
-        _midLpf.processPlanarTo(_inL, _inR, _midL, _midR, n);       // LP at fCut  → bass + mid
-        _bassLpf.processPlanarTo(_inL, _inR, _bassL, _bassR, n);    // LP at 250Hz → bass only
-        _trebleHpf.processPlanarTo(_inL, _inR, _trbL, _trbR, n);    // HP at fCut  → treble
+        _trebleHpf.processPlanarTo(_inL, _inR, _trbL, _trbR, n);        // HP at fCut  → treble
 
         // Recombine: bass stays at 100%, mid is cut when dry < 100%, wet adds treble harmonics.
+        if (midOn) {
+            _midLpf.processPlanarTo(_inL, _inR, _midL, _midR, n);       // LP at fCut  → bass + mid
+            _bassLpf.processPlanarTo(_inL, _inR, _bassL, _bassR, n);    // LP at 250Hz → bass only
+            for (int i = 0; i < n; i++) {
+                _inL[i] += (_midL[i] - _bassL[i]) * midGain;
+                _inR[i] += (_midR[i] - _bassR[i]) * midGain;
+            }
+        }
         for (int i = 0; i < n; i++) {
-            io[i * step] = _inL[i] + (_midL[i] - _bassL[i]) * midGain
-                                   + soft_clip_cubic(_trbL[i] * 0.9f) * wetGain;
-            if (ofsR) io[i * step + 1] = _inR[i] + (_midR[i] - _bassR[i]) * midGain
-                                                 + soft_clip_cubic(_trbR[i] * 0.9f) * wetGain;
+            io[i * step] = _inL[i] + soft_clip_cubic(_trbL[i] * 0.9f) * wetGain;
+            if (ofsR) io[i * step + 1] = _inR[i] + soft_clip_cubic(_trbR[i] * 0.9f) * wetGain;
         }
     }
 }

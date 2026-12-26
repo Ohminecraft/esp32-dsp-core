@@ -25,6 +25,7 @@
 #include "control/uart_protocol.h"
 #include "control/bt_at.h"
 #include "control/log_stream.h"
+#include "control/system_control.h"
 #include "control/param/param_controller.h"
 #include "control/param/preset_manager.h"
 #include "control/param/settings_manager.h"
@@ -148,6 +149,8 @@ static void parkAudioTask() {
 }
 
 static void reinitPipeline(uint32_t newRateHz) {
+    g_system.setClock(false);       // mute (if enabled) before the audio stops
+    g_system.updateMute();
     parkAudioTask();
 
     if (newRateHz > 0 && newRateHz != g_lastReinitSampleRate && !g_inNvsSaving) { // Prevent Click sound when save saving preset
@@ -164,12 +167,11 @@ static void reinitPipeline(uint32_t newRateHz) {
         g_pipelineReady = true;
         g_isclockabsent = false;
         stopAutoShutdownTimer();
-        if (MUTE_PIN != 1) digitalWrite(MUTE_PIN, !MUTE_PIN_LOGIC);
+        g_system.setClock(true);
         LOG_INFO("SYNC", "Pipeline reinit done: %lu Hz", (unsigned long)newRateHz);
     } else {
         g_isclockabsent = true;
         startAutoShutdownTimer();
-        if (MUTE_PIN != 1) digitalWrite(MUTE_PIN, MUTE_PIN_LOGIC);
         // audioTask stays parked (g_pipelineReady == false)
         LOG_INFO("SYNC", "Pipeline stopped: clock absent");
     }
@@ -209,6 +211,9 @@ static void onRateChange(ClockState state, uint32_t rateHz) {
 void IRAM_ATTR audioTask(void* param) {
     LOG_INFO("AUDIO", "Audio task started on core %d", xPortGetCoreID());
     size_t sampleReadSize = 0;
+#if DSP_DUAL_CORE
+    bool splitWasUsed = false;
+#endif
 
     while (true) {
 #if DSP_DUAL_CORE
@@ -233,12 +238,16 @@ void IRAM_ATTR audioTask(void* param) {
         g_audioCmdQ.drain();
 
 #if DSP_DUAL_CORE
-        if (g_split.active()) {
+        const bool useSplit = g_split.active() && g_system.dualCore();    // switchable from the CLI
+        if (splitWasUsed && !useSplit) g_split.flush();                   // drop the block in flight
+        splitWasUsed = useSplit;
+        if (useSplit) {
             // Both cores: core 0 runs the first part of the chain on the new block while this core runs the
             // rest of the chain (and the sub chain) on the previous one. One block of extra latency.
             float* in = g_split.inputBuffer();
             sampleReadSize = g_audioIO.readFrame(in, DSP_FRAME_SIZE);
             if (sampleReadSize == 0) continue;
+            g_system.feedLevel(in, sampleReadSize * DSP_NUM_CHANNELS);
 
             const DspSplit::Out out = g_split.process(sampleReadSize);
             g_lastFrameUs = out.busyUs;                       // the busier core: that is what limits the load
@@ -256,6 +265,7 @@ void IRAM_ATTR audioTask(void* param) {
         // 1. Read input frame from Source (I2S or USB) into g_audioBuf
         sampleReadSize = g_audioIO.readFrame(g_audioBuf, DSP_FRAME_SIZE);
         if (sampleReadSize == 0) continue; // Read timeout or error — skip processing and try again
+        g_system.feedLevel(g_audioBuf, sampleReadSize * DSP_NUM_CHANNELS);
 
         // 2. DSP pipeline
         uint32_t startUs = micros();
@@ -294,12 +304,14 @@ void IRAM_ATTR controlTask(void* param) {
     uint32_t lastPerfMonitorMs = millis();
     uint32_t lastStatusMs = millis();
 
-    #ifdef MUTE_PIN
-    pinMode(MUTE_PIN, OUTPUT);
-    digitalWrite(MUTE_PIN, MUTE_PIN_LOGIC);
-    #endif
-
     while (true) {
+        g_system.updateMute();
+        if (g_system.takeRebootRequest()) {
+            LOG_INFO("SYS", "Reboot requested from the CLI");
+            g_system.shutdownMute();
+            delay(200);
+            ESP.restart();
+        }
         #ifndef USING_DISPLAY
         // 1. Long press detection for hard shutdown (5s)
         if (g_softLatchPinIsAvailable) {
@@ -380,15 +392,18 @@ void IRAM_ATTR controlTask(void* param) {
             }
             */
 
-        if (g_display.wifiOnOffTriggered) {
+        // WiFi on/off from the display menu or the CLI: both store the setting first, apply what is stored
+        const bool wifiFromCli = g_system.takeWifiRequest();
+        if (g_display.wifiOnOffTriggered || wifiFromCli) {
             g_display.wifiOnOffTriggered = false;
-            if (g_usingWifi) {
+            const bool wantWifi = g_settingsMgr.getWifiEnabled();
+            if (g_usingWifi && !wantWifi) {
                 LOG_INFO("SYS", "User requested WiFi OFF");
                 g_usingWifi = false;
                 g_webServer.deinit();
                 WiFi.disconnect(true);
                 WiFi.mode(WIFI_OFF);
-            } else {
+            } else if (!g_usingWifi && wantWifi) {
                 LOG_INFO("SYS", "User requested WiFi ON");
                 g_usingWifi = true;
                 g_wifiMgr.init();
@@ -446,10 +461,7 @@ void IRAM_ATTR controlTask(void* param) {
         }
 
         if (g_userShutdownRequest) {
-            #if defined(MUTE_PIN) && MUTE_PIN != 1
-                digitalWrite(MUTE_PIN, MUTE_PIN_LOGIC);
-                LOG_INFO("SYS", "Mute pin set.");
-            #endif
+            g_system.shutdownMute();
             LOG_INFO("SYS", "Initiating shutdown sequence...");
             parkAudioTask();   // never delete it while it holds an I2S driver semaphore
             vTaskDelete(g_audioTaskHandle);
@@ -516,12 +528,17 @@ void IRAM_ATTR controlTask(void* param) {
             #endif
 
             #ifndef DISABLE_PERF_LOG
-                #ifndef USING_OUTPUT_GUARD
-                LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable]");
-                #endif
+                if (!g_pipeline.getOutputGuard()) {     // switchable from the CLI
+                    LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable]");
+                }
                 LOG_INFO("PERF", "Frame: %lu us (%.1f%% @ %lu Hz), Max: %lu us", g_lastFrameUs, s_usage, (unsigned long)s_fs, g_maxFrameUs);
                 LOG_INFO("PERF", "Heap: %lu/%lu (%u%% left), DMA largest block free: %u, Heap largest block free: %u", ESP.getFreeHeap(), ESP.getHeapSize(), s_heapPct, heap_caps_get_largest_free_block(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-                LOG_INFO("PERF", "Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: %lu, Peak: %.3f", (unsigned long)g_audioIO.getWriteTimeouts(), (unsigned long)g_audioIO.getReadTimeouts(), (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), (double)g_pipeline.takePeak());
+                #ifdef USING_SUB_OUT
+                const unsigned long subNanResets = g_pipeline.getSubNanResets();
+                #else
+                const unsigned long subNanResets = 0;
+                #endif
+                LOG_INFO("PERF", "Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: main %lu, sub %lu, Peak: %.3f", (unsigned long)g_audioIO.getWriteTimeouts(), (unsigned long)g_audioIO.getReadTimeouts(), (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), subNanResets, (double)g_pipeline.takePeak());
                 LOG_INFO("PERF", "CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu", (unsigned long)g_audioCmdQ.takeMaxDrainUs(), (unsigned long)g_audioCmdQ.getApplied(), (unsigned long)g_audioCmdQ.getDropped(), (unsigned long)g_audioCmdQ.getSyncFallbacks());
             #endif
             g_maxFrameUs = 0;
@@ -533,7 +550,7 @@ void IRAM_ATTR controlTask(void* param) {
                     (unsigned long)g_audioIO.getRxOverflows());
             #endif
             #if DSP_DUAL_CORE && !defined(DISABLE_PERF_LOG)
-                if (g_split.active() && !g_isclockabsent) {
+                if (g_split.active() && g_system.dualCore() && !g_isclockabsent) {
                     LOG_INFO("PERF", "Dual core: core0 %lu us (max %lu), core1 %lu us (max %lu), on core0: %u main + %u sub modules, serial blocks: %lu",
                         (unsigned long)g_split.stageAUs(), (unsigned long)g_split.takeMaxAUs(),
                         (unsigned long)g_split.stageBUs(), (unsigned long)g_split.takeMaxBUs(),
@@ -578,6 +595,7 @@ void IRAM_ATTR displayTask(void* param) {
 // ============================================================================
 
 void setup() {
+    g_system.muteEarly();           // amplifier muted from the first moment
     if (g_softLatchPinIsAvailable) {
         pinMode(POWER_PIN_OUT, OUTPUT);
         pinMode(POWER_PIN_OFF, INPUT_PULLUP);
@@ -625,6 +643,7 @@ void setup() {
     BtAt::begin();                // Serial2 <-> BT module (shared with the display's CTRL buttons)
     #endif
     g_settingsMgr.init();
+    g_system.begin(&g_pipeline, &g_settingsMgr);
     g_presetMgr.init();
     
     g_paramCtrl.init(&g_pipeline, &g_uart, &g_presetMgr, NULL);
@@ -691,7 +710,12 @@ void setup() {
 
 #if DSP_DUAL_CORE
     if (g_split.begin(&g_pipeline)) {
-        LOG_INFO("INIT", "Dual-core DSP: chain split over core %d and core %d", DSP_WORKER_CORE, AUDIO_TASK_CORE);
+        g_system.setDualCoreAvailable(true);
+        if (g_system.dualCore()) {
+            LOG_INFO("INIT", "Dual-core DSP: chain split over core %d and core %d", DSP_WORKER_CORE, AUDIO_TASK_CORE);
+        } else {
+            LOG_INFO("INIT", "Dual-core DSP: available, switched off (user setting)");
+        }
     } else {
         LOG_ERROR("INIT", "Dual-core DSP: worker task not created, running on one core");
     }
@@ -712,6 +736,7 @@ void setup() {
     // 7.1. Init AudioSync — starts PCNT clock monitor on Core 0, Priority 5
     #if defined(USE_MASTER_MODE)
     g_pipelineReady = true; // Start audio task immediately for testing without AudioSync 
+    g_system.setClock(true);
     #else
     LOG_INFO("INIT", "Initializing AudioSync clock monitor...");
     g_audioSync.init(onRateChange);

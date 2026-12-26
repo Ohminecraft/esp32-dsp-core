@@ -434,28 +434,24 @@ void IRAM_ATTR DRC::process(float* __restrict samples, size_t numSamples) {
 #endif
 
     // 1st crossover: LP -> band0, HP -> band1
-    memcpy(b0L, xL, N * sizeof(float));  memcpy(b0R, xR, N * sizeof(float));
-    _xoverLp[0][0].processPlanar(b0L, b0R, N);
+    _xoverLp[0][0].processPlanarTo(xL, xR, b0L, b0R, N);
     if (needsTwoStages) _xoverLp[0][1].processPlanar(b0L, b0R, N);
 
-    memcpy(b1L, xL, N * sizeof(float));  memcpy(b1R, xR, N * sizeof(float));
-    _xoverHp[0][0].processPlanar(b1L, b1R, N);
+    _xoverHp[0][0].processPlanarTo(xL, xR, b1L, b1R, N);
     if (needsTwoStages) _xoverHp[0][1].processPlanar(b1L, b1R, N);
 
     // 2nd crossover (3-band): band2 = HP(band1), band1 = LP(band1)
     if (numBands == 3) {
-        memcpy(b2L, b1L, N * sizeof(float));  memcpy(b2R, b1R, N * sizeof(float));
+        _xoverHp[1][0].processPlanarTo(b1L, b1R, b2L, b2R, N);
+        if (needsTwoStages) _xoverHp[1][1].processPlanar(b2L, b2R, N);
         _xoverLp[1][0].processPlanar(b1L, b1R, N);
         if (needsTwoStages) _xoverLp[1][1].processPlanar(b1L, b1R, N);
-        _xoverHp[1][0].processPlanar(b2L, b2R, N);
-        if (needsTwoStages) _xoverHp[1][1].processPlanar(b2L, b2R, N);
 
         if (lr2) {
             // All-pass compensation of the low band with crossover 2's (LP - HP), so that
             //   b0' - b1 + b2 = AP2*LP1 - AP2*HP1 = AP2*AP1  (flat magnitude).
             float* tL = _scratchpad->buf5;  float* tR = _scratchpad->buf5 + N;
-            memcpy(tL, b0L, N * sizeof(float));  memcpy(tR, b0R, N * sizeof(float));
-            _xoverLp[1][1].processPlanar(tL, tR, N);          // LP2(b0)
+            _xoverLp[1][1].processPlanarTo(b0L, b0R, tL, tR, N);   // LP2(b0)
             _xoverHp[1][1].processPlanar(b0L, b0R, N);        // HP2(b0)
             for (size_t i = 0; i < N; i++) { b0L[i] = tL[i] - b0L[i]; b0R[i] = tR[i] - b0R[i]; }
         }

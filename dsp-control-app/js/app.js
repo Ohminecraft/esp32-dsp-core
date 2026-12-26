@@ -22,7 +22,7 @@ import { EQGraph } from './eq-graph.js';
 import { DRCGraph } from './drc-graph.js';
 import { initSubOut, handleSubFrame, resetSub, prepareSubSync, isSubPresent, setSubOrder } from './sub-out.js';
 import { initBtAt, handleBtAtFrame, resetBtAt } from './bt-at.js';
-import { initDebugLog, handleDebugFrame, resetDebugLog } from './debug-log.js';
+import { initDebugLog, handleDebugFrame, resetDebugLog, watchCliFrame } from './debug-log.js';
 import { initChainEdit, handleChainFrame, resetChainEdit, chainSortModules } from './chain-edit.js';
 
 // eqGraphs: Map<moduleId (string), EQGraph instance>
@@ -369,6 +369,7 @@ parser.onFrame((frame) => {
         return;
     }
 
+    watchCliFrame(frame);       // the CLI only watches; the handlers below still process the frame
     // Chain-order reports first: the sub chain's report carries module ID 0x10 and must not reach the Sub Out handler
     if (handleChainFrame(frame)) return;
     // Sub-out chain frames (module IDs 0x10..0x14) are handled by the Sub Out tab.
@@ -3506,7 +3507,15 @@ document.addEventListener('DOMContentLoaded', () => {
     buildAccordionModules();
     initSubOut({ sendFrame });
     initBtAt({ sendFrame });
-    initDebugLog({ sendFrame });
+    initDebugLog({
+        sendFrame,
+        loadPreset: (idx) => buildPresetLoad(idx),
+        requestSync: () => {            // after a CLI change: redraw every control from the device's state
+            isFetchingState = true;
+            prepareSubSync();
+            sendFrame(buildGetAllState());
+        }
+    });
     initChainEdit({ sendFrame, onMainOrder: applyChainOrderToDom, onSubOrder: setSubOrder });
     updateStatusUI();
 

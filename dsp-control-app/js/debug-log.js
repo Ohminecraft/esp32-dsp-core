@@ -1,24 +1,31 @@
 /**
  * @file debug-log.js
- * @brief "Debug" tab: firmware log (LOG_I / LOG_W / LOG_E ...) and per-module CPU profile.
+ * @brief "CLI" tab: command line for every effect and system setting (language: cli-core.js), plus the
+ *        firmware log (LOG_I / LOG_W / LOG_E ...) and per-module CPU profile in the same window.
  *
  * All frames use MODULE.SYSTEM:
  *   app -> device  LOG_CONTROL  [stream 0/1][cpu profile 0/1]   the firmware stops by itself 10 s after the last one
  *   device -> app  LOG_DATA     up to 64 bytes of log text; empty payload = "this firmware has the log"
  *
- * The tab stays hidden until the empty LOG_DATA arrives (sent inside GET_ALL_STATE), so older firmware shows
- * no change. Capture starts when the tab is first opened. Reuses the bt-* styles of the BT Passthrough tab.
+ * The tab stays hidden until the empty LOG_DATA or a SYS_REPORT arrives (both sent inside GET_ALL_STATE), so
+ * older firmware shows no change. The log is off until asked for ("Log" box or `log on`), so it does not bury
+ * the command output. Reuses the bt-* styles of the BT Passthrough tab.
  */
 
-import { CMD, buildLogControl } from './protocol.js';
+import { CMD, buildLogControl, buildGetAllState, buildLoadPreset, buildSavePreset } from './protocol.js';
 import { registerOutTab, setOutTabPresent } from './out-tabs.js';
+import { createCli } from './cli-core.js';
+import { store } from './store.js';
 
 const DBG_MAX_LINES = 3000;
 const DBG_KEEPALIVE_MS = 3000;
+const DBG_HISTORY_KEY = 'dspCliHistory';
 
 const dbg = {
     present: false,
-    opened: false,                  // tab opened at least once
+    greeted: false,                 // the hint line was printed
+    history: [],
+    historyPos: 0,
     capture: false,
     profile: false,
     auto: true,
@@ -30,33 +37,59 @@ const dbg = {
 };
 
 let dbgSendFn = async () => {};
-let dbgRoot = null, dbgLogEl = null, dbgBadge = null, dbgCaptureBox = null, dbgProfileBox = null;
+let dbgCli = null;
+let dbgRoot = null, dbgLogEl = null, dbgBadge = null, dbgCaptureBox = null, dbgProfileBox = null, dbgInput = null;
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
+/**
+ * @param api.sendFrame(frame)
+ * @param api.requestSync()      redraw the app's controls from a fresh state dump
+ * @param api.loadPreset(i)      same as clicking the preset button
+ */
 export function initDebugLog(api) {
     dbgSendFn = api.sendFrame;
+    dbgCli = createCli({
+        send: (frame) => dbgSendFn(frame),
+        print: dbgPrint,
+        connected: () => store.system.connected,
+        transport: () => store.system.transport,
+        requestSync: (rebuild) => (rebuild ? api.requestSync() : dbgSendFn(buildGetAllState())),
+        loadPreset: (i) => (api.loadPreset ? api.loadPreset(i) : dbgSendFn(buildLoadPreset(i))),
+        savePreset: (i) => { store.setActivePreset(i); dbgSendFn(buildSavePreset(i)); },
+        getIsfOverride: (which) => store[which].overrideDb ?? undefined,
+        setIsfOverride: (which, v) => { store[which].overrideDb = v; },
+        log: dbgSetCapture,
+        profile: dbgSetProfile,
+        clear: () => { dbg.lines = []; dbg.partial = ''; dbgRerender(); }
+    });
     const main = document.getElementById('main-content');
     if (!main) return;
     dbgBuildUi();
     main.appendChild(dbgRoot);
-    registerOutTab('debug', 'Debug', dbgRoot, () => {
-        if (!dbg.opened) { dbg.opened = true; dbgSetCapture(true); }
+    registerOutTab('debug', 'CLI', dbgRoot, () => {
+        if (!dbg.greeted) { dbg.greeted = true; dbgPrint("Type help for the commands. The firmware log is off: log on", 'cli-dim'); }
         dbgScrollEnd(true);
+        dbgInput.focus();
     });
 }
 
-/** Called for every frame; returns true when the frame belonged to the log. */
+/** The CLI reads the device's reports: call for EVERY frame, before any handler consumes it. */
+export function watchCliFrame(frame) { if (dbgCli) dbgCli.onFrame(frame); }
+
+/** Called for every frame; returns true when the frame belonged to the log / CLI only. */
 export function handleDebugFrame(frame) {
-    if (frame.cmd !== CMD.LOG_DATA) return false;
-    const bytes = Uint8Array.from(frame.data || []);
+    if (frame.cmd !== CMD.LOG_DATA && frame.cmd !== CMD.SYS_REPORT) return false;
     if (!dbg.present) {
         dbg.present = true;
         setOutTabPresent('debug', true);
         dbgUpdateBadge();
         if (dbg.capture) dbgSendControl();          // reconnected while capture was on
     }
-    if (bytes.length) dbgOnText(dbg.decoder.decode(bytes, { stream: true }));
+    if (frame.cmd === CMD.LOG_DATA) {
+        const bytes = Uint8Array.from(frame.data || []);
+        if (bytes.length) dbgOnText(dbg.decoder.decode(bytes, { stream: true }));
+    }
     return true;
 }
 
@@ -126,10 +159,10 @@ function dbgMatches(text) {
 }
 
 function dbgLineEl(l) {
-    const row = dbgEl('div', `bt-line ${dbgClass(l.text)}`);
-    row.appendChild(dbgEl('span', 'bt-ts', dbgStamp(l.t)));
+    const row = dbgEl('div', `bt-line ${l.cli !== undefined ? 'cli-line ' + l.cli : dbgClass(l.text)}`);
+    if (l.cli === undefined) row.appendChild(dbgEl('span', 'bt-ts', dbgStamp(l.t)));
     row.appendChild(dbgEl('span', 'bt-text', l.text));
-    if (!dbgMatches(l.text)) row.style.display = 'none';
+    if (l.cli === undefined && !dbgMatches(l.text)) row.style.display = 'none';    // the filter is for log lines
     return row;
 }
 
@@ -137,14 +170,62 @@ function dbgScrollEnd(force) {
     if (dbgLogEl && (force || dbg.auto)) dbgLogEl.scrollTop = dbgLogEl.scrollHeight;
 }
 
-function dbgAddLine(text) {
-    const l = { t: new Date(), text };
+function dbgAddLine(text, cli) {
+    const l = { t: new Date(), text, cli };
     dbg.lines.push(l);
     if (dbg.lines.length > DBG_MAX_LINES) {
         dbg.lines.shift();
         if (dbgLogEl && dbgLogEl.firstChild) dbgLogEl.removeChild(dbgLogEl.firstChild);
     }
     if (dbgLogEl) { dbgLogEl.appendChild(dbgLineEl(l)); dbgScrollEnd(false); }
+}
+
+// Output of a command: always shown, and the view follows it
+function dbgPrint(text, cls) {
+    dbgAddLine(String(text), cls || '');
+    dbgScrollEnd(true);
+}
+
+function dbgHistoryLoad() {
+    try { const h = JSON.parse(localStorage.getItem(DBG_HISTORY_KEY)); return Array.isArray(h) ? h.map(String) : []; }
+    catch (e) { return []; }
+}
+
+function dbgSubmit() {
+    const line = dbgInput.value.trim();
+    if (!line) return;
+    dbgInput.value = '';
+    if (dbg.history[dbg.history.length - 1] !== line) {
+        dbg.history.push(line);
+        if (dbg.history.length > 100) dbg.history.shift();
+        try { localStorage.setItem(DBG_HISTORY_KEY, JSON.stringify(dbg.history)); } catch (e) { /* history is a convenience */ }
+    }
+    dbg.historyPos = dbg.history.length;
+    dbgPrint('> ' + line, 'cli-cmd');
+    dbgCli.exec(line);
+}
+
+function dbgOnKey(e) {
+    if (e.key === 'Enter') { e.preventDefault(); dbgSubmit(); return; }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const pos = Math.max(0, Math.min(dbg.history.length, dbg.historyPos + (e.key === 'ArrowUp' ? -1 : 1)));
+        dbg.historyPos = pos;
+        dbgInput.value = dbg.history[pos] ?? '';
+        dbgInput.setSelectionRange(dbgInput.value.length, dbgInput.value.length);
+        return;
+    }
+    if (e.key === 'Tab' && !e.shiftKey && dbgInput.value.trim()) {
+        const text = dbgInput.value;
+        const last = text.split(/\s+/).pop();
+        const hits = dbgCli.complete(text);
+        if (!last || !hits.length) return;
+        e.preventDefault();
+        let common = hits[0];
+        for (const h of hits) while (!h.startsWith(common)) common = common.slice(0, -1);
+        if (common.length > last.length) dbgInput.value = text.slice(0, text.length - last.length) + common + (hits.length === 1 ? ' ' : '');
+        else if (hits.length > 1) dbgPrint(hits.slice(0, 40).join('  ') + (hits.length > 40 ? '  ...' : ''), 'cli-dim');
+    }
 }
 
 function dbgRerender() {
@@ -154,14 +235,14 @@ function dbgRerender() {
 }
 
 function dbgAsText() {
-    return dbg.lines.filter(l => dbgMatches(l.text)).map(l => `[${dbgStamp(l.t)}] ${l.text}`).join('\n') + '\n';
+    return dbg.lines.filter(l => l.cli !== undefined || dbgMatches(l.text)).map(l => `[${dbgStamp(l.t)}] ${l.text}`).join('\n') + '\n';
 }
 
 // ─── UI ──────────────────────────────────────────────────────────────────────
 
 function dbgUpdateBadge() {
     if (!dbgBadge) return;
-    dbgBadge.textContent = !dbg.present ? 'not available' : (dbg.capture ? 'capturing' : 'paused');
+    dbgBadge.textContent = !dbg.present ? 'not available' : (dbg.capture ? 'log on' : 'log off');
 }
 
 function dbgCheck(label, checked, set) {
@@ -184,11 +265,11 @@ function dbgBuildUi() {
     dbgRoot.id = 'dbg-panel';
 
     const head = dbgEl('div', 'bt-head');
-    head.appendChild(dbgEl('span', 'bt-title', 'Firmware debug'));
+    head.appendChild(dbgEl('span', 'bt-title', 'CLI'));
     dbgBadge = dbgEl('span', 'bt-badge', 'not available');
     head.appendChild(dbgBadge);
     head.appendChild(dbgEl('span', 'bt-spacer'));
-    const cap = dbgCheck('Capture', false, dbgSetCapture);
+    const cap = dbgCheck('Log', false, dbgSetCapture);
     const prof = dbgCheck('CPU profile', false, dbgSetProfile);
     dbgCaptureBox = cap.box; dbgProfileBox = prof.box;
     head.appendChild(cap.label);
@@ -211,7 +292,24 @@ function dbgBuildUi() {
     });
     dbgRoot.appendChild(head);
 
-    dbgLogEl = dbgEl('div', 'dbg-log');
+    dbgLogEl = dbgEl('div', 'bt-log dbg-log');
     dbgLogEl.tabIndex = 0;
     dbgRoot.appendChild(dbgLogEl);
+
+    const row = dbgEl('div', 'bt-input-row cli-row');
+    row.appendChild(dbgEl('span', 'cli-prompt', '>'));
+    dbgInput = dbgEl('input', 'bt-input cli-input');
+    dbgInput.type = 'text';
+    dbgInput.placeholder = 'help    get comp    set comp.threshold -20    set sys.wifi off';
+    dbgInput.spellcheck = false;
+    dbgInput.autocomplete = 'off';
+    dbgInput.setAttribute('autocapitalize', 'off');
+    dbgInput.addEventListener('keydown', dbgOnKey);
+    row.appendChild(dbgInput);
+    const run = dbgEl('button', 'btn btn-outline btn-sm', 'Run');
+    run.addEventListener('click', () => { dbgSubmit(); dbgInput.focus(); });
+    row.appendChild(run);
+    dbgRoot.appendChild(row);
+    dbg.history = dbgHistoryLoad();
+    dbg.historyPos = dbg.history.length;
 }

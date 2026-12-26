@@ -36,14 +36,19 @@ void IRAM_ATTR ParametricEQ::processInternal(float* __restrict samples, size_t n
         }
     }
 
-    bool hasActiveBands = false;
-    for (uint8_t b = 0; b < _totalavaliablebands; b++) {
-        if (_params[b].enabled) {
-            hasActiveBands = true;
-            break;
+    // Flat bands are skipped. After an edit they run for one more second, so that what is left of
+    // the previous curve rings out instead of being cut off.
+    if (_flatRun > 0) {
+        _flatRun -= (int32_t)numSamples;
+        if (_flatRun <= 0) {
+            for (uint8_t b = 0; b < _totalavaliablebands; b++) if (isFlat(b)) _filters[b].reset();
         }
     }
-    if (!hasActiveBands) return;
+    uint32_t run = 0;       // bit b: band b has to be filtered
+    for (uint8_t b = 0; b < _totalavaliablebands; b++) {
+        if (_params[b].enabled && (_flatRun > 0 || !isFlat(b))) run |= 1u << b;
+    }
+    if (!run) return;
 
     // 2. Process through cascaded biquads
     // Use planar processing if we have a scratchpad and are in stereo
@@ -60,7 +65,7 @@ void IRAM_ATTR ParametricEQ::processInternal(float* __restrict samples, size_t n
 
         // Process
         for (uint8_t b = 0; b < _totalavaliablebands; b++) {
-            if (_params[b].enabled) {
+            if (run & (1u << b)) {
                 _filters[b].processPlanar(bufL, bufR, numSamples);
             }
         }
@@ -83,6 +88,7 @@ void ParametricEQ::setBand(uint8_t bandIndex, const EQFilterParams& params) {
     if (bandIndex >= _totalavaliablebands) return;
     _params[bandIndex] = params;
     _filters[bandIndex].designFromParams(params, _sampleRate);
+    _flatRun = _sampleRate;
 }
 
 void ParametricEQ::setNumBand(uint8_t totalband) {

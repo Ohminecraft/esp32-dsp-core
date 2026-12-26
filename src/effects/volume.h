@@ -38,6 +38,10 @@ public:
      */
     void setMute(bool mute);
 
+    /** Polarity invert (180 degrees). Ramps through zero over one block, so switching does not click. */
+    void setInvert(bool invert);
+    bool isInverted() const { return _invert; }
+
     /**
      * Set mono state.
      */
@@ -52,6 +56,7 @@ private:
     float   _targetGain;    // Target gain (considering mute)
     float   _currentGain;   // Current ramped gain (smoothed)
     bool    _muted;
+    bool    _invert = false;
     bool    _mono;
     int16_t _gainDb;        // Stored dB value
     uint8_t _moduleId;

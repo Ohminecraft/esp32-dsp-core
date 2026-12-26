@@ -52,6 +52,14 @@ public:
     void processInternal(float* __restrict samples, size_t numSamples);
 
 private:
+    // A peaking or shelf band at 0 dB leaves the signal unchanged.
+    bool isFlat(uint8_t b) const {
+        const int t = _params[b].type;
+        return _params[b].gain == 0 && (t == EQ_FILTER_TYPE_PEAKING ||
+               t == EQ_FILTER_TYPE_LOW_SHELF || t == EQ_FILTER_TYPE_HIGH_SHELF);
+    }
+    int32_t        _flatRun = 0;    // samples the flat bands still run after an edit (see processInternal)
+
     uint8_t        _moduleId = MODULE_ID_EQ_DSP_1; // Default ID, can be changed for EQ2
     uint8_t        _totalavaliablebands = MAX_EQ_BANDS;
     float          _pregain;        // Linear gain

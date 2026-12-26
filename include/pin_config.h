@@ -48,7 +48,7 @@
 
 // I2S Input/Output Full
 #define I2S_IN_OUT_BCK_PIN         6      // BCK
-#define I2S_IN_OUT_WS_PIN          4     // WS 
+#define I2S_IN_OUT_WS_PIN          4      // WS 
 #define I2S_IN_OUT_DATA_OUT_PIN    5      // DOUT
 #define I2S_IN_OUT_DATA_IN_PIN     7      // DIN
 

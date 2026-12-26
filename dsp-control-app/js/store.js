@@ -273,7 +273,7 @@ class Store extends EventEmitter {
     /** Update one ISF preset from firmware REPORT_ISF_PRESET. */
     updateIsfPreset(which, presetIdx, preset) {
         const isf = this.getIsfInstance(which);
-        if (presetIdx < 0 || presetIdx >= 5) return;
+        if (presetIdx < 0 || presetIdx >= isf.presets.length) return;
         const target = isf.presets[presetIdx];
         if (preset.thresholdDb !== undefined) target.thresholdDb = preset.thresholdDb;
         if (preset.pregainDb   !== undefined) target.pregainDb   = preset.pregainDb;
@@ -281,7 +281,7 @@ class Store extends EventEmitter {
         if (preset.bands && Array.isArray(preset.bands)) {
             target.bands.forEach(b => { b.enabled = false; });
             preset.bands.forEach((fb, i) => {
-                if (i >= 5) return;
+                if (i >= target.bands.length) return;
                 Object.assign(target.bands[i], fb);
                 target.bands[i].enabled = fb.enabled !== false;
             });

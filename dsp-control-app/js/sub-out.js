@@ -34,7 +34,7 @@ const makeDrcBand = () => ({ threshold: -15, ratio: 4, attackMs: 5, releaseMs: 5
 export const sub = {
     present: false,
     enabled: { gain: false, dynBass: false, vBass: false, eq: false, dynEq: false, drc: false, isf: false },
-    gain: { db: 0, mute: false },
+    gain: { db: 0, mute: false, invert: null },     // invert stays null on firmware that does not report it
     dynBass: { cutoff: 80, gainBoost: 6, enhanced: 0, boostThr: -24, neutralThr: -16, clipThr: -8,
                clipAttack: 5, clipRelease: 200, lookahead: 0 },
     vBass: { xover: 90, intensity: 60, gainDb: 0, evenMix: 50, fundCut: 0 },
@@ -109,7 +109,7 @@ function applySubOrder() {
 function clearSubState() {
     Object.assign(sub.enabled, { gain: false, dynBass: false, vBass: false, eq: false, dynEq: false, drc: false, isf: false });
     if (sub.present) store.setModuleEnabled(MODULE.ISF_2, false);   // ISF 2 runs in the sub chain on this firmware
-    Object.assign(sub.gain, { db: 0, mute: false });
+    Object.assign(sub.gain, { db: 0, mute: false, invert: null });
     Object.assign(sub.dynBass, { cutoff: 60, gainBoost: 6, enhanced: 0, boostThr: -24, neutralThr: -16, clipThr: -8,
                                  clipAttack: 5, clipRelease: 200, lookahead: 0 });
     Object.assign(sub.vBass, { xover: 90, intensity: 60, gainDb: 0, evenMix: 50, fundCut: 0 });
@@ -197,7 +197,7 @@ export function handleSubFrame(frame) {
 function applyParam(id, p, v) {
     switch (id) {
         case MODULE.SUB_GAIN:
-            if (p === 0) sub.gain.db = v; else if (p === 1) sub.gain.mute = v !== 0;
+            if (p === 0) sub.gain.db = v; else if (p === 1) sub.gain.mute = v !== 0; else if (p === 2) sub.gain.invert = v !== 0;
             break;
         case MODULE.SUB_DYNAMIC_BASS: {
             const b = sub.dynBass;
@@ -652,6 +652,14 @@ export function renderSub() {
     root.innerHTML = '';
     gainRoot.innerHTML = '';
     gainRoot.appendChild(section('Post Gain — Sub', '🎚️', MODULE.SUB_GAIN, 'gain', 'gain', buildGainBody));
+    if (sub.gain.invert !== null) {
+        // polarity of the whole sub output: top of the Sub Out tab, outside the reorderable effects
+        const card = el('div', 'sub-phase');
+        toggleRow(card, 'Phase invert (180°)', () => sub.gain.invert, (v) => {
+            sub.gain.invert = v; sendFn(buildSetParam(MODULE.SUB_GAIN, 2, v ? 1 : 0));
+        });
+        root.appendChild(card);
+    }
     root.appendChild(section('Dynamic Bass', '🔊', MODULE.SUB_DYNAMIC_BASS, 'dynBass', 'dynbass', buildDynBassBody));
     root.appendChild(section('Virtual Bass', '🎶', MODULE.SUB_VIRTUAL_BASS, 'vBass', 'vbass', buildVBassBody));
     root.appendChild(section('Parametric EQ', '📈', MODULE.SUB_EQ, 'eq', 'eq', buildEqBody));

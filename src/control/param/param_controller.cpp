@@ -14,6 +14,8 @@
 #include "../bt_at.h"
 #include "../chain_cmd.h"
 #include "../log_stream.h"
+#include "../sys_cmd.h"
+#include "../system_control.h"
 #include "../../utils/debug_log.h"
 #include <string.h>
 
@@ -268,6 +270,17 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             handleGetAllState(cmd);
             break;
 
+        // ── System settings (CLI tab). Not DSP state: handled on the receiving task ──
+        case CMD_SYS_SET: {
+            const bool ok = cmd.dataLen >= 5 && g_system.set(cmd.data[0], extractFloat(&cmd.data[1]));
+            _uart->sendAck(MODULE_ID_SYSTEM, ok ? 0 : 1);
+            g_system.report(*_uart);
+            break;
+        }
+        case CMD_SYS_GET:
+            g_system.report(*_uart);
+            break;
+
         // ── Bluetooth AT passthrough (app tab "BT Passthrough") ─────────────────
         case CMD_BT_AT_SEND:
 #ifdef USING_AT_COMMAND_FOR_BT
@@ -448,7 +461,7 @@ void ParamController::handleSetIsfConfig(const UartCommand& cmd) {
     if (numPresets > 0)  isf->setNumPresets(numPresets);
     if (rmsMs > 0)       isf->setRmsWindowMs((int16_t)rmsMs);
     if (slewMs > 0)      isf->setSlewMs((int16_t)slewMs);
-    if (lookaheadMs > 0) isf->setLookahead(lookaheadMs);
+    if (lookaheadMs >= 0 && lookaheadMs != isf->getLookaheadMs()) isf->setLookahead(lookaheadMs);   // 0 = off
     isf->setOverrideDb(overrideDb);
 
     QLOG_INFO(TAG, "ISF%d config: presets=%d rms=%.1fms slew=%.1fms override=%.1fdB lookahead=%.1fms",
@@ -722,6 +735,7 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     sendDrc(MODULE_ID_SUB_DRC, _pipeline->getSubDrc());
     sendParamF32(MODULE_ID_SUB_GAIN, 0, (float)_pipeline->getSubGain().getGainDb() / 256.0f);
     sendParamI32(MODULE_ID_SUB_GAIN, 1, _pipeline->getSubGain().isMuted() ? 1 : 0);
+    sendParamI32(MODULE_ID_SUB_GAIN, 2, _pipeline->getSubGain().isInverted() ? 1 : 0);
     {
         // Sub enable mask (1 byte): bit0 = sub output (SubGain), bit1 = DynBass, bit2 = EQ, bit3 = DynEQ, bit4 = DRC, bit5 = VirtualBass, bit6 = ISF 2 (module ID 0x0C, its ISF frames are sent with the other ISF reports above).
         // 1-byte payload on purpose: older apps only accept the 2-byte main mask and ignore this.
@@ -739,7 +753,8 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     pkt[0] = _presetMgr->getCurrentPresetIndex();
     _uart->sendFrame(CMD_GET_CURRENT_PRESET_INDEX, MODULE_ID_SYSTEM, pkt, 1);
 
-    logStreamReportCapability(*_uart);      // the app shows the "Debug" tab only when it sees this
+    logStreamReportCapability(*_uart);      // the app shows the "CLI" tab only when it sees this
+    g_system.report(*_uart);
 
     sendChainOrder();
 #ifdef USING_SUB_OUT
@@ -1025,6 +1040,7 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
         case MODULE_ID_SUB_GAIN:
             if (paramId == 0) _pipeline->getSubGain().setGainDb((int16_t)(fValue * 256.0f)); // dB → Q8.8
             else if (paramId == 1) _pipeline->getSubGain().setMute(iValue != 0);
+            else if (paramId == 2) _pipeline->getSubGain().setInvert(iValue != 0);
             break;
 #endif
         default:

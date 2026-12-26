@@ -190,14 +190,12 @@ void IRAM_ATTR DspPipeline::processFrame(
     // IIR/envelope state never recovers from a NaN by itself, so on detection the
     // frame is muted and every module state is cleared (parameters are untouched)
     // May decrease performance slightly, but it is better than a runaway DAC output.
-#ifdef USING_OUTPUT_GUARD
     const size_t total = numSamples * DSP_NUM_CHANNELS;
-    if (outputIsBad(samples, total)) {
+    if (_guardOn && outputIsBad(samples, total)) {
         memset(samples, 0, total * sizeof(float));
         for (size_t i = 0; i < CHAIN_LENGTH; i++) _chain[i]->reset();
         _nanResets = _nanResets + 1;
     }
-#endif
     if (prof) _profMain.profAdd(esp_cpu_get_cycle_count() - profT0);
 }
 
@@ -262,14 +260,12 @@ void IRAM_ATTR DspPipeline::runStageB(DspFrame& f) {
     const bool     prof = _profiling;
     const uint32_t t0   = prof ? esp_cpu_get_cycle_count() : 0;
     runModules(f.b, f.nB, f.buf, f.n, &scratchpad, nullptr, nullptr);
-#ifdef USING_OUTPUT_GUARD
     const size_t total = f.n * DSP_NUM_CHANNELS;
-    if (outputIsBad(f.buf, total)) {
+    if (_guardOn && outputIsBad(f.buf, total)) {
         memset(f.buf, 0, total * sizeof(float));
         _guardPending = true;               // stage A may be running now: states are cleared later
         _nanResets = _nanResets + 1;
     }
-#endif
 #ifdef USING_SUB_OUT
     if (f.subOn) {
         runSubModules(f.sb, f.nSb, f.sub, f.n, &scratchpad);
@@ -549,7 +545,7 @@ void IRAM_ATTR DspPipeline::runSubModules(DspModule* const* list, size_t count, 
 
 // Same guard as the main chain: NaN/Inf never recover by themselves in IIR/envelope state.
 bool IRAM_ATTR DspPipeline::guardSub(float* buf, size_t numSamples) {
-#ifdef USING_OUTPUT_GUARD
+    if (!_guardOn) return false;
     const size_t total = numSamples * 2;
     for (size_t i = 0; i < total; i++) {
         if (!(fabsf(buf[i]) <= 1.0e6f)) {
@@ -558,9 +554,6 @@ bool IRAM_ATTR DspPipeline::guardSub(float* buf, size_t numSamples) {
             return true;
         }
     }
-#else
-    (void)buf; (void)numSamples;
-#endif
     return false;
 }
 

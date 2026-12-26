@@ -1,0 +1,239 @@
+# ESP32 DSP Core
+
+Real-time stereo audio DSP firmware for ESP32-S3 (PlatformIO, Arduino framework on pioarduino, ESP-IDF APIs used directly) plus an Electron/browser control app. Owner: Nagumo.
+
+State described here: firmware v20, app v16 (2026-12-26). The source is the authority: if this file and the code disagree, trust the code, say so, and fix this file.
+
+## How to work here
+
+- Reply in Vietnamese. Keep code symbols, API names and technical terms in English.
+- Act as an audio DSP engineer and embedded engineer at once. Before adding an effect ask: does it give a measurable or clearly audible benefit over the current chain, and does it fit the CPU/RAM budget?
+- Read the relevant code before proposing or changing anything. Do not invent files, IDs, build options, measurements or citations.
+- Make the smallest change that does the job. Treat every uncommitted change as intentional user work; check `git status` and the diff first.
+- Do not commit, push, change branch, or run destructive git commands (`reset --hard`, `clean`, restoring files, rebase, force) unless asked.
+- `include/config.h` and `include/pin_config.h` hold the user's own board settings. Do not overwrite them; add only the define that is needed and say which.
+- Never say it builds, works, or is faster unless you ran it. Keep host tests, Xtensa compile and board measurements clearly separate. The user tests on real hardware and sends logs back.
+- After a change, report: files changed, protocol/NVS impact, what was tested, what was not.
+- For large or risky work (architecture, CPU optimisation) show a short plan first.
+- The app UI must not contain sentences explaining what a parameter means.
+- `docs/` is partly stale, especially `docs/adding-effects.md`. Do not copy its recipe.
+- `.agents/rules/antigravity-rtk-rules.md` asks for an `rtk` prefix on shell commands; follow it only if `rtk` is installed.
+
+## Build
+
+```bash
+pio run -e esp32s3            # main target: ESP32-S3 N16R8 (16 MB flash, 8 MB OPI PSRAM)
+pio run -e esp32              # classic ESP32, no PSRAM assumed
+pio run -e esp32s3 -t upload
+cd dsp-control-app && npm install && npm start
+```
+
+- `default_envs` is empty: always pass `-e`.
+- `scripts/build_webui.py` runs before the build and bundles `dsp-control-app/` into `include/embedded_ui.h`. Edit the UI source, never the generated header.
+- Flash firmware and update the app together when the protocol changes.
+
+Feature switches in `config.h` / `-D`:
+
+| Define | Effect |
+|---|---|
+| `USING_SUB_OUT` | sub output and its own chain (also needs `I2S_SUB_DATA_OUT_PIN`) |
+| `USE_MASTER_MODE` | ESP32 is the I2S master (default: slave) |
+| `USING_AT_COMMAND_FOR_BT` | AT passthrough on Serial2; also `AT_CMD_BAUD`, `AT_RX_PIN`, `AT_TX_PIN` |
+| `USING_OUTPUT_GUARD` | output guard (NaN/Inf mute + reset, peak tracking) on by default |
+| `DISABLE_DUAL_CORE_DSP` | build the single-core pipeline |
+| `DISABLE_PERF_LOG` | removes the `[PERF]` lines; leave it undefined while investigating clicks |
+| `ONLY_SERIAL` | no WiFi |
+| `USING_DISPLAY`, `USING_BATTERY_MON` | TFT + encoder, INA226 battery monitor |
+| `SYS_DEFAULT_MUTE_SOURCE` / `_MUTE_DB` / `_MUTE_MS` / `_DUAL_CORE` | defaults of the CLI system settings |
+| `MUTE_PIN` (`pin_config.h`), `MUTE_PIN_LOGIC` (`config.h`) | mute output and the level that mutes |
+
+Algorithm switches kept for A/B: `BQ_USE_TDF2`, `DRC_LR2_FIX`, `DYNEQ_WARM_MODE`, `ISF_SKIP_IDLE_BANK_B` (all 1).
+
+## Hardware and audio I/O
+
+- QCC5125 Bluetooth is the I2S clock master; the ESP32 is slave, full duplex on `I2S_NUM_0`. Output goes to a PCM5102A DAC. The sub DAC uses `I2S_NUM_1`, TX only, sharing BCLK/WS.
+- 32-bit slots. `AudioIO` converts to normalized float32 and clamps on output. The audio path is float32 only.
+- Supported rates: 44.1, 48 and 96 kHz, detected by `AudioSync` (PCNT on BCLK). No others.
+- Buffers are interleaved stereo. `numSamples` in `process()` is the number of stereo frames, not floats.
+- `DSP_FRAME_SIZE` is set in `config.h`. The reference config had 256 (classic) / 512 (S3), but the user's S3 board logs show 256: check before computing a budget. At 96 kHz, 256 frames = 2.67 ms and 512 = 5.33 ms. That is the CPU budget, not end-to-end latency.
+- 8 DMA descriptors.
+- Do not change clock topology, I2S role, pins or PCM conversion as a side effect of effect work.
+
+## Source map
+
+```
+src/main.cpp                        tasks, reinit, shutdown, PERF log
+src/audio/audio_io.*                I2S, PCM conversion, TX-miss / RX-overflow counters
+src/audio/audio_sync.*              clock detection
+src/effects/dsp_module.h            base class of every effect
+src/effects/dsp_pipeline.*          main chain, sub chain, enable masks, order, guard
+src/effects/dsp_split.*, dsp_split_cfg.h   dual-core split
+src/effects/helper/biquad.*         TDF-II biquad, block kernels
+src/control/param/param_controller.*  command dispatch, GET_ALL_STATE
+src/control/param/preset_manager.*  presets in NVS
+src/control/param/settings_manager.*  other stored settings, incl. WiFi on/off
+src/control/system_control.*, sys_cmd.h   auto mute, dual core, guard, WiFi settings (g_system)
+src/control/chain_cmd.h, bt_at.*, log_stream.*   chain order, AT passthrough, log + CPU profile
+src/control/display/  src/control/wifi/
+src/utils/audio_cmd_queue.h         Core 0 -> audio task command queue
+unused/                             old experiments, not built
+```
+
+App (`dsp-control-app/js/`): `app.js` (connection, main modules), `protocol.js` (frames, IDs), `store.js`, `out-tabs.js` (tab bar), `sub-out.js`, `chain-edit.js`, `cli-core.js` (CLI language), `debug-log.js` (CLI tab UI and log), `bt-at.js`, `eq-graph.js`, `eq-designer.js`, `drc-graph.js`.
+
+## Tasks
+
+| Task | Core | Priority | Role |
+|---|---|---|---|
+| Audio | 1 | max-1 | read, process, write |
+| DspWorker | 0 | 20 | stage A of the split pipeline |
+| Control | 0 | 12 | commands, telemetry, mute |
+| Display | 0 | 8 | TFT, encoder |
+| Sync | 0 | 5 | clock monitor, triggers reinit |
+
+- Reinit order in `reinitPipeline()`: mute, `parkAudioTask()`, I2S reinit, pipeline init, reload preset, resume. Never suspend or delete the audio task: it may hold an I2S driver semaphore.
+- **Only the audio task mutates live DSP state.** Commands from Core 0 go through `AudioCmdQueue` (`post`, `runSync`, `fence`); it drains at most 8 commands or 1.5 ms per frame. Acks are sent from Core 0 by `flushResults()`.
+- Known gap: some editors in `display.cpp` still call DSP setters directly.
+
+### Dual core (ESP32-S3 only)
+
+- Core 0 runs the first part of the main and sub chains on frame n; core 1 runs the rest on frame n-1. Costs one extra frame of latency.
+- The split point rebalances every 64 frames from measured cycles. If a module moves from core 1 to core 0, that frame runs serially.
+- Each stage has its own scratchpad and each frame its own buffers. Touch parameters, init or reset only when the worker is idle (`waitIdle()`).
+- It can be switched at run time (`set sys.dualcore off`).
+
+## Real-time rules
+
+In `process()` and anything it calls: no allocation, NVS, file, WiFi, Serial or log calls, no blocking lock or delay, no coefficient design, no large stack buffers, no unbounded loops. Allocate in `init()`, check the result, and define a fallback. Smooth gain-like changes. Classic ESP32 has no PSRAM to rely on.
+
+`SharedScratchpad` has `buf1..buf6`. Current users: DRC 1-5, DynamicEQ 1-3, EQ 5-6 (DynamicEQ contains EQs), ISF 1, 2, 5, 6, LeftRightEQ 3-4. Scratch contents do not survive between modules.
+
+## Signal chains
+
+Main (factory order): MM Param Gain, Pre EQ, Pre Gain, Compander, Exciter, Dynamic Bass, Virtual Bass, Dynamic EQ, ISF 1, EQ 1, EQ 2, Left/Right EQ, DRC, Post Gain. Without `USING_SUB_OUT`, ISF 2 sits after ISF 1.
+
+- The first three and the last slot are locked; the rest can be reordered, from the app only. The app warns when DRC is not the last movable module. The TFT only displays the order.
+- `DSP_MODULE_COUNT` is 15 and counts ISF 2 even when it runs in the sub chain.
+
+Sub (`USING_SUB_OUT`): Dynamic Bass, Virtual Bass, EQ, Dynamic EQ, ISF 2, DRC, Sub Gain (locked last).
+
+- Input is the mono tap (L+R)/2 taken right after MM Param Gain + Pre EQ, so main EQ or DRC never affects the sub. This was an explicit user decision.
+- The tap is delayed to match main-chain lookahead latency.
+- The enable flag of Sub Gain is the master switch; when off, the sub chain is skipped.
+- Sub EQ defaults to a 4th-order Butterworth low-pass at 80 Hz, enabled. It comes after Virtual Bass, so it also removes harmonics above 80 Hz.
+- Sub Gain has polarity invert (param 2).
+
+### Module IDs
+
+| ID | Module | ID | Module |
+|---|---|---|---|
+| 01 | Pre Gain | 0B | ISF 1 |
+| 02 | Compander | 0C | ISF 2 |
+| 03 | Exciter | 0D | Pre EQ |
+| 04 | Dynamic Bass | 0E | MM Param Gain |
+| 05 | Dynamic EQ | 0F | Virtual Bass |
+| 06 | EQ 1 | 10 | Sub Gain |
+| 07 | EQ 2 | 11 | Sub Dynamic Bass |
+| 08 | DRC | 12 | Sub EQ |
+| 09 | Post Gain | 13 | Sub Dynamic EQ |
+| 0A | Left/Right EQ | 14 / 15 | Sub DRC / Sub Virtual Bass |
+| | | F0 | System |
+
+Enable-mask bits are tied to module ID, never to chain position. Use `getEnableMask()/applyEnableMask()` and the sub equivalents.
+
+- Main: 0 MM Param, 1 Pre EQ, 2 Pre Gain, 3 Compander, 4 Exciter, 5 Dyn Bass, 6 Dyn EQ, 7 ISF 1, 8 ISF 2 (unused with sub), 9 EQ 1, 10 EQ 2, 11 L/R EQ, 12 DRC, 13 Post Gain, 14 Virtual Bass.
+- Sub: 0 output on, 1 Dyn Bass, 2 EQ, 3 Dyn EQ, 4 DRC, 5 Virtual Bass, 6 ISF 2.
+
+## Protocol (USB Serial 115200 and WebSocket)
+
+`[AA][55][CMD][MODULE][LEN_L][LEN_H][DATA][CRC]`, CRC = XOR of CMD..DATA, max payload 64 bytes. A WebSocket message may hold several frames.
+
+| CMD | Meaning |
+|---|---|
+| 01-03 | set param, enable, disable |
+| 04-07 | EQ band, DynEQ low band, DynEQ high band, DynEQ thresholds |
+| 08-0A | save preset, load preset, get all state |
+| 0B-0E | ISF preset, band, get state, config |
+| 10-16 | WiFi |
+| 39, 40-4D | CPU/meter/battery requests and state reports (4B enable mask, 4A current preset) |
+| 50-52 | BT AT send, receive, capability |
+| 53-55 | chain order set, get, report (module F0 = main, 10 = sub) |
+| 56-57 | log control (expires after 10 s), log data |
+| 58-5A | system setting set `[key u8][f32]`, get, report |
+| FE / FF | ACK / error |
+
+- Numbers are little-endian. Set-param is `[param u8][value f32]`.
+- Units are historical and asymmetric, so copy an existing builder/handler pair instead of guessing. EQ band gain is sent as dB*256 and Q as Q*1024, but reported as real values. DRC ratio is sent x100 and reported real. DRC param IDs differ between SET (2 fc1, 3 fc2, 4 qLp, 5 qHp) and REPORT (2 fc1, 3 qLp, 4 fc2, 5 qHp, Q as Q*1024).
+- Queued commands are ACKed before the state dump arrives. Do not treat the first ACK as "state loaded".
+- Extend with new commands instead of changing payloads. Report new features in `GET_ALL_STATE` so the app shows them only when the firmware has them.
+
+## NVS
+
+- Presets: 5 slots in partition `nvs2`, one namespace per slot. Keys: `blob` (`PresetData`), `sub` (`SubPresetData`), `order`, `suborder`.
+- `PresetData` is accepted only when the size matches exactly. Changing the struct resets every saved slot, so prefer a new key, or add a migration, and tell the user.
+- `SubPresetData`: append new fields at the end only and extend the length check in `readSub()`. Downgrading from v20 to v19 loses the sub part of presets saved by v20.
+- A slot without sub data must load complete sub defaults, not keep the previous preset's state (`applySubNone()`).
+- Capture and apply must be symmetric. A past bug applied sub Virtual Bass values to the main one.
+- System settings: namespace `sys`, key `cfg`; only values the user set override the defaults. Current slot: `settings`. Menu tone: `main_menu_param`.
+- Flash writes stall both cores; keep them away from the audio path.
+
+## App rules
+
+- Vanilla JS/HTML/CSS. Must keep working over Electron Serial, Electron WebSocket and in the browser from the embedded UI.
+- `build_webui.py` concatenates all JS into one scope: duplicate top-level names silently overwrite each other. Use unique names or wrap the file in a function. `TWO_PI` is the only accepted duplicate.
+- Tabs: Main (Pre EQ, Pre Gain, Post Gain L/R, Post Gain Sub), Left Right, Sub Out, BT Passthrough, CLI.
+- Pre EQ, Pre Gain and Post Gain L/R show no switch and stay on. Post Gain Sub keeps its switch, which turns the sub output on/off. While it is off, the other sub modules are locked.
+- Sub Out must look and behave like the main tabs (graphs, meters, preset sync). Scope DOM queries to the right container so main code does not clear sub elements.
+- On preset change, clear the sub state first, then render from the new dump.
+- Bump the `?v=` query in `index.html` when JS or CSS changes.
+
+### CLI tab
+
+`help [group]`, `get [group|path]`, `set <path> <value>`, `set <group|band> k=v ...`, `enable|disable <module>`, `save|load 1-5`, `chain [sub] [move <m> <pos> | set a,b,c]`, `sys [defaults]`, `wifi on|off [force]`, `reboot`, `log on|off`, `prof on|off`, `clear`.
+
+- Every effect parameter must have a `set` command: when you add a parameter, add it to `cli-core.js`.
+- One bad value refuses the whole line. Results are echoed from values read back from the device.
+- System settings (applied and stored at once, not in presets): `mute_source` off/clock/level, `mute_db`, `mute_ms`, `dualcore`, `guard`, `wifi`. In master mode `clock` means `level`. Defaults: clock, -70 dBFS, 3000 ms, dual core on.
+
+## Adding an effect or parameter
+
+1. Module in `src/effects/`, deriving from `DspModule`: `init`, `process`, `reset`, `getName`, `getModuleId`, and `latencySamples()` if it adds delay.
+2. Unused module ID in `config.h`; update `DSP_MODULE_COUNT` and compare with the app's `protocol.js`.
+3. `dsp_pipeline.*`: instance, accessor, both chain layouts (with/without sub), a new free mask bit. Do not renumber bits.
+4. `param_controller.cpp`: set with length/range checks, enable, `GET_ALL_STATE`, meter if any.
+5. `preset_manager.cpp`: defaults, capture, apply, compatibility.
+6. App: `protocol.js`, `store.js`, UI, chain editor names, `cli-core.js`.
+7. Check: 44.1/48/96 kHz, sub on/off, dual core on/off, NaN/Inf, silence, full scale, clicks on enable/disable, preset round trip, mono compatibility for stereo effects. Compare loudness-matched.
+
+For research proposals give: purpose, overlap with existing modules, signal flow, sources and licences, CPU/RAM/latency estimate marked as an estimate, risks, recommendation. Priorities: psychoacoustic bass, speaker protection/limiting, loudness compensation, dynamics, then stereo; creative effects only on request.
+
+## Performance facts (board, 96 kHz, frame 256; budget 2667 us, 2500 cycles/sample)
+
+| Version | Case | Result |
+|---|---|---|
+| v16, one core | Virtual Bass + Compander on | 2689 cycles/sample = 107% |
+| v18, two cores | light | core 0 702 us, core 1 1226 us (max 1558) |
+| v18, two cores | heavy, sub on | core 0 1519 us, core 1 2272 us (max 2545) |
+| v20 + real `-O2`, two cores | Pre EQ, Compander, Exciter, Dynamic Bass, ISF 1, EQ 1, multi-band DRC; sub off | core 0 713 us, core 1 793 us (max 943), no TX miss |
+
+- Most expensive modules: Virtual Bass (about 600-640 cycles/sample), Dynamic Bass, Exciter, Dynamic EQ.
+- Host/x86 timing does not predict the S3: a "halved instruction count" EQ change barely moved cycles on the board. Decide with `prof on` and `[PERF]` logs.
+- In `[PERF]`: rising `TX miss` during playback means late output; `DAC clip` or peak > 1.0 means overload; rising max us or timeouts mean CPU/flash stalls.
+
+## Open items
+
+- Original complaint: after long playback the sound becomes distorted, then noisy, then recovers by itself. Root cause not confirmed on hardware.
+- v18 still clicked in the heavy case and faintly in the light case. v19 splits the sub chain too and adds TX-miss counters. v20 in a light case ran 90 s with every counter at 0; the heavy case is not in yet. If counters stay flat and it still clicks, compare with `dualcore off`.
+- v20 builds with PlatformIO for `esp32s3` (RAM 44.5%, flash 21.2%) and `esp32` (RAM 37.5%, flash 20.7%), 2026-12-26, no errors. The Arduino core appends `-Os` after `build_flags`, so `-O2` there has no effect (checked on v20; `esp32` still builds as `-Os`); `src/` on `esp32s3` now gets a real `-O2 -fno-unroll-loops` through `build_src_flags`. Run on the board once (2026-12-26, 90 s, sub and Virtual Bass off, see the table above). The heavy case with `-O2` is not measured yet.
+- No limiter after Post Gain, so high gain clips at the DAC.
+- Reordering a chain during playback has no fade.
+- Changing sample rate reloads the preset and drops unsaved edits.
+- DRC crossover type `q` (Q-controlled) still has a notch at the crossover.
+
+## Roadmap (user's ideas, not started)
+
+- Master mode on/off at run time, with sample-rate selection **in master mode only** (decided: no DSP sample-rate setting in slave mode).
+- Sub source: after main (before L/R EQ) or before main (after Pre Gain).
+- CLI settings for battery, display, frame size, DMA count, and main mono/stereo (mono disables L/R EQ and sets I2S std to mono). `config.h` values stay as defaults.
+- ADAU-style drawing of the effect graph instead of fixed reorderable modules.
+- Port to pure ESP-IDF for ESP32-S31 with A2DP, LE Audio and AirPlay.

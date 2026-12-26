@@ -57,8 +57,8 @@ static void profReport(DspPipeline& pl, uint32_t fs) {
     const bool   two      = pl.profStageATotal().profN != 0;
     const size_t split    = two ? pl.getSplit() : 0;
     profModule("c0", pl.profStageATotal(), budget, frameLen);
-    profModule("c1", pl.profMainTotal(), budget, frameLen);
-    for (size_t i = 0; i < pl.getChainLength(); i++) profModule(i < split ? " c0" : " c1", *pl.getChain()[i], budget, frameLen);
+    profModule(two ? "c1" : "main", pl.profMainTotal(), budget, frameLen);       // dual core off: one total
+    for (size_t i = 0; i < pl.getChainLength(); i++) profModule(!two ? " -" : (i < split ? " c0" : " c1"), *pl.getChain()[i], budget, frameLen);
 #else
     profModule("main", pl.profMainTotal(), budget, frameLen);
     for (size_t i = 0; i < pl.getChainLength(); i++) profModule(" -", *pl.getChain()[i], budget, frameLen);
@@ -67,7 +67,7 @@ static void profReport(DspPipeline& pl, uint32_t fs) {
     profModule("sub", pl.profSubTotal(), budget, frameLen);      // one-core path only (empty when split)
 #if DSP_DUAL_CORE
     const size_t subSplit = two ? pl.getSubSplit() : 0;
-    for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(i < subSplit ? "sc0" : "sc1", *pl.getSubChain()[i], budget, frameLen);
+    for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(!two ? " -" : (i < subSplit ? "sc0" : "sc1"), *pl.getSubChain()[i], budget, frameLen);
 #else
     for (size_t i = 0; i < pl.getSubChainLength(); i++) profModule(" -", *pl.getSubChain()[i], budget, frameLen);
 #endif

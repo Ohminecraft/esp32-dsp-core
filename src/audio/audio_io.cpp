@@ -199,6 +199,7 @@ void AudioIO::initI2S() {
         I2S_DATA_BIT_WIDTH_32BIT,
         I2S_SLOT_MODE_MONO
     );
+    std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;                 // the mono default is LEFT only: the DAC's right output stayed silent
     std_cfg.gpio_cfg.dout      = (gpio_num_t)I2S_SUB_DATA_OUT_PIN; // separate DOUT pin for sub out (-1 = not connected yet)
     std_cfg.gpio_cfg.din       = I2S_GPIO_UNUSED;                  // TX-only channel: never claim the shared DIN pin
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txSubHandle, &std_cfg));

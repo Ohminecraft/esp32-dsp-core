@@ -74,9 +74,13 @@ export const CMD = {
     SET_CHAIN_ORDER:    0x53, // app -> device: IDs of the movable slots (all of them, each exactly once); ACK 0 = applied, 1 = refused
     GET_CHAIN_ORDER:    0x54, // app -> device: no payload, answer is REPORT_CHAIN_ORDER
     REPORT_CHAIN_ORDER: 0x55, // device -> app: [headLocked][tailLocked][IDs of the whole main chain, in order]
-    // Firmware log + CPU profile (Debug tab), MODULE.SYSTEM
+    // Firmware log + CPU profile (CLI tab), MODULE.SYSTEM
     LOG_CONTROL: 0x56,         // app -> device: [stream][profile]; expires after 10 s
     LOG_DATA:    0x57,         // device -> app: log text (<=64 B per frame); empty = log supported
+    // System settings (CLI tab), MODULE.SYSTEM — see control/sys_cmd.h
+    SYS_SET:     0x58,         // app -> device: [key][value f32]; ACK 0 = accepted
+    SYS_GET:     0x59,         // app -> device: no payload
+    SYS_REPORT:  0x5A,         // device -> app: [key][value f32]
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };

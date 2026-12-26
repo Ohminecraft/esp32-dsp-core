@@ -1070,6 +1070,7 @@ void Display::handleEncoder(EncoderEvent enc) {
             }
             // WiFi toggle - direct toggle, no edit mode
             if (_focusIdx == 0) {
+                if (_settingsMgr) _settingsWifi = _settingsMgr->getWifiEnabled();   // the CLI may have changed it
                 _settingsWifi = !_settingsWifi;
                 if (_settingsMgr) _settingsMgr->setWifiEnabled(_settingsWifi);
                 wifiOnOffTriggered = true;

@@ -37,6 +37,7 @@ private:
     int32_t _fCut;
     int32_t _dry;
     int32_t _wet;
+    int32_t _midWarm = 0;   // samples the mid filters still have to run before their output is used
 
     static constexpr float BASS_FREQ = 250.0f; // Fixed bass/mid crossover
 

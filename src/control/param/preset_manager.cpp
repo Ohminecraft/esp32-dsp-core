@@ -8,6 +8,7 @@
  */
 
 #include "preset_manager.h"
+#include <stddef.h>
 #include "../../utils/debug_log.h"
 
 #define TAG "PRESET"
@@ -434,6 +435,9 @@ struct SubPresetData {
     int32_t vb_evenMix;      // 0..100 %
     int32_t vb_gainDb100;    // 0.01 dB
     int32_t vb_fundCutHz;    // 0 = off, else 20..200
+
+    // Added later: keep new fields AFTER this point (readSub() accepts blobs that end before it)
+    uint8_t invert;          // sub polarity inverted
 };
 
 void PresetManager::captureSub(SubPresetData& sd, DspPipeline& pl) {
@@ -447,6 +451,7 @@ void PresetManager::captureSub(SubPresetData& sd, DspPipeline& pl) {
     sd.vb_fundCutHz = pl.getSubVirtualBass().getFundamentalCut();
 
     sd.mute        = pl.getSubGain().isMuted() ? 1 : 0;
+    sd.invert      = pl.getSubGain().isInverted() ? 1 : 0;
     sd.gain_db_q88 = pl.getSubGain()._gainDb;
 
     DynamicBass& db = pl.getSubDynamicBass();
@@ -542,6 +547,7 @@ void PresetManager::applySub(const SubPresetData& sd, DspPipeline& pl) {
 
     pl.getSubGain().setGainDb(sd.gain_db_q88);
     pl.getSubGain().setMute(sd.mute != 0);
+    pl.getSubGain().setInvert(sd.invert != 0);
 
     pl.getSubVirtualBass().setCrossoverFreq(sd.vb_xoverHz);
     pl.getSubVirtualBass().setIntensity(sd.vb_intensity);
@@ -624,7 +630,8 @@ bool PresetManager::readSub(uint8_t slot, SubPresetData& sd) {
     size_t len = sizeof(SubPresetData);
     esp_err_t e = nvs_get_blob(h, "sub", &sd, &len);
     nvs_close(h);
-    return e == ESP_OK && len == sizeof(SubPresetData);
+    // Blobs saved before `invert` existed are shorter; the memset above left it 0 (not inverted)
+    return e == ESP_OK && (len == sizeof(SubPresetData) || len == offsetof(SubPresetData, invert));
 }
 
 #endif // USING_SUB_OUT

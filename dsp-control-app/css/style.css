@@ -1618,15 +1618,20 @@ body {
 
 /* ── BT AT passthrough tab ───────────────────────────────────────────── */
 .bt-panel { display: flex; flex-direction: column; gap: 8px; }
-.dbg-log {
-    height: 600px; overflow-y: auto; padding: 8px 10px; border-radius: 6px;
-    background: #0d1117; color: #c9d1d9; border: 1px solid var(--border, #30363d);
-    font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
-}
+.dbg-log { height: 520px; }
 .dbg-filter { width: 150px; padding: 4px 8px; font-size: 12px; border-radius: 6px; background: #0d1117; color: #c9d1d9; border: 1px solid var(--border, #30363d); }
 .dbg-e .bt-text { color: #ff7b72; }
 .dbg-w .bt-text { color: #d29922; }
 .dbg-p .bt-text { color: #79c0ff; white-space: pre; }
+/* CLI tab: command echo and replies, shown between the log lines */
+.cli-line .bt-text { white-space: pre-wrap; word-break: break-word; }
+.cli-cmd { margin-top: 6px; }
+.cli-cmd .bt-text { color: #fff; font-weight: 600; }
+.cli-ok .bt-text { color: #7ee787; }
+.cli-err .bt-text { color: #ff7b72; }
+.cli-dim .bt-text { color: #8b949e; }
+.sub-phase { padding: 6px 12px; margin-bottom: 8px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.cli-prompt { flex: none; font: 600 14px ui-monospace, Consolas, monospace; color: #7ee787; }
 .bt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .bt-title { font-weight: 600; font-size: 14px; }
 .bt-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg-graph); color: #fff; opacity: .85; }

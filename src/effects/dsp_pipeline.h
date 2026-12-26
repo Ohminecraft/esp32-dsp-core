@@ -125,6 +125,9 @@ public:
 
     // ── Output health telemetry (read from Core 0, written by the audio task) ──
     uint32_t getNanResets() const { return _nanResets; }
+    // Output guard (NaN/Inf mute + state reset, peak tracking). Switchable at run time from the CLI.
+    void setOutputGuard(bool on) { _guardOn = on; }
+    bool getOutputGuard() const  { return _guardOn; }
 
     // CPU profile (Debug tab). Off by default; when on, every module and both chains are timed with the cycle counter.
     void       setProfiling(bool on)      { _profiling = on; }
@@ -209,7 +212,7 @@ private:
 
     void runModules(DspModule* const* list, size_t count, float* samples, size_t numSamples,
                     SharedScratchpad* pad, float* tap, size_t* tapN);
-    bool outputIsBad(const float* samples, size_t total);   // USING_OUTPUT_GUARD scan, tracks the peak
+    bool outputIsBad(const float* samples, size_t total);   // output guard scan, tracks the peak
 #ifdef USING_SUB_OUT
     const float* runSubChain(const float* tap, size_t tapN, size_t numSamples);
     void resetSubState();                                    // before the sub runs again after being off
@@ -274,6 +277,11 @@ private:
 #endif
 
     volatile uint32_t _nanResets = 0;
+#ifdef USING_OUTPUT_GUARD
+    volatile bool _guardOn = true;
+#else
+    volatile bool _guardOn = false;
+#endif
 
     struct ProfTotal : public DspModule {          // carries the counters of a whole chain
         void process(float* __restrict, size_t) override {}
