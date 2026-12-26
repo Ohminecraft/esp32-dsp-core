@@ -20,6 +20,8 @@ void logStreamControl(const uint8_t* data, uint16_t len) {
     s_lastCtrlMs = millis();
 }
 
+bool logStreamProfiling() { return s_profile; }
+
 void logStreamReportCapability(UartProtocol& uart) {
     uart.sendFrame(CMD_LOG_DATA, MODULE_ID_SYSTEM, nullptr, 0);
 }

@@ -1,0 +1,206 @@
+/**
+ * Runs the whole pipeline through random settings, orders and events and writes one line of hashes per block.
+ * run.sh builds this file twice, against firmware v20 and against the working tree: the two outputs must be equal,
+ * i.e. every sample of the main and the sub output is bit-identical.
+ *
+ *   test_pipeline <single|dual> <sampleRate> <seeds>
+ */
+#include <Arduino.h>
+#include <atomic>
+#include <cmath>
+#include <new>
+#include <type_traits>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
+#define private public
+#define protected public
+#include "effects/dsp_pipeline.h"
+#include "effects/dsp_split.h"
+#undef private
+#undef protected
+
+HardwareSerial Serial, Serial0;
+void logPrintf(Print*, const char*, ...) {}
+
+static const int N = DSP_FRAME_SIZE;
+
+struct Rng {
+    uint32_t s;
+    uint32_t next() { s = s * 1664525u + 1013904223u; return s >> 8; }
+    int   pick(int n)          { return (int)(next() % (uint32_t)n); }
+    bool  chance(int pct)      { return pick(100) < pct; }
+    float range(float a, float b) { return a + (b - a) * (float)(next() & 0xFFFF) / 65535.0f; }
+};
+
+static EQFilterParams band(int type, int f0, float q, float db) {
+    EQFilterParams p{};
+    p.enabled = true; p.type = type; p.f0 = f0; p.Q = FLOAT_TO_Q_Q610(q); p.gain = FLOAT_TO_DB_Q8(db);
+    return p;
+}
+
+static void randomEq(ParametricEQ& e, Rng& r, int bands) {
+    for (int i = 0; i < bands; i++)
+        e.setBand(i, band(r.chance(50) ? EQ_FILTER_TYPE_PEAKING : EQ_FILTER_TYPE_LOW_SHELF, 40 + r.pick(9000), r.range(0.5f, 3.0f), r.range(-6, 6)));
+}
+
+static void randomDrc(DRC& d, Rng& r) {
+    d.setMode((DRCMode)(DRC_MODE_FULLBAND + r.pick(DRC_MODE_3BAND - DRC_MODE_FULLBAND + 1)));
+    for (int b = 0; b < 4; b++) { d.setThreshold(b, r.range(-40, -6)); d.setRatio(b, 150 + r.pick(800)); }
+    if (r.chance(60)) for (int b = 0; b < 4; b++) d.setLookahead(b, 3.0f);
+}
+
+static void shuffle(uint8_t* a, size_t n, Rng& r) { for (size_t i = n; i > 1; i--) std::swap(a[i - 1], a[r.pick((int)i)]); }
+
+static void shuffleMain(DspPipeline& p, Rng& r) {
+    uint8_t ids[32]; const size_t n = p.getChainOrder(ids, sizeof(ids));
+    shuffle(ids, n, r);
+    if (!p.setChainOrder(ids, n)) printf("setChainOrder refused\n");
+}
+
+#ifdef USING_SUB_OUT
+static void shuffleSub(DspPipeline& p, Rng& r) {
+    uint8_t ids[32]; const size_t n = p.getSubChainOrder(ids, sizeof(ids));
+    shuffle(ids, n, r);
+    if (!p.setSubChainOrder(ids, n)) printf("setSubChainOrder refused\n");
+}
+#endif
+
+static void lookaheads(DspPipeline& p, Rng& r) {
+    p.getCompander().setLookahead(r.chance(50) ? r.range(0.5f, 9.0f) : 0.0f);
+    p.getDynamicBass().setLookahead(r.chance(50) ? r.range(0.5f, 9.0f) : 0.0f);
+    p.getDynamicEq().setLookahead(r.chance(50) ? r.range(0.5f, 9.0f) : 0.0f);
+#ifdef USING_SUB_OUT
+    p.getSubDynamicBass().setLookahead(r.chance(30) ? r.range(0.5f, 9.0f) : 0.0f);
+    p.getSubDynamicEq().setLookahead(r.chance(30) ? r.range(0.5f, 9.0f) : 0.0f);
+#endif
+}
+
+static void configure(DspPipeline& p, Rng& r) {
+    p.applyEnableMask((uint16_t)(r.next() | 0x2007));           // MM gain, Pre EQ, Pre Gain, Post Gain stay on
+    p.getMMParamGain().setGainDb((int16_t)(-r.pick(6) * 256));
+    p.getExciter().setDry(r.chance(50) ? 100 : 60);
+    p.getVirtualBass().setIntensity(20 + r.pick(80));
+    p.getCompander().setThreshold(r.range(-40, -10));
+    randomEq(p.getPreEq(), r, 3);
+    randomEq(p.getEqDsp_1(), r, 6);
+    randomEq(p.getEqDsp_2(), r, 3);
+    randomEq(p.getLeftRightEq().getEqLeft(), r, 3);
+    randomEq(p.getDynamicEq().getEqLow(), r, 3);
+    randomEq(p.getDynamicEq().getEqHigh(), r, 2);
+    randomDrc(p.getDrc(), r);
+#ifdef USING_SUB_OUT
+    p.applySubEnableMask((uint8_t)(r.next() | (r.chance(80) ? 1 : 0)));
+    p.getSubGain().setInvert(r.chance(50));
+    randomEq(p.getSubDynamicEq().getEqLow(), r, 2);
+    randomDrc(p.getSubDrc(), r);
+#endif
+    lookaheads(p, r);
+    p.setOutputGuard(r.chance(50));
+}
+
+static void event(DspPipeline& p, Rng& r) {
+    switch (r.pick(9)) {
+        case 0: shuffleMain(p, r); break;
+        case 1: p.resetChainOrder(); break;
+        case 2: p.applyEnableMask((uint16_t)(r.next() | 0x2007)); break;
+        case 3: lookaheads(p, r); break;
+#ifdef USING_SUB_OUT
+        case 4: shuffleSub(p, r); shuffleMain(p, r); break;      // several changes between two blocks
+        case 5: p.resetSubChainOrder(); break;
+        case 6: p.getSubGain().setEnabled(!p.getSubGain().isEnabled()); break;
+        case 7: p.applySubEnableMask((uint8_t)r.next()); break;
+#endif
+        case 8: configure(p, r); shuffleMain(p, r); break;       // like a preset load
+        default: break;
+    }
+}
+
+static void fill(float* b, int n, long& t, float fs, Rng& r, bool nan) {
+    for (int i = 0; i < n; i++, t++) {
+        const double s = (double)t / fs;
+        const float v = 0.4f * (float)sin(2 * M_PI * fmod(55 * s, 1)) + 0.2f * (float)sin(2 * M_PI * fmod(1500 * s, 1));
+        b[2 * i]     = v + r.range(-0.1f, 0.1f);
+        b[2 * i + 1] = 0.7f * v + r.range(-0.1f, 0.1f);
+    }
+    if (nan) b[n] = NAN;
+}
+
+static uint32_t hash(const float* b, int floats) {
+    uint32_t h = 2166136261u;
+    const uint8_t* q = (const uint8_t*)b;
+    for (size_t i = 0; i < (size_t)floats * sizeof(float); i++) h = (h ^ q[i]) * 16777619u;
+    return h;
+}
+
+// v20 processes in place and returns nothing; later versions return where the main output is
+template <class P> static const float* runMain(P& p, float* b, size_t n) {
+    if constexpr (std::is_void_v<decltype(p.processFrame(b, n))>) { p.processFrame(b, n); return b; }
+    else return p.processFrame(b, n);
+}
+
+int main(int argc, char** argv) {
+    const bool dual  = argc > 1 && !strcmp(argv[1], "dual");
+    const int  fs    = argc > 2 ? atoi(argv[2]) : 96000;
+    const int  seeds = argc > 3 ? atoi(argv[3]) : 10;
+    float buf[2 * N];
+    for (int seed = 1; seed <= seeds; seed++) {
+        // zeroed memory, like the static instance on the board
+        DspPipeline* p = new (calloc(1, sizeof(DspPipeline))) DspPipeline;
+        DspSplit*    s = new (calloc(1, sizeof(DspSplit))) DspSplit;
+        Rng cfg{(uint32_t)seed * 7919u}, sig{(uint32_t)seed * 104729u};
+        long t = 0;
+        p->init(fs, 2);
+        if (seed > 1) { configure(*p, cfg); if (seed > 2) shuffleMain(*p, cfg); }       // seed 1: factory defaults
+#ifdef USING_SUB_OUT
+        if (seed == 2) p->getSubGain().enable();
+#endif
+        // Half of the dual-core runs use a fixed core split. The others let it move with the measured load. Those get no
+        // events and no NaN: a change made between two blocks reaches the modules on core 1 one block earlier than those
+        // on core 0, so the output would depend on where the split is at that moment.
+        const bool fixedSplit = seed % 2 == 0;
+        if (dual) { if (fixedSplit) p->setFixedSplit(2 + cfg.pick(12), cfg.pick(8)); s->begin(p); }
+        for (int f = 0; f < 200; f++) {
+            if (dual) s->waitIdle();
+            const bool repeatable = !dual || fixedSplit;
+            if (seed > 2 && cfg.chance(6) && repeatable) event(*p, cfg);
+            if (seed % 5 == 0 && f == 100 && repeatable) { if (dual) s->flush(); p->init(fs, 2); }    // sample-rate change: order is kept
+            const int  n   = cfg.chance(5) ? N / 2 : N;                                 // short read
+            const bool nan = cfg.chance(2) && p->getOutputGuard() && repeatable;
+            const float *m, *sub = nullptr;
+            int outN = n;
+            if (dual) {
+                fill(s->inputBuffer(), n, t, fs, sig, nan);
+                const DspSplit::Out o = s->process(n);
+                m = o.main; sub = o.sub; outN = (int)o.n;
+            } else {
+                fill(buf, n, t, fs, sig, nan);
+                m = runMain(*p, buf, n);
+#ifdef USING_SUB_OUT
+                sub = p->processSub(n);
+#endif
+            }
+            printf("seed %d block %d n %d main %08x sub %08x\n", seed, f, outN, hash(m, 2 * outN), sub ? hash(sub, 2 * outN) : 0u);
+        }
+        if (dual) s->flush();
+        // The same loads must lead to the same core split
+        p->setFixedSplit(0);
+        p->_split = 2; p->_subSplit = 0;          // where the measured loads left it differs from run to run
+        for (int i = 0; dual && i < 50; i++) {
+            if (cfg.chance(30)) shuffleMain(*p, cfg);
+            p->applyEnableMask((uint16_t)(cfg.next() | 0x2007));
+            for (size_t m = 0; m < p->getChainLength(); m++) p->getChain()[m]->loadCyc = cfg.pick(170000);
+#ifdef USING_SUB_OUT
+            p->applySubEnableMask((uint8_t)cfg.next());
+            for (size_t m = 0; m < p->getSubChainLength(); m++) p->getSubChain()[m]->loadCyc = cfg.pick(170000);
+#endif
+            p->rebalance(N);
+            printf("seed %d split %d: %d main %d sub\n", seed, i, (int)p->getSplit(), (int)p->getSubSplit());
+        }
+        printf("seed %d nan main %u peak %.6f mask %04x\n", seed, (unsigned)p->getNanResets(), p->takePeak(), p->getEnableMask());
+        s->~DspSplit(); free(s);           // stops the worker thread
+        p->~DspPipeline(); free(p);
+    }
+    return 0;
+}

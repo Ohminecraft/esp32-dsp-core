@@ -7,6 +7,19 @@
 
 static const char* TAG = "AudioIO";
 
+// Rate the I2S clock is set up for. As a slave the port samples BCLK/WS with a module clock of 8 x BCLK of this rate, and
+// it needs at least 8 x the real BCLK (bclk_div in driver/i2s_std.h). The source changes its rate 1.5-2 s before AudioSync
+// reports it: set up for 48 kHz with 96 kHz coming in, only 4 x was left and the samples were garbled. So always use the
+// fastest supported rate; a slower source just gets more margin.
+static uint32_t clockSetupRate(int32_t sampleRate) {
+#if defined(USE_MASTER_MODE)
+    return (uint32_t)sampleRate;
+#else
+    (void)sampleRate;
+    return 96000;
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // Static buffer definitions
 // ---------------------------------------------------------------------------
@@ -52,10 +65,10 @@ void AudioIO::reinit(int32_t sampleRate) {
     if (sampleRate <= 0) return;
     _sampleRate = sampleRate;
 
-    // Slave mode: only update sample_rate_hz for DMA buffer sizing.
-    // Clock registers are irrelevant — QCC5125 drives BCLK/LRCK directly.
+    // Slave mode: QCC5125 drives BCLK/LRCK, the clock setup is the same for every rate (clockSetupRate).
+    // Stopping and starting the channels drops the blocks of the old rate.
     i2s_std_clk_config_t clk = {};
-    clk.sample_rate_hz = (uint32_t)_sampleRate;
+    clk.sample_rate_hz = clockSetupRate(_sampleRate);
     clk.clk_src        = I2S_CLK_SRC_DEFAULT;  // unused in slave, but required by API
     clk.mclk_multiple  = I2S_MCLK_MULTIPLE_256;
 
@@ -68,10 +81,14 @@ void AudioIO::reinit(int32_t sampleRate) {
     i2s_channel_disable(_txSubHandle);
     #endif
 
-    i2s_channel_preload_data(_txHandle, s_zeroBuf, sizeof(s_zeroBuf), &bytesTxLoaded); // prime TX with zeros to avoid garbage on underrun
-    #ifdef USING_SUB_OUT
-    i2s_channel_preload_data(_txSubHandle, s_zeroBuf, DSP_FRAME_SIZE * sizeof(int32_t), &bytesSubTxLoaded);   // mono: one int32 per frame
-    #endif
+    // Zeros into every DMA buffer: the ring starts again at the first one, and buffers that were not sent before the stop
+    // still hold old audio.
+    for (int i = 0; i < DSP_DMA_BUFFER_COUNT; i++) {
+        i2s_channel_preload_data(_txHandle, s_zeroBuf, sizeof(s_zeroBuf), &bytesTxLoaded);
+        #ifdef USING_SUB_OUT
+        i2s_channel_preload_data(_txSubHandle, s_zeroBuf, DSP_FRAME_SIZE * sizeof(int32_t), &bytesSubTxLoaded);   // mono: one int32 per frame
+        #endif
+    }
 
     i2s_channel_reconfig_std_clock(_rxHandle, &clk);
     i2s_channel_reconfig_std_clock(_txHandle, &clk);
@@ -181,9 +198,8 @@ void AudioIO::initI2S() {
     std_cfg.gpio_cfg.invert_flags.ws_inv   = false;
 
     // ── Clock config ──────────────────────────────────────────────────────
-    // In slave mode the IDF ignores these for actual clock generation,
-    // but sample_rate_hz is still used to size the DMA ring buffer.
-    std_cfg.clk_cfg.sample_rate_hz = (uint32_t)_sampleRate;
+    // Slave: sets the module clock that samples BCLK/WS, see clockSetupRate(). mclk_multiple is for the master only.
+    std_cfg.clk_cfg.sample_rate_hz = clockSetupRate(_sampleRate);
     std_cfg.clk_cfg.clk_src        = I2S_CLK_SRC_DEFAULT;
     std_cfg.clk_cfg.mclk_multiple  = I2S_MCLK_MULTIPLE_256;
 
@@ -302,6 +318,21 @@ size_t IRAM_ATTR AudioIO::readFrame(float* __restrict buffer, size_t numSamples)
 }
 
 // ---------------------------------------------------------------------------
+// Output fade — only while the level changes or is zero
+// ---------------------------------------------------------------------------
+
+void AudioIO::fadeBlock(int32_t* buf, size_t frames, size_t channels) const {
+    int pos = _fadeFrom;
+    for (size_t i = 0; i < frames; i++) {
+        if (_outputOn) { if (pos < FADE_FRAMES) pos++; }
+        else           { if (pos > 0) pos--; }
+        const float t = (float)pos * (1.0f / FADE_FRAMES);
+        const float g = t * t * (3.0f - 2.0f * t);          // no corner at either end
+        for (size_t c = 0; c < channels; c++, buf++) *buf = (int32_t)((float)*buf * g);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Write — hot path
 // ---------------------------------------------------------------------------
 
@@ -325,6 +356,16 @@ size_t IRAM_ATTR AudioIO::writeFrame(const float* __restrict buffer, size_t numS
     }
     if (clips) _clipSamples = _clipSamples + clips;
     if (nans)  _nanSamples  = _nanSamples + nans;
+
+    _fadeFrom = _fadePos;
+    if (!_outputOn || _fadeFrom < FADE_FRAMES) {
+        fadeBlock(s_txBuf, numSamples, (size_t)_numChannels);
+        const int n = (int)numSamples;
+        if (_outputOn) _fadePos = (_fadePos + n < FADE_FRAMES) ? _fadePos + n : FADE_FRAMES;
+        else           _fadePos = (_fadePos > n) ? _fadePos - n : 0;
+    }
+    if (_outputOn || _fadeFrom > 0)                 _silentBlocks = 0;
+    else if (_silentBlocks <= DSP_DMA_BUFFER_COUNT) _silentBlocks++;
 
     size_t bytesWritten = 0;
     esp_err_t err = i2s_channel_write(
@@ -359,6 +400,14 @@ size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_
         s_txBuf[i] = (int32_t)(v * 2147483648.0f);
         #else
         s_txSubBuf[i] = (int32_t)(v * 2147483648.0f);
+        #endif
+    }
+
+    if (!_outputOn || _fadeFrom < FADE_FRAMES) {            // same fade as the main block just written
+        #ifdef USING_SUB_OUT_ASYNC
+        fadeBlock(s_txBuf, numSamples, 1);
+        #else
+        fadeBlock(s_txSubBuf, numSamples, 1);
         #endif
     }
 

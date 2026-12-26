@@ -24,6 +24,8 @@ class DspPipeline;
 
 /** Called by the command dispatcher (control task or async_tcp task). */
 void logStreamControl(const uint8_t* data, uint16_t len);
+/** `prof on` in the CLI: the [PERF] lines of the control task are printed only then. */
+bool logStreamProfiling();
 /** Tell the app the feature exists (part of GET_ALL_STATE). */
 void logStreamReportCapability(UartProtocol& uart);
 /** Call from the control task loop. */

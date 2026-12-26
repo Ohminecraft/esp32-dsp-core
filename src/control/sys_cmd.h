@@ -29,6 +29,7 @@ enum SysKey : uint8_t {
     SYS_KEY_DUAL_CORE    = 4,
     SYS_KEY_OUTPUT_GUARD = 5,
     SYS_KEY_WIFI         = 6,
+    SYS_KEY_RATE_MUTE_MS = 7,       // mute after a sample-rate change, 100..60000
     // actions (value ignored)
     SYS_KEY_REBOOT       = 0x70,
     SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard settings (WiFi is left as it is)

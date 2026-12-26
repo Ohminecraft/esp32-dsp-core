@@ -149,11 +149,13 @@ static void parkAudioTask() {
 }
 
 static void reinitPipeline(uint32_t newRateHz) {
-    g_system.setClock(false);       // mute (if enabled) before the audio stops
+    parkAudioTask();                // fades out first, so the mute pin does not cut into the signal
+    g_system.setClock(false);       // muted (if enabled) while the audio is stopped
     g_system.updateMute();
-    parkAudioTask();
 
+    bool rateChanged = false;
     if (newRateHz > 0 && newRateHz != g_lastReinitSampleRate && !g_inNvsSaving) { // Prevent Click sound when save saving preset
+        rateChanged = g_lastReinitSampleRate != 0;      // the first clock after boot is not a change
         g_lastReinitSampleRate = newRateHz;
         g_audioIO.reinit(newRateHz);
         g_pipeline.init((int32_t)newRateHz, DSP_NUM_CHANNELS);
@@ -167,6 +169,7 @@ static void reinitPipeline(uint32_t newRateHz) {
         g_pipelineReady = true;
         g_isclockabsent = false;
         stopAutoShutdownTimer();
+        if (rateChanged) g_system.rateChanged();        // before setClock(): the pin must not open in between
         g_system.setClock(true);
         LOG_INFO("SYNC", "Pipeline reinit done: %lu Hz", (unsigned long)newRateHz);
     } else {
@@ -208,6 +211,17 @@ static void onRateChange(ClockState state, uint32_t rateHz) {
 // Audio Task (Core 1, Priority 24)
 // ============================================================================
 
+// Two reads in a row without data (30 ms): the source stopped its clock, as it does before it changes the sample
+// rate. AudioSync needs up to maxDetectMs() to report the new rate, and until then the I2S port and the DSP still
+// run with the old one, so mute right away. If the rate stays the same the hold simply runs out.
+static void IRAM_ATTR watchClockGap(size_t framesRead) {
+    static uint8_t missed = 0;
+    if (framesRead > 0) { missed = 0; return; }
+    g_audioIO.cutOutput();                          // nothing is being played: fade in when data comes again
+    if (missed < 2) missed++;
+    if (missed == 2) g_system.holdMute(AudioSync::maxDetectMs());
+}
+
 void IRAM_ATTR audioTask(void* param) {
     LOG_INFO("AUDIO", "Audio task started on core %d", xPortGetCoreID());
     size_t sampleReadSize = 0;
@@ -220,9 +234,12 @@ void IRAM_ATTR audioTask(void* param) {
         // Stage A of the previous block must be finished before anything below touches DSP state.
         if (g_split.active()) g_split.waitIdle();
 #endif
-        // Pipeline not ready (reinit in progress or clock absent) — wait here. At this point the
-        // task holds no I2S driver lock, so the caller of parkAudioTask() may reconfigure.
-        if (!g_pipelineReady) {
+        // Pipeline not ready (reinit in progress or clock absent) — play on until the output has faded out
+        // (17 blocks; at once without a clock), then wait here. At this point the task holds no I2S driver
+        // lock, so the caller of parkAudioTask() may reconfigure.
+        const bool ready = g_pipelineReady;
+        g_audioIO.setOutputOn(ready && !g_system.holding());
+        if (!ready && g_audioIO.outputDrained()) {
             g_audioIO.holdTx();                      // stopped on purpose: missed blocks are not counted
 #if DSP_DUAL_CORE
             if (g_split.active()) g_split.flush();   // do not replay a block from before the restart
@@ -246,6 +263,7 @@ void IRAM_ATTR audioTask(void* param) {
             // rest of the chain (and the sub chain) on the previous one. One block of extra latency.
             float* in = g_split.inputBuffer();
             sampleReadSize = g_audioIO.readFrame(in, DSP_FRAME_SIZE);
+            watchClockGap(sampleReadSize);
             if (sampleReadSize == 0) continue;
             g_system.feedLevel(in, sampleReadSize * DSP_NUM_CHANNELS);
 
@@ -264,12 +282,13 @@ void IRAM_ATTR audioTask(void* param) {
 
         // 1. Read input frame from Source (I2S or USB) into g_audioBuf
         sampleReadSize = g_audioIO.readFrame(g_audioBuf, DSP_FRAME_SIZE);
+        watchClockGap(sampleReadSize);
         if (sampleReadSize == 0) continue; // Read timeout or error — skip processing and try again
         g_system.feedLevel(g_audioBuf, sampleReadSize * DSP_NUM_CHANNELS);
 
         // 2. DSP pipeline
         uint32_t startUs = micros();
-        g_pipeline.processFrame(g_audioBuf, sampleReadSize);
+        const float* mainOut = g_pipeline.processFrame(g_audioBuf, sampleReadSize);
 #ifdef USING_SUB_OUT
         // Sub out: mono tap taken after MM Param Gain + Pre EQ (inside processFrame) -> sub chain. Done BEFORE the blocking writes so
         // main and sub are written back to back (aligned), and its CPU counts in the frame time below.
@@ -282,7 +301,7 @@ void IRAM_ATTR audioTask(void* param) {
         if (elapsed > g_maxFrameUs) g_maxFrameUs = elapsed;
 
         // 3. Write output frame to PCM5102A
-        g_audioIO.writeFrame(g_audioBuf, sampleReadSize);
+        g_audioIO.writeFrame(mainOut, sampleReadSize);
 #ifdef USING_SUB_OUT
         if (subOut) g_audioIO.writeSub(subOut, sampleReadSize);
         else        g_audioIO.holdSub();
@@ -528,6 +547,7 @@ void IRAM_ATTR controlTask(void* param) {
             #endif
 
             #ifndef DISABLE_PERF_LOG
+            if (logStreamProfiling()) {         // `prof on`: printed all the time, these lines push every other log out
                 if (!g_pipeline.getOutputGuard()) {     // switchable from the CLI
                     LOG_INFO("PERF", "[WARNING: Output Guard Disabled, getNanResets and takePeak: unavailable]");
                 }
@@ -540,16 +560,11 @@ void IRAM_ATTR controlTask(void* param) {
                 #endif
                 LOG_INFO("PERF", "Write timeout count: %lu, Read timeout count: %lu, DAC clip samples: %lu, NaN samples: %lu, NaN resets: main %lu, sub %lu, Peak: %.3f", (unsigned long)g_audioIO.getWriteTimeouts(), (unsigned long)g_audioIO.getReadTimeouts(), (unsigned long)g_audioIO.getClipSamples(), (unsigned long)g_audioIO.getNanSamples(), (unsigned long)g_pipeline.getNanResets(), subNanResets, (double)g_pipeline.takePeak());
                 LOG_INFO("PERF", "CmdQ max: %lu us, applied: %lu, dropped: %lu, sync fallbacks: %lu", (unsigned long)g_audioCmdQ.takeMaxDrainUs(), (unsigned long)g_audioCmdQ.getApplied(), (unsigned long)g_audioCmdQ.getDropped(), (unsigned long)g_audioCmdQ.getSyncFallbacks());
-            #endif
-            g_maxFrameUs = 0;
-
-            #ifndef DISABLE_PERF_LOG
                 // Running totals: a number that goes up while audio plays is a dropout.
                 LOG_INFO("PERF", "I2S: TX miss main %lu, sub %lu, RX overflow %lu",
                     (unsigned long)g_audioIO.getTxMisses(), (unsigned long)g_audioIO.getSubTxMisses(),
                     (unsigned long)g_audioIO.getRxOverflows());
-            #endif
-            #if DSP_DUAL_CORE && !defined(DISABLE_PERF_LOG)
+                #if DSP_DUAL_CORE
                 if (g_split.active() && g_system.dualCore() && !g_isclockabsent) {
                     LOG_INFO("PERF", "Dual core: core0 %lu us (max %lu), core1 %lu us (max %lu), on core0: %u main + %u sub modules, serial blocks: %lu",
                         (unsigned long)g_split.stageAUs(), (unsigned long)g_split.takeMaxAUs(),
@@ -557,7 +572,17 @@ void IRAM_ATTR controlTask(void* param) {
                         (unsigned)g_pipeline.getSplit(), (unsigned)g_pipeline.getSubSplit(),
                         (unsigned long)g_split.serialFrames());
                 }
+                #endif
+            } else {                            // the maxima always cover the last 2 s
+                g_pipeline.takePeak();
+                g_audioCmdQ.takeMaxDrainUs();
+                #if DSP_DUAL_CORE
+                g_split.takeMaxAUs();
+                g_split.takeMaxBUs();
+                #endif
+            }
             #endif
+            g_maxFrameUs = 0;
         }
 
         // Smooth RGB LED update (Core 0)

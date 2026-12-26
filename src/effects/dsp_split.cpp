@@ -81,9 +81,6 @@ DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples) {
 
     if (_p->takeGuardReset() && _havePrev) {       // NaN in the last block: the pending one is tainted too
         memset(prev.buf, 0, sizeof(prev.buf));
-#ifdef USING_SUB_OUT
-        memset(prev.sub, 0, sizeof(prev.sub));
-#endif
     }
     if (++_count % REBALANCE_EVERY == 0) _p->rebalance(numSamples);
     _p->planStages(cur, numSamples);
@@ -99,11 +96,13 @@ DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples) {
 #ifdef USING_SUB_OUT
         out.sub = _p->processSubFrame(prev);
 #endif
+        out.main = prev.buf[prev.prog->mainBuf];
         out.n = prev.n;
     } else {
         // First block after start/flush: nothing to play yet. Write silence so that the TX queues
         // are filled exactly as with one core (one block per block read, main and sub alike).
-        memset(prev.buf, 0, numSamples * DSP_NUM_CHANNELS * sizeof(float));
+        memset(prev.buf[0], 0, numSamples * DSP_NUM_CHANNELS * sizeof(float));
+        out.main = prev.buf[0];
 #ifdef USING_SUB_OUT
         out.sub = _p->silentSub(numSamples);
 #endif
@@ -115,7 +114,6 @@ DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples) {
 
     if (serial) { _serial = _serial + 1; kick(cur); }
 
-    out.main   = prev.buf;
     out.busyUs = serial ? dt + lastA : (dt > lastA ? dt : lastA);
     _havePrev = true;
     _w ^= 1;

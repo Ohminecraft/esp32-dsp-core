@@ -8,6 +8,7 @@
  *   SYS_DEFAULT_MUTE_SOURCE (1)    0 off, 1 clock absent, 2 input level
  *   SYS_DEFAULT_MUTE_DB     (-70)  dBFS peak
  *   SYS_DEFAULT_MUTE_MS     (3000)
+ *   SYS_DEFAULT_RATE_MUTE_MS (3000) after a sample-rate change, 100..60000
  *   SYS_DEFAULT_DUAL_CORE   (1)
  *   output guard: on when USING_OUTPUT_GUARD is defined; WiFi: SET_WIFI_ON_AS_DEFAULT
  * Pins: MUTE_PIN in pin_config.h (-1 or not defined = no mute pin), MUTE_PIN_LOGIC = level that mutes.
@@ -34,9 +35,12 @@ public:
     // ── audio task ─────────────────────────────────────────────────────────
     void feedLevel(const float* samples, size_t total);     // raw input block, before the DSP
     bool dualCore() const { return _dualCore; }
+    bool holding() const;               // holdMute() in progress: the output stays digitally silent too, and fades in after it
 
     // ── mute ───────────────────────────────────────────────────────────────
     void setClock(bool present);        // false while there is no clock or the pipeline is being rebuilt
+    void holdMute(uint32_t ms);         // muted for this long from now (never shortens a hold in progress)
+    void rateChanged();                 // audio is about to run at a new sample rate: hold for rate_mute_ms
     void shutdownMute();                // muted for good (power off / reboot)
     void updateMute();                  // drive the pin; call often
 
@@ -63,6 +67,7 @@ private:
     uint8_t  _muteSource = 1;
     float    _muteDb = -70.0f;
     uint32_t _muteMs = 3000;
+    uint16_t _rateMuteMs = 3000;
     volatile bool _dualCore = true;
     bool     _guard = false;
     bool     _dualAvail = false;
@@ -77,6 +82,8 @@ private:
     volatile uint32_t _meterUntilMs = 0;                    // measure for the CLI even with another source
     volatile bool     _metering = false;
 
+    volatile bool     _hold = false;                        // holdMute() in progress until _holdUntilMs
+    volatile uint32_t _holdUntilMs = 0;
     volatile bool _clock = false;
     volatile bool _started = false;                         // the audio ran at least once
     volatile bool _shutdown = false;

@@ -292,7 +292,7 @@ function dbgBuildUi() {
     });
     dbgRoot.appendChild(head);
 
-    dbgLogEl = dbgEl('div', 'bt-log dbg-log');
+    dbgLogEl = dbgEl('div', 'dbg-log');
     dbgLogEl.tabIndex = 0;
     dbgRoot.appendChild(dbgLogEl);
 

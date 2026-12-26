@@ -105,6 +105,13 @@ public:
     void holdTx()  { _txLive = false; _subLive = false; }   // audio stopped on purpose: do not count
     void holdSub() { _subLive = false; }                    // sub output switched off
 
+    // Output fade, audio task only. Main and sub fade in and out together at every start, stop and mute: a jump at the
+    // DAC is a pop. At full level the samples are not touched.
+    void setOutputOn(bool on) { _outputOn = on; }           // direction of the fade from the next block on
+    void cutOutput()                                        // the clock stopped: silent now, the next block fades in
+        { _fadePos = 0; _silentBlocks = DSP_DMA_BUFFER_COUNT + 1; }
+    bool outputDrained() const { return _silentBlocks > DSP_DMA_BUFFER_COUNT; }    // faded out, and only silence is queued
+
     uint32_t getReadTimeouts()  const { return _readTimeouts;  }
     uint32_t getWriteTimeouts() const { return _writeTimeouts; }
     uint32_t getClipSamples()   const { return _clipSamples;   }   // samples hard-clipped at the DAC stage
@@ -137,6 +144,14 @@ private:
     // Output-stage diagnostics (written only by the audio task)
     volatile uint32_t _clipSamples = 0;
     volatile uint32_t _nanSamples  = 0;
+
+    // Output fade
+    static constexpr int FADE_FRAMES = 2048;                // 21 ms at 96 kHz, 46 ms at 44.1 kHz
+    void fadeBlock(int32_t* buf, size_t frames, size_t channels) const;
+    bool _outputOn     = false;
+    int  _fadePos      = 0;                                 // 0 = silent .. FADE_FRAMES = full level
+    int  _fadeFrom     = 0;                                 // _fadePos at the first frame of the block being written
+    int  _silentBlocks = DSP_DMA_BUFFER_COUNT + 1;          // written in a row, counted up to here
 
     // Static DMA scratch buffers — avoids 3KB stack allocation per call
     // Only accessed from audioTask (single-threaded hot path)

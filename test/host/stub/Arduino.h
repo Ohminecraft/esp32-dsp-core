@@ -1,0 +1,33 @@
+// Just enough of the Arduino core to build src/effects on a PC.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include <algorithm>
+#include <chrono>
+#include "esp_attr.h"
+inline uint32_t micros() {
+    return (uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+#ifdef HOST_FAKE_TIME
+extern uint32_t g_ms;                       // set by the test
+inline uint32_t millis() { return g_ms; }
+#else
+inline uint32_t millis() { return micros() / 1000u; }
+#endif
+#define LOW 0
+#define HIGH 1
+#define OUTPUT 3
+void pinMode(uint8_t pin, uint8_t mode);
+void digitalWrite(uint8_t pin, uint8_t level);
+struct Print {};
+struct HardwareSerial : Print {};
+extern HardwareSerial Serial, Serial0;
+struct EspStub { uint32_t getCpuFreqMHz() const { return 240; } };
+static EspStub ESP;
+inline void vTaskDelay(uint32_t) {}
+#define pdMS_TO_TICKS(x) (x)

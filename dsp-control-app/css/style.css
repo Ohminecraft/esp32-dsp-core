@@ -1618,7 +1618,11 @@ body {
 
 /* ── BT AT passthrough tab ───────────────────────────────────────────── */
 .bt-panel { display: flex; flex-direction: column; gap: 8px; }
-.dbg-log { height: 520px; }
+.dbg-log {
+    height: 520px; overflow-y: auto; padding: 8px 10px; border-radius: 6px;
+    background: #0d1117; color: #c9d1d9; border: 1px solid var(--border, #30363d);
+    font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
+}
 .dbg-filter { width: 150px; padding: 4px 8px; font-size: 12px; border-radius: 6px; background: #0d1117; color: #c9d1d9; border: 1px solid var(--border, #30363d); }
 .dbg-e .bt-text { color: #ff7b72; }
 .dbg-w .bt-text { color: #d29922; }

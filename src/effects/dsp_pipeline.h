@@ -39,6 +39,7 @@
 #include "volume.h"
 #include "leftrighteq.h"
 #include "dsp_split_cfg.h"
+#include "dsp_graph.h"
 
 struct SharedScratchpad {
     float __attribute__((aligned(16))) buf1[DSP_FRAME_SAMPLES];
@@ -61,19 +62,15 @@ struct SharedScratchpad {
 #if DSP_DUAL_CORE
 // One block travelling through the two stages of the split pipeline (see dsp_split.h).
 struct DspFrame {
-    float __attribute__((aligned(16))) buf[DSP_FRAME_SAMPLES];
-    size_t     n = 0;
-    DspModule* a[PIPELINE_MAIN_COUNT];      // stage A modules (core 0), captured when the frame entered
-    DspModule* b[PIPELINE_MAIN_COUNT];      // stage B modules (core 1), run one frame later
-    size_t     nA = 0, nB = 0;
+    float __attribute__((aligned(16))) buf[GRAPH_MAX_BUFFERS][DSP_FRAME_SAMPLES];   // buf[0]: input
+    // Fixed when the block enters: a later reorder does not touch a block in flight
+    const GraphProgram* prog = nullptr;
+    uint64_t maskA = 0, maskB = 0;          // steps of stage A (core 0) and stage B (core 1, one frame later)
+    uint32_t resA = 0, resB = 0;            // what those steps keep state in: bit n = module ID n, bit 0 = sub delay line
+    size_t   n = 0;
 #ifdef USING_SUB_OUT
-    float __attribute__((aligned(16))) tap[DSP_FRAME_SIZE];
-    float __attribute__((aligned(16))) sub[DSP_FRAME_SAMPLES];   // sub audio (dual mono), stage A then B
-    DspModule* sa[PIPELINE_SUB_COUNT];      // sub chain: stage A part (core 0)
-    DspModule* sb[PIPELINE_SUB_COUNT];      // sub chain: stage B part (core 1)
-    size_t     tapN = 0, nSa = 0, nSb = 0;
-    int        subDelay = 0;                // alignment delay, fixed when the frame entered
-    bool       subOn = false;
+    int      subDelay = 0;
+    bool     subOn = false;
 #endif
 };
 #endif
@@ -84,14 +81,16 @@ public:
 
     void init(int32_t sampleRate, int32_t numChannels);
 
-    void processFrame(float* __restrict samples, size_t numSamples);
+    /** One core: run the graph on one block. Returns the buffer that holds the main output (`samples` itself for two
+     *  plain chains). `samples` must stay valid until processSub() has returned. */
+    float* processFrame(float* samples, size_t numSamples);
 
 #if DSP_DUAL_CORE
     // ── Split pipeline (used by DspSplit). planStages/rebalance/serviceGuard: only while stage A is idle. ──
     void planStages(DspFrame& f, size_t numSamples);
     void runStageA(DspFrame& f);            // core 0
     void runStageB(DspFrame& f);            // core 1
-    static bool stagesShareModule(const DspFrame& next, const DspFrame& pending);   // next.a ∩ pending.b
+    static bool stagesShareModule(const DspFrame& next, const DspFrame& pending) { return (next.resA & pending.resB) != 0; }
     void rebalance(size_t numSamples);      // move the split so both cores get a similar load
     bool takeGuardReset();                  // true: stage B saw NaN/Inf, state has now been cleared
     // k = main modules on core 0, j = sub modules on core 0. k = 0: both automatic (default).
@@ -210,22 +209,23 @@ private:
     // DSP_MODULE_COUNT (config.h) stays 15 = all modules; with USING_SUB_OUT ISF 2 runs in the sub chain instead.
     static const size_t CHAIN_LENGTH = PIPELINE_MAIN_COUNT;
 
-    void runModules(DspModule* const* list, size_t count, float* samples, size_t numSamples,
-                    SharedScratchpad* pad, float* tap, size_t* tapN);
+    // The chains below are turned into a graph and compiled into steps (dsp_graph.h) when their order changes.
+    const GraphProgram& program() { if (_orderDirty) buildProgram(); return _prog[_active]; }   // between blocks only
+    bool buildProgram();
+    void runSteps(const GraphProgram& p, uint64_t mask, float* const* buf, size_t numSamples, SharedScratchpad* pad, int subDelay);
     bool outputIsBad(const float* samples, size_t total);   // output guard scan, tracks the peak
 #ifdef USING_SUB_OUT
-    const float* runSubChain(const float* tap, size_t tapN, size_t numSamples);
     void resetSubState();                                    // before the sub runs again after being off
-    void loadSub(const float* tap, size_t numSamples, int delay, float* out);   // delayed tap -> dual mono
-    void runSubModules(DspModule* const* list, size_t count, float* buf, size_t numSamples, SharedScratchpad* pad);
+    void tapSub(const float* in, size_t numSamples, int delay, float* out);     // stereo -> delayed dual mono
+    int  subAlignDelay(const GraphProgram& p) const;         // frames to delay the tap
     bool guardSub(float* buf, size_t numSamples);            // true: NaN/Inf found, buffer muted
 #endif
 
 #if DSP_DUAL_CORE
     SharedScratchpad _padA;                 // stage A runs at the same time as stage B + sub: own buffers
-    size_t   _split      = 2;               // stage A = _chain[0 .. _split-1]
+    size_t   _split      = 2;               // main modules on core 0
     size_t   _fixedSplit = 0;
-    size_t   _subSplit      = 0;            // stage A also runs _subChain[0 .. _subSplit-1]
+    size_t   _subSplit      = 0;            // sub modules on core 0
     size_t   _fixedSubSplit = 0;
     float    _cycPerSample = 0.0f;          // CPU cycles available per sample frame
     bool     _guardPending = false;
@@ -250,6 +250,12 @@ private:
     DspModule* _chain[CHAIN_LENGTH];
     DspModule* _defaultChain[CHAIN_LENGTH];
     volatile uint32_t _orderVer = 0;
+    GraphProgram _prog[2] = {};             // [_active] is in use, the other one is free once the block in flight is out
+    uint8_t      _active = 0;
+    bool         _orderDirty = false;
+#if GRAPH_MAX_BUFFERS > 1
+    float __attribute__((aligned(16))) _buf[GRAPH_MAX_BUFFERS - 1][DSP_FRAME_SAMPLES];   // one core: buffers after `samples`
+#endif
     bool _chainBuilt = false;               // init() ran before (a sample-rate change re-inits: keep the user's order)
 
 #ifdef USING_SUB_OUT
@@ -264,14 +270,11 @@ private:
     DspModule*    _subChain[SUB_CHAIN_LENGTH];
     DspModule*    _subDefaultChain[SUB_CHAIN_LENGTH];
     bool          _subChainBuilt = false;
-    static const size_t SUB_TAP_AFTER_CHAIN_INDEX = 1;   // after _chain[0] MM Param Gain, _chain[1] Pre EQ
-    float __attribute__((aligned(16))) _subTap[DSP_FRAME_SIZE];   // mono tap
-    size_t        _subTapN = 0;
-    float __attribute__((aligned(16))) _subBuf[DSP_FRAME_SAMPLES];
+    float*        _mainIn  = nullptr;           // one core: block of the last processFrame()
+    size_t        _subTapN = 0;                 // one core: frames waiting for processSub(), 0 = none
     static const int SUB_ALIGN_MAX = 5 * 960;   // compander, dyn bass, dyn EQ, ISF, DRC: 10 ms each @ 96 kHz
     float*        _subDelay  = nullptr;         // PSRAM ring, SUB_ALIGN_MAX + 1 floats
     int           _subDelayW = 0;
-    int           subAlignDelay() const;        // frames to delay the tap
     bool          _subWasActive = false;
     volatile uint32_t _subNanResets = 0;
 #endif

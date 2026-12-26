@@ -10,7 +10,7 @@
  * Rules that keep the two cores apart:
  *   - stage A and stage B never run the same module at the same time (checked every frame: when the split
  *     or the chain order moves a module from B to A, that one frame is run one stage after the other);
- *   - each stage has its own scratchpad and each frame its own audio, sub-tap and sub buffer;
+ *   - each stage has its own scratchpad and each frame its own audio buffers;
  *   - parameters, pipeline init and resets are touched only while stage A is idle (waitIdle()).
  *
  * All methods are called by the audio task only; the worker task is internal.
@@ -47,7 +47,7 @@ public:
 
     void   waitIdle();                          // until the worker has finished its block
     void   flush();                             // drop the block in flight (call after waitIdle())
-    float* inputBuffer() { return _frame[_w].buf; }
+    float* inputBuffer() { return _frame[_w].buf[0]; }
     Out    process(size_t numSamples);          // after waitIdle() and reading into inputBuffer()
 
     // Telemetry (read from core 0)

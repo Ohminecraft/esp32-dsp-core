@@ -245,3 +245,6 @@ void AudioSync::clearHandle() {
 
 ClockState AudioSync::currentState()  { return _state;  }
 uint32_t   AudioSync::currentRateHz() { return _rateHz; }
+
+// The window in which the rate changed, the windows that confirm it, and a margin for scheduling
+uint32_t   AudioSync::maxDetectMs()   { return (RATE_CONFIRM_WINDOWS + 1) * SYNC_DETECT_INTERVAL_MS + 200; }

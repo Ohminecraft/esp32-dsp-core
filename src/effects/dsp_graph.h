@@ -1,0 +1,135 @@
+/**
+ * @file dsp_graph.h
+ * @brief The effect graph: blocks and wires, and the compiler that turns them into a list of steps for the audio task.
+ *
+ *   DspGraph      what the user draws: nodes (ports, modules, mixer, mono) and wires, always stereo
+ *   compileGraph  checks it and produces a GraphProgram, or says what is wrong and at which node
+ *   GraphProgram  steps in execution order, each working on numbered stereo buffers. Nothing to decide at run time.
+ *
+ * Rules checked by the compiler:
+ *   - one IN, one OUT and (with a sub output) one OUT_SUB; every module at most once
+ *   - IN -> MM Param Gain -> Pre EQ is fixed at the head; OUT is fed by Post Gain, OUT_SUB by Sub Gain
+ *   - no loops, no open input on the way to an output (blocks that reach no output are ignored)
+ *   - every way from the main path to OUT_SUB goes through one common Mono block (the sub is aligned with the mains there)
+ *
+ * Dual core: the steps form two lanes, "main" (everything the main output needs, plus what must come before it) and
+ * "sub". Any prefix of the main lane together with a prefix of the sub lane can run on core 0 with the rest one block
+ * later on core 1, as long as graphClampCut() accepts the pair.
+ *
+ * Plain C++ without Arduino or FreeRTOS: see test/host/test_graph.cpp.
+ */
+#ifndef DSP_GRAPH_H
+#define DSP_GRAPH_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "config.h"
+
+class DspModule;
+
+// Node kinds: a value below 0x80 is a module ID (config.h)
+#define GRAPH_KIND_IN        0x80
+#define GRAPH_KIND_OUT       0x81
+#define GRAPH_KIND_OUT_SUB   0x82
+#define GRAPH_KIND_MIXER     0x83
+#define GRAPH_KIND_MONO      0x84      // (L+R)/2 on both channels
+
+#define GRAPH_MAX_NODES      32
+#define GRAPH_MAX_WIRES      40
+#define GRAPH_MAX_PINS       4         // inputs of a mixer
+#define GRAPH_MAX_MODULES    22
+#ifndef GRAPH_MAX_STEPS                // <= 64 (step masks)
+  #ifdef CONFIG_IDF_TARGET_ESP32
+    #define GRAPH_MAX_STEPS  32        // no parallel branches there, and static RAM is nearly full
+  #else
+    #define GRAPH_MAX_STEPS  48
+  #endif
+#endif
+
+// Stereo buffers of one block. Two reordered chains need one each; parallel branches need more.
+#ifndef GRAPH_MAX_BUFFERS
+  #ifdef USING_SUB_OUT
+    #define GRAPH_MAX_BUFFERS 2
+  #else
+    #define GRAPH_MAX_BUFFERS 1
+  #endif
+#endif
+
+struct GraphNode { uint8_t id, kind, x, y; };                 // x, y: position in the drawing
+struct GraphWire { uint8_t src, dst, pin, invert; int16_t gainQ88; };   // node IDs; invert and gain (dB*256): mixer inputs only
+
+struct DspGraph {
+    uint8_t   nNodes, nWires;
+    GraphNode node[GRAPH_MAX_NODES];
+    GraphWire wire[GRAPH_MAX_WIRES];
+};
+
+enum GraphError : uint8_t {
+    GRAPH_OK = 0,
+    GRAPH_ERR_LIMIT,             // too many nodes or wires
+    GRAPH_ERR_NODE,              // unknown kind, or node ID used twice
+    GRAPH_ERR_MODULE,            // module not in this firmware, or used twice
+    GRAPH_ERR_PORT,              // IN / OUT / OUT_SUB missing, used twice, or no sub output in this firmware
+    GRAPH_ERR_WIRE,              // wire to a node or pin that does not exist
+    GRAPH_ERR_PIN_USED,          // two wires on one input
+    GRAPH_ERR_OPEN_INPUT,
+    GRAPH_ERR_LOOP,
+    GRAPH_ERR_LOCKED,            // a fixed block is not in its place
+    GRAPH_ERR_SUB_MONO,          // no Mono block that every way from the main path to OUT_SUB goes through
+    GRAPH_ERR_BUFFERS,           // too many parallel branches
+    GRAPH_ERR_STEPS
+};
+struct GraphResult { GraphError err; uint8_t node; };         // node: ID of the block to look at (0xFF: none)
+
+struct GraphLimits {
+    uint32_t modules;            // bit n = module ID n exists
+    uint8_t  buffers;            // 1..8
+    bool     sub;                // firmware has a sub output
+};
+
+enum GraphOp : uint8_t {
+    GRAPH_OP_MODULE,             // module in place on buffer dst
+    GRAPH_OP_COPY,               // dst = src
+    GRAPH_OP_MONO,               // dst = (L+R)/2 of src
+    GRAPH_OP_GAIN,               // dst = gain * src
+    GRAPH_OP_ADD                 // dst += gain * src
+};
+#define GRAPH_USE_MAIN 1
+#define GRAPH_USE_SUB  2
+
+struct GraphStep {
+    uint8_t    op, dst, src;
+    uint8_t    use;              // GRAPH_USE_*: which outputs need this step
+    uint8_t    module;           // module ID (GRAPH_OP_MODULE)
+    uint8_t    align;            // GRAPH_OP_MONO: the sub alignment delay sits here
+    float      gain;
+    DspModule* m;                // filled in by the pipeline
+};
+
+struct GraphProgram {
+    uint8_t   nSteps;
+    uint8_t   nBuffers;
+    uint8_t   mainBuf, subBuf;                    // where the outputs are after the last step
+    uint8_t   nMain, nSub;                        // modules in each lane
+    GraphStep step[GRAPH_MAX_STEPS];
+    uint8_t   laneMain[GRAPH_MAX_MODULES];        // step index of the n-th module of the lane
+    uint8_t   laneSub[GRAPH_MAX_MODULES];
+    uint8_t   subNeeds[GRAPH_MAX_MODULES + 1];    // j sub modules on core 0 need at least this many main modules there
+    uint64_t  allMask, mainMask;                  // bit n = step n; mainMask: steps to run while the sub is off
+    uint64_t  cutMain[GRAPH_MAX_MODULES + 1];     // steps on core 0 with the first k main modules there
+    uint64_t  cutSub[GRAPH_MAX_MODULES + 1];
+};
+
+/** `p` is only valid when the result is GRAPH_OK. Not for the audio path of a running block (about 1 KB of stack). */
+GraphResult compileGraph(const DspGraph& g, const GraphLimits& lim, GraphProgram& p);
+
+/** The graph of two plain chains (module IDs in order); the sub leaves the main chain after main[1] (Pre EQ). nSub 0: no sub. */
+void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds, size_t nSub, DspGraph& g);
+
+/** Limit a wanted core split to one that is allowed: k main modules (at least 2) and j sub modules on core 0. */
+void graphClampCut(const GraphProgram& p, size_t& k, size_t& j);
+
+/** Run a COPY, MONO, GAIN or ADD step on n stereo frames. */
+void graphRunUtility(const GraphStep& s, float* const* buf, size_t n);
+
+#endif // DSP_GRAPH_H

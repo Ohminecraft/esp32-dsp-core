@@ -32,6 +32,9 @@
 #ifndef SYS_DEFAULT_MUTE_MS
 #define SYS_DEFAULT_MUTE_MS 3000
 #endif
+#ifndef SYS_DEFAULT_RATE_MUTE_MS
+#define SYS_DEFAULT_RATE_MUTE_MS 3000
+#endif
 #ifndef SYS_DEFAULT_DUAL_CORE
 #define SYS_DEFAULT_DUAL_CORE 1
 #endif
@@ -42,7 +45,7 @@ namespace {
 // updateMute() runs on the control task and on the sync task: decision and pin write must not interleave
 portMUX_TYPE s_muteLock = portMUX_INITIALIZER_UNLOCKED;
 constexpr uint8_t  SRC_OFF = 0, SRC_CLOCK = 1, SRC_LEVEL = 2;
-constexpr uint16_t F_MUTE_SOURCE = 1, F_MUTE_DB = 2, F_MUTE_MS = 4, F_DUAL = 8, F_GUARD = 16;
+constexpr uint16_t F_MUTE_SOURCE = 1, F_MUTE_DB = 2, F_MUTE_MS = 4, F_DUAL = 8, F_GUARD = 16, F_RATE_MUTE = 32;
 constexpr uint16_t BLOB_MAGIC = 0x5359;
 constexpr float    UNMUTE_HYSTERESIS = 1.4125f;     // +3 dB above the mute threshold to open again
 
@@ -52,7 +55,7 @@ struct SysBlob {
     uint16_t setMask;
     uint8_t  muteSource, dualCore, guard, pad0;
     int16_t  muteDbX10;
-    uint16_t pad1;
+    uint16_t rateMuteMs;        // was padding (0) up to v20: same size, so v20 still reads the record
     uint32_t muteMs;
 };
 }
@@ -70,6 +73,7 @@ void SystemControl::loadDefaults() {
     _muteSource = SYS_DEFAULT_MUTE_SOURCE;
     _muteDb     = SYS_DEFAULT_MUTE_DB;
     _muteMs     = SYS_DEFAULT_MUTE_MS;
+    _rateMuteMs = SYS_DEFAULT_RATE_MUTE_MS;
     _dualCore   = SYS_DEFAULT_DUAL_CORE != 0;
 #ifdef USING_OUTPUT_GUARD
     _guard = true;
@@ -93,6 +97,7 @@ void SystemControl::load() {
     if (_setMask & F_MUTE_SOURCE) _muteSource = b.muteSource <= SRC_LEVEL ? b.muteSource : SRC_CLOCK;
     if (_setMask & F_MUTE_DB)     _muteDb     = (float)b.muteDbX10 / 10.0f;
     if (_setMask & F_MUTE_MS)     _muteMs     = b.muteMs;
+    if (_setMask & F_RATE_MUTE)   _rateMuteMs = b.rateMuteMs;
     if (_setMask & F_DUAL)        _dualCore   = b.dualCore != 0;
     if (_setMask & F_GUARD)       _guard      = b.guard != 0;
 }
@@ -107,6 +112,7 @@ void SystemControl::save() {
     b.guard      = _guard ? 1 : 0;
     b.muteDbX10  = (int16_t)lroundf(_muteDb * 10.0f);
     b.muteMs     = _muteMs;
+    b.rateMuteMs = _rateMuteMs;
     nvs_handle_t h;
     if (nvs_open("sys", NVS_READWRITE, &h) != ESP_OK) {
         LOG_WARN(TAG, "settings not saved: nvs_open failed");
@@ -156,6 +162,27 @@ void SystemControl::setClock(bool present) {
     if (present) _started = true;
 }
 
+// Any task, the audio task included: only sets the deadline, updateMute() drives the pin
+void SystemControl::holdMute(uint32_t ms) {
+    portENTER_CRITICAL(&s_muteLock);
+    const uint32_t until = millis() + ms;
+    if (!_hold || (int32_t)(until - _holdUntilMs) > 0) _holdUntilMs = until;
+    _hold = true;
+    portEXIT_CRITICAL(&s_muteLock);
+}
+
+bool SystemControl::holding() const {
+    return _hold && effectiveSource() != SRC_OFF;
+}
+
+// The new rate is known, so this replaces what is left of the hold for the clock gap, also when it is shorter
+void SystemControl::rateChanged() {
+    portENTER_CRITICAL(&s_muteLock);
+    _holdUntilMs = millis() + _rateMuteMs;
+    _hold = true;
+    portEXIT_CRITICAL(&s_muteLock);
+}
+
 void SystemControl::shutdownMute() {
     _shutdown = true;
     updateMute();
@@ -174,7 +201,9 @@ void SystemControl::updateMute() {
     _mutedByLevel = quiet;
     if (_metering && (int32_t)(millis() - _meterUntilMs) >= 0) _metering = false;
 
-    const bool muted = _shutdown || !_started || (src != SRC_OFF && !_clock) || quiet;
+    if (_hold && (int32_t)(millis() - _holdUntilMs) >= 0) _hold = false;
+
+    const bool muted = _shutdown || !_started || (src != SRC_OFF && (!_clock || _hold)) || quiet;
     const bool changed = (int8_t)muted != _pinMuted;
     if (changed) {
         _pinMuted = muted ? 1 : 0;
@@ -201,6 +230,9 @@ bool SystemControl::set(uint8_t key, float v) {
         case SYS_KEY_MUTE_MS:
             if (v < 100.0f || v > 600000.0f) return false;
             _muteMs = (uint32_t)v; _setMask |= F_MUTE_MS; break;
+        case SYS_KEY_RATE_MUTE_MS:
+            if (v < 100.0f || v > 60000.0f) return false;
+            _rateMuteMs = (uint16_t)v; _setMask |= F_RATE_MUTE; break;
         case SYS_KEY_DUAL_CORE:
             _dualCore = on; _setMask |= F_DUAL; break;
         case SYS_KEY_OUTPUT_GUARD:
@@ -244,6 +276,7 @@ void SystemControl::report(UartProtocol& uart) {
     send(SYS_KEY_MUTE_SOURCE, (float)_muteSource);
     send(SYS_KEY_MUTE_DB, _muteDb);
     send(SYS_KEY_MUTE_MS, (float)_muteMs);
+    send(SYS_KEY_RATE_MUTE_MS, (float)_rateMuteMs);
     send(SYS_KEY_DUAL_CORE, _dualCore ? 1.0f : 0.0f);
     send(SYS_KEY_OUTPUT_GUARD, _guard ? 1.0f : 0.0f);
     send(SYS_KEY_WIFI, (_settings && _settings->getWifiEnabled()) ? 1.0f : 0.0f);

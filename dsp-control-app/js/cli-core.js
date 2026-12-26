@@ -20,7 +20,7 @@ import {
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
 const cliModule = (() => {
-const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, REBOOT: 0x70, DEFAULTS: 0x71,
+const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, REBOOT: 0x70, DEFAULTS: 0x71,
               MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85 };
 
 const EQ_TYPE_NAMES = ['pk', 'ls', 'hs', 'lp', 'hp', 'bp', 'notch', 'lp1', 'hp1'];
@@ -101,6 +101,7 @@ const SYS_PARAMS = {
     mute_source: { ...pick(['off', 'clock', 'level']), key: SYS.MUTE_SOURCE },
     mute_db:     { ...num(-96, 0, 'dBFS'), key: SYS.MUTE_DB },
     mute_ms:     { ...int(100, 600000, 'ms'), key: SYS.MUTE_MS },
+    rate_mute_ms: { ...int(100, 60000, 'ms'), key: SYS.RATE_MUTE_MS },
     dualcore:    { ...flag(), key: SYS.DUAL },
     guard:       { ...flag(), key: SYS.GUARD },
     wifi:        { ...flag(), key: SYS.WIFI }
@@ -492,6 +493,7 @@ function createCli(io, opts = {}) {
         const s = model.sys;
         print('# System settings', 'cli-dim');
         for (const [k, spec] of Object.entries(SYS_PARAMS)) {
+            if (s[spec.key] === undefined) continue;        // older firmware
             let note = '';
             if (k === 'mute_source' && s[SYS.MASTER] && s[spec.key] === 1) note = '   (master mode: works on the input level)';
             if (k === 'wifi' && !s[SYS.WIFI_AVAIL]) note = '   (ONLY_SERIAL firmware)';
@@ -660,6 +662,7 @@ function createCli(io, opts = {}) {
                 sysAvailable();
                 const spec = SYS_PARAMS[rest[0]];
                 if (!spec || rest.length !== 1) fail(`unknown setting ${path} (${Object.keys(SYS_PARAMS).join(', ')})`);
+                if (model.sys[spec.key] === undefined) fail(`this firmware has no ${path} (update the firmware)`);
                 const v = parseValue(spec, value, path);
                 if (spec.key === SYS.WIFI && !model.sys[SYS.WIFI_AVAIL]) fail('this firmware is ONLY_SERIAL: no WiFi');
                 if (spec.key === SYS.DUAL && !model.sys[SYS.DUAL_AVAIL]) fail('dual core is not available in this firmware');

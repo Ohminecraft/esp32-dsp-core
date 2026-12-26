@@ -67,6 +67,9 @@ public:
     /** @brief Returns last detected sample rate in Hz (0 = absent). */
     static uint32_t currentRateHz();
 
+    /** @brief Longest time from a sample-rate change to the callback, in ms. */
+    static uint32_t maxDetectMs();
+
 private:
     static ClockState classifyRate(uint32_t measuredHz);
     static uint32_t   nominalRateHz(ClockState state);

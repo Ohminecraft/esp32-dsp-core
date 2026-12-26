@@ -41,10 +41,10 @@ Feature switches in `config.h` / `-D`:
 | `USING_AT_COMMAND_FOR_BT` | AT passthrough on Serial2; also `AT_CMD_BAUD`, `AT_RX_PIN`, `AT_TX_PIN` |
 | `USING_OUTPUT_GUARD` | output guard (NaN/Inf mute + reset, peak tracking) on by default |
 | `DISABLE_DUAL_CORE_DSP` | build the single-core pipeline |
-| `DISABLE_PERF_LOG` | removes the `[PERF]` lines; leave it undefined while investigating clicks |
+| `DISABLE_PERF_LOG` | removes the `[PERF]` lines (printed only while `prof` is on); leave it undefined while investigating clicks |
 | `ONLY_SERIAL` | no WiFi |
 | `USING_DISPLAY`, `USING_BATTERY_MON` | TFT + encoder, INA226 battery monitor |
-| `SYS_DEFAULT_MUTE_SOURCE` / `_MUTE_DB` / `_MUTE_MS` / `_DUAL_CORE` | defaults of the CLI system settings |
+| `SYS_DEFAULT_MUTE_SOURCE` / `_MUTE_DB` / `_MUTE_MS` / `_RATE_MUTE_MS` / `_DUAL_CORE` | defaults of the CLI system settings |
 | `MUTE_PIN` (`pin_config.h`), `MUTE_PIN_LOGIC` (`config.h`) | mute output and the level that mutes |
 
 Algorithm switches kept for A/B: `BQ_USE_TDF2`, `DRC_LR2_FIX`, `DYNEQ_WARM_MODE`, `ISF_SKIP_IDLE_BANK_B` (all 1).
@@ -57,6 +57,7 @@ Algorithm switches kept for A/B: `BQ_USE_TDF2`, `DRC_LR2_FIX`, `DYNEQ_WARM_MODE`
 - Buffers are interleaved stereo. `numSamples` in `process()` is the number of stereo frames, not floats.
 - `DSP_FRAME_SIZE` is set in `config.h`. The reference config had 256 (classic) / 512 (S3), but the user's S3 board logs show 256: check before computing a budget. At 96 kHz, 256 frames = 2.67 ms and 512 = 5.33 ms. That is the CPU budget, not end-to-end latency.
 - 8 DMA descriptors.
+- As a slave the I2S clock is always set up for 96 kHz (`clockSetupRate()`), whatever the real rate: the module clock must be at least 8 x the real BCLK, and the source changes rate 1.5-2 s before `AudioSync` reports it. With the setup following the rate, 48 -> 96 kHz ran at 4 x and distorted, in that direction only (fixed; the user confirmed it on the board on 2026-12-26).
 - Do not change clock topology, I2S role, pins or PCM conversion as a side effect of effect work.
 
 ## Source map
@@ -68,6 +69,7 @@ src/audio/audio_sync.*              clock detection
 src/effects/dsp_module.h            base class of every effect
 src/effects/dsp_pipeline.*          main chain, sub chain, enable masks, order, guard
 src/effects/dsp_split.*, dsp_split_cfg.h   dual-core split
+src/effects/dsp_graph.*             effect graph -> list of steps (compiler, no Arduino code)
 src/effects/helper/biquad.*         TDF-II biquad, block kernels
 src/control/param/param_controller.*  command dispatch, GET_ALL_STATE
 src/control/param/preset_manager.*  presets in NVS
@@ -77,6 +79,7 @@ src/control/chain_cmd.h, bt_at.*, log_stream.*   chain order, AT passthrough, lo
 src/control/display/  src/control/wifi/
 src/utils/audio_cmd_queue.h         Core 0 -> audio task command queue
 unused/                             old experiments, not built
+test/host/run.sh                    host tests: graph compiler, pipeline bit-identical with v20, mute logic, I2S clock setup and output fades
 ```
 
 App (`dsp-control-app/js/`): `app.js` (connection, main modules), `protocol.js` (frames, IDs), `store.js`, `out-tabs.js` (tab bar), `sub-out.js`, `chain-edit.js`, `cli-core.js` (CLI language), `debug-log.js` (CLI tab UI and log), `bt-at.js`, `eq-graph.js`, `eq-designer.js`, `drc-graph.js`.
@@ -91,7 +94,9 @@ App (`dsp-control-app/js/`): `app.js` (connection, main modules), `protocol.js` 
 | Display | 0 | 8 | TFT, encoder |
 | Sync | 0 | 5 | clock monitor, triggers reinit |
 
-- Reinit order in `reinitPipeline()`: mute, `parkAudioTask()`, I2S reinit, pipeline init, reload preset, resume. Never suspend or delete the audio task: it may hold an I2S driver semaphore.
+- Reinit order in `reinitPipeline()`: `parkAudioTask()` (fades out and drains the DMA ring first, 45-100 ms), mute, I2S reinit, pipeline init, reload preset, resume. Never suspend or delete the audio task: it may hold an I2S driver semaphore.
+- Mute on a sample-rate change (`g_system.holdMute()`, MUTE_PIN only): `AudioSync` needs 1.5-2 s to confirm a new rate (3 windows of `SYNC_DETECT_INTERVAL_MS`), so two missed reads in a row (30 ms without clock) mute at once for `AudioSync::maxDetectMs()`; after the restart at the new rate `rate_mute_ms` replaces what is left of that hold, so the whole silence is about 1.5-2 s plus `rate_mute_ms`. Same rate again, or the first clock after boot: no extra hold.
+- `AudioIO` fades main and sub together over 2048 frames at every start, stop, clock gap and hold (`setOutputOn()`, `cutOutput()`, `outputDrained()`); at full level samples pass unchanged. After a restart the driver replays DMA buffers that were not sent, so `reinit()` preloads zeros into all of them.
 - **Only the audio task mutates live DSP state.** Commands from Core 0 go through `AudioCmdQueue` (`post`, `runSync`, `fence`); it drains at most 8 commands or 1.5 ms per frame. Acks are sent from Core 0 by `flushResults()`.
 - Known gap: some editors in `display.cpp` still call DSP setters directly.
 
@@ -99,6 +104,7 @@ App (`dsp-control-app/js/`): `app.js` (connection, main modules), `protocol.js` 
 
 - Core 0 runs the first part of the main and sub chains on frame n; core 1 runs the rest on frame n-1. Costs one extra frame of latency.
 - The split point rebalances every 64 frames from measured cycles. If a module moves from core 1 to core 0, that frame runs serially.
+- The pipeline builds a graph from both chains when their order changes and compiles it (`buildProgram()`); `runSteps()` executes the steps. The split is a set of steps (`cutMain[k] | cutSub[j]`), not a chain index.
 - Each stage has its own scratchpad and each frame its own buffers. Touch parameters, init or reset only when the worker is idle (`waitIdle()`).
 - It can be switched at run time (`set sys.dualcore off`).
 
@@ -174,7 +180,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 - `SubPresetData`: append new fields at the end only and extend the length check in `readSub()`. Downgrading from v20 to v19 loses the sub part of presets saved by v20.
 - A slot without sub data must load complete sub defaults, not keep the previous preset's state (`applySubNone()`).
 - Capture and apply must be symmetric. A past bug applied sub Virtual Bass values to the main one.
-- System settings: namespace `sys`, key `cfg`; only values the user set override the defaults. Current slot: `settings`. Menu tone: `main_menu_param`.
+- System settings: namespace `sys`, key `cfg`; only values the user set override the defaults. `rate_mute_ms` uses two former padding bytes, so v20 still reads the record. Current slot: `settings`. Menu tone: `main_menu_param`.
 - Flash writes stall both cores; keep them away from the audio path.
 
 ## App rules
@@ -193,7 +199,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 
 - Every effect parameter must have a `set` command: when you add a parameter, add it to `cli-core.js`.
 - One bad value refuses the whole line. Results are echoed from values read back from the device.
-- System settings (applied and stored at once, not in presets): `mute_source` off/clock/level, `mute_db`, `mute_ms`, `dualcore`, `guard`, `wifi`. In master mode `clock` means `level`. Defaults: clock, -70 dBFS, 3000 ms, dual core on.
+- System settings (applied and stored at once, not in presets): `mute_source` off/clock/level, `mute_db`, `mute_ms`, `rate_mute_ms` (100-60000), `dualcore`, `guard`, `wifi`. In master mode `clock` means `level`. Defaults: clock, -70 dBFS, 3000 ms, 3000 ms, dual core on. `mute_source off` also switches off the mute on a rate change.
 
 ## Adding an effect or parameter
 
@@ -215,16 +221,19 @@ For research proposals give: purpose, overlap with existing modules, signal flow
 | v18, two cores | light | core 0 702 us, core 1 1226 us (max 1558) |
 | v18, two cores | heavy, sub on | core 0 1519 us, core 1 2272 us (max 2545) |
 | v20 + real `-O2`, two cores | Pre EQ, Compander, Exciter, Dynamic Bass, ISF 1, EQ 1, multi-band DRC; sub off | core 0 713 us, core 1 793 us (max 943), no TX miss |
+| graph engine (phase 1), two cores, guard on | same without Pre EQ; sub off | core 0 626 us, core 1 875 us (max 1122), no TX miss |
+| graph engine (phase 1), two cores, guard on | the same + Virtual Bass; sub off | core 0 899 us (max 913), core 1 914 us (max 1148), no TX miss |
 
-- Most expensive modules: Virtual Bass (about 600-640 cycles/sample), Dynamic Bass, Exciter, Dynamic EQ.
+- Most expensive modules: Virtual Bass (600-640 cycles/sample in v16, 257 now), Dynamic Bass (305), ISF (260, up to 560 while it moves between presets), Exciter, Dynamic EQ.
 - Host/x86 timing does not predict the S3: a "halved instruction count" EQ change barely moved cycles on the board. Decide with `prof on` and `[PERF]` logs.
+- `[PERF]` lines come only with `prof on`, on the debug serial port too, so that they do not push the other logs out of the 4 KB ring. Counters are running totals since boot; maxima cover the last 2 s.
 - In `[PERF]`: rising `TX miss` during playback means late output; `DAC clip` or peak > 1.0 means overload; rising max us or timeouts mean CPU/flash stalls.
 
 ## Open items
 
 - Original complaint: after long playback the sound becomes distorted, then noisy, then recovers by itself. Root cause not confirmed on hardware.
-- v18 still clicked in the heavy case and faintly in the light case. v19 splits the sub chain too and adds TX-miss counters. v20 in a light case ran 90 s with every counter at 0; the heavy case is not in yet. If counters stay flat and it still clicks, compare with `dualcore off`.
-- v20 builds with PlatformIO for `esp32s3` (RAM 44.5%, flash 21.2%) and `esp32` (RAM 37.5%, flash 20.7%), 2026-12-26, no errors. The Arduino core appends `-Os` after `build_flags`, so `-O2` there has no effect (checked on v20; `esp32` still builds as `-Os`); `src/` on `esp32s3` now gets a real `-O2 -fno-unroll-loops` through `build_src_flags`. Run on the board once (2026-12-26, 90 s, sub and Virtual Bass off, see the table above). The heavy case with `-O2` is not measured yet.
+- v18 still clicked in the heavy case and faintly in the light case. v19 splits the sub chain too and adds TX-miss counters. v20 in a light case ran 90 s with every counter at 0; the user reported no problem in the heavy case (sub and Virtual Bass on, 90 s, 2026-12-26), without a log. If counters stay flat and it still clicks, compare with `dualcore off`.
+- v20 builds with PlatformIO for `esp32s3` (RAM 44.5%, flash 21.2%) and `esp32` (RAM 37.5%, flash 20.7%), 2026-12-26, no errors. The Arduino core appends `-Os` after `build_flags`, so `-O2` there has no effect (checked on v20; `esp32` still builds as `-Os`); `src/` on `esp32s3` now gets a real `-O2 -fno-unroll-loops` through `build_src_flags`. Run on the board once (2026-12-26, 90 s, sub and Virtual Bass off, see the table above). The heavy case (sub on) with `-O2` is not measured yet.
 - No limiter after Post Gain, so high gain clips at the DAC.
 - Reordering a chain during playback has no fade.
 - Changing sample rate reloads the preset and drops unsaved edits.
@@ -235,5 +244,5 @@ For research proposals give: purpose, overlap with existing modules, signal flow
 - Master mode on/off at run time, with sample-rate selection **in master mode only** (decided: no DSP sample-rate setting in slave mode).
 - Sub source: after main (before L/R EQ) or before main (after Pre Gain).
 - CLI settings for battery, display, frame size, DMA count, and main mono/stereo (mono disables L/R EQ and sets I2S std to mono). `config.h` values stay as defaults.
-- ADAU-style drawing of the effect graph instead of fixed reorderable modules.
+- ADAU-style drawing of the effect graph instead of fixed reorderable modules. In progress on branch `feature/effect-graph`, plan in `docs/effect-graph-plan.md`; phase 1 (engine) ran 110 s on the board on 2026-12-26 (sub off, no reordering) without a counter moving; the user then ran 90 s with the sub on and reordered during playback and reported no problem (no log).
 - Port to pure ESP-IDF for ESP32-S31 with A2DP, LE Audio and AirPlay.
