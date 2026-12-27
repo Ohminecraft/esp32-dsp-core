@@ -151,6 +151,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | Exciter | 0 cutoff Hz, 1 dry %, 2 wet % |
 | Dynamic Bass | 0 cutoff Hz, 1 boost dB, 2 enhanced, 3 boost threshold dB, 4 neutral threshold dB, 5 clip threshold dB, 6 clip attack ms, 7 clip release ms, 8 lookahead ms |
 | Bass Enhancer | 0 strength %, 1 low-pass corner Hz, 2 high-pass corner Hz, 3 harmonics % (0-100), 4 crossover Hz, 5 balance % |
+| DC Blocker | 0 corner Hz (1-20, can have a fraction) |
 | DRC, common | 0 mode (0 full, 1 two bands, 2 three bands), 1 crossover (0 Butterworth 1st order, 1 Linkwitz-Riley 2nd, 2 Linkwitz-Riley 4th, 3 Q-controlled 2nd) |
 | DRC, common, SET | 2 frequency 1 Hz, 3 frequency 2 Hz, 4 Q 1, 5 Q 2 |
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
@@ -215,7 +216,7 @@ name     2 to 34   [ID][length 1-32][UTF-8]
 - Bit 0 of the flags: the sub is stereo unless a Mono block is on its way. Always set it. Without it the graph counts as one from before the sub output had two channels, and the device adds the Mono block that a sub path without one was played with.
 
 - The CRC-16 is that of `src/utils/crc16.h`.
-- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer.
+- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker.
 - Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono. The IDs of mixers and Mono blocks are free ones from `83` on.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
 - Input, off, inversion and gain of a wire only matter for mixers. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.

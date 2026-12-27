@@ -44,7 +44,8 @@ const PLAIN = {
         [6, 'Clip attack', 1, 2000, 1, 'ms'], [7, 'Clip release', 1, 2000, 1, 'ms'], [8, 'Lookahead', 0, 10, 0.1, 'ms']],
     [TYPE.BASS_ENHANCER]: [
         [0, 'Effect strength', 0, 100, 1, '%'], [1, 'Low-pass corner', 40, 400, 1, 'Hz'], [2, 'High-pass corner', 20, 200, 1, 'Hz'],
-        [3, 'Harmonic content', 0, 100, 1, '%'], [4, 'Crossover', 40, 500, 1, 'Hz'], [5, 'Mixing balance', 0, 100, 1, '%']]
+        [3, 'Harmonic content', 0, 100, 1, '%'], [4, 'Crossover', 40, 500, 1, 'Hz'], [5, 'Mixing balance', 0, 100, 1, '%']],
+    [TYPE.DC_BLOCKER]: [[0, 'Cutoff', 1, 20, 0.1, 'Hz']]
 };
 const volumeParams = (id) => id === MODULE.SUB_GAIN ? [...GAIN, [2, 'Phase invert']]
                            : [...GAIN, [2, 'Mono'], ...(graphCore.isAdded(id) ? [[3, 'Phase invert']] : [])];
@@ -641,6 +642,7 @@ function panelOf(body, ctx) {
         case TYPE.DYNAMIC_EQ:   return dynEqPanel(body, ctx);
         case TYPE.ISF:          return isfPanel(body, ctx);
         case TYPE.DRC:          return drcPanel(body, ctx);
+        case TYPE.DC_BLOCKER:
         case TYPE.EXCITER:
             plainParams(body, ctx, PLAIN[ctx.type]);
             return {};

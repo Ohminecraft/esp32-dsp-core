@@ -198,7 +198,8 @@ const TYPE_GROUPS = {
     [TYPE.ISF]:          { kind: 'isf', title: 'ISF' },
     [TYPE.LEFTRIGHT_EQ]: { kind: 'lr', title: 'Left/Right EQ' },
     [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' },
-    [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, adv: BASSENH_HIDDEN, filters: true, title: 'Bass Enhancer' }
+    [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, adv: BASSENH_HIDDEN, filters: true, title: 'Bass Enhancer' },
+    [TYPE.DC_BLOCKER]:   { kind: 'flat', params: { freq: { ...num(1, 20, 'Hz'), id: 0 } }, title: 'DC Blocker' }
 };
 
 const isSpec = (s) => typeof s?.kind === 'string';

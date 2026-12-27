@@ -37,7 +37,8 @@ static bool blockExists(uint8_t id, uint8_t type, bool sub) {
 // Can a block of this type have a lookahead? A new type counts as one that can, which costs memory at most.
 static bool canBeLate(uint8_t type) {
     switch (type) {
-        case BLOCK_VOLUME: case BLOCK_EQ: case BLOCK_EXCITER: case BLOCK_LEFTRIGHT_EQ: case BLOCK_BASS_ENHANCER: return false;
+        case BLOCK_VOLUME: case BLOCK_EQ: case BLOCK_EXCITER: case BLOCK_LEFTRIGHT_EQ: case BLOCK_BASS_ENHANCER:
+        case BLOCK_DC_BLOCKER: return false;
         default: return isModule(type);
     }
 }

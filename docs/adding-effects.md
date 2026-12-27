@@ -149,7 +149,7 @@ All in `dsp-control-app/js/`. The name of the block (`width`) may only have smal
 
 | File | Add |
 |---|---|
-| `graph-core.js`, `TYPE` | `STEREO_WIDTH: 12`, the number from the firmware |
+| `graph-core.js`, `TYPE` | `STEREO_WIDTH: 13`, the number from the firmware |
 | `graph-core.js`, `TYPES` | `width: [TYPE.STEREO_WIDTH, 1]`, name, type and number of the first one |
 | `cli-core.js`, `TYPE_GROUPS` | `[TYPE.STEREO_WIDTH]: { kind: 'flat', params: { width: { ...num(0, 200, '%'), id: 0 } }, title: 'Stereo Width' }` |
 | `block-panels.js`, `PLAIN` | `[TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%']]` |

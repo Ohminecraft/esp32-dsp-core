@@ -57,6 +57,7 @@ static std::vector<Edit> edits(uint8_t type) {
                                        EDIT(DynamicBass, b.setClipRelease(140)), EDIT(DynamicBass, b.setLookahead(4.05f)) }; break;
         case BLOCK_BASS_ENHANCER: e = { EDIT(BassEnhancer, b.setStrength(83)), EDIT(BassEnhancer, b.setLowPass(130)), EDIT(BassEnhancer, b.setHighPass(35)), EDIT(BassEnhancer, b.setHarmonics(40)),
                                            EDIT(BassEnhancer, b.setCrossover(170)), EDIT(BassEnhancer, b.setBalance(62)) }; break;
+        case BLOCK_DC_BLOCKER: e = { EDIT(DcBlocker, b.setFreq(12.5f)) }; break;
         case BLOCK_DYNAMIC_EQ: e = { EDIT(DynamicEQ, b.setLowEnergyThreshold(-4500)), EDIT(DynamicEQ, b.setNormalEnergyThreshold(-2500)), EDIT(DynamicEQ, b.setHighEnergyThreshold(-900)), EDIT(DynamicEQ, b.setAttackTime(21)),
                                      EDIT(DynamicEQ, b.setReleaseTime(310)), EDIT(DynamicEQ, b.setLookahead(1.25f)), EDIT(DynamicEQ, b.getEqLow().setPregain(300)), EDIT(DynamicEQ, b.getEqHigh().setPregain(-300)),
                                      EDIT(DynamicEQ, b.getEqLow().setBand(2, band(EQ_FILTER_TYPE_PEAKING, 500, 1, 6))), EDIT(DynamicEQ, b.getEqHigh().setBand(9, band(EQ_FILTER_TYPE_HIGH_SHELF, 5000, 0.7f, -6))) }; break;
@@ -123,6 +124,7 @@ static DspModule* builtin(uint8_t type, uint8_t id) {
         case BLOCK_ISF:          return builtin<IndexSelectableFilter>(id);
         case BLOCK_LEFTRIGHT_EQ: return builtin<LeftRightEQ>(id);
         case BLOCK_BASS_ENHANCER: return builtin<BassEnhancer>(id);
+        case BLOCK_DC_BLOCKER:   return builtin<DcBlocker>(id);
         default:                 return builtin<DRC>(id);
     }
 }

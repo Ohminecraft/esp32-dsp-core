@@ -225,6 +225,20 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - The meters show the peak level of the bass and how much is being added between the corners.
 - Dynamic Bass, in contrast, raises everything below a corner and adds no harmonics.
 
+### DC Blocker
+
+`dcblock1`, only as an added block. Takes out DC, an offset that cannot be heard but uses up headroom and pushes the cone of a speaker out of its middle. It is a high-pass of 1st order far below the music.
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Cutoff | `freq` | 1 to 20 Hz | 5 |
+
+- At 5 Hz, 20 Hz loses 0.3 dB and 50 Hz less than 0.05 dB. At 20 Hz, 20 Hz loses 3 dB and 50 Hz 0.6 dB.
+- The lower, the longer an offset takes to go: to a tenth in about 0.07 s at 5 Hz and 0.4 s at 1 Hz.
+- Useful for an analogue source or a recording that has an offset. Music from Bluetooth normally has none.
+- Switching it on makes no thump. Switching it off while there is an offset brings the offset back at once, which can be heard.
+- To protect a small speaker from low bass, use a high-pass of an EQ: this one is not steep enough.
+
 ### Hidden parameters
 
 Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<name>`; the panels do not show them. They belong to the block like all the others: presets and exported files keep them.
@@ -350,6 +364,16 @@ Chỉ có dạng khối thêm vào (`bassenh1`). Cho loa nhỏ nhiều bass và 
 - Sau khi vặn nhỏ, hài âm trở lại từ từ: khoảng 7 giây cho tới mức -54 dBFS, dưới đó khoảng 1 giây cho mỗi 2 dB. Thông số ẩn `rise` chỉnh tốc độ này.
 - Đồng hồ cho biết đỉnh của phần bass và lúc này đang được thêm bao nhiêu ở giữa hai góc.
 - Dynamic Bass thì khác: nâng mọi thứ dưới một tần số và không thêm hài âm.
+
+### [DC Blocker](#dc-blocker)
+
+Chỉ có dạng khối thêm vào (`dcblock1`). Bỏ thành phần DC, là phần lệch không nghe được nhưng chiếm headroom và đẩy màng loa lệch khỏi vị trí giữa. Đây là high-pass bậc 1 nằm thấp hơn hẳn phần nhạc.
+
+- Cutoff (`freq`): 1 đến 20 Hz, xuất xưởng 5 Hz. Ở 5 Hz thì 20 Hz giảm 0.3 dB, 50 Hz giảm chưa tới 0.05 dB. Ở 20 Hz thì 20 Hz giảm 3 dB, 50 Hz giảm 0.6 dB.
+- Càng thấp thì DC mất càng chậm: còn một phần mười sau khoảng 0.07 giây ở 5 Hz, 0.4 giây ở 1 Hz.
+- Dùng cho nguồn analog hoặc bản thu bị lệch DC. Nhạc qua Bluetooth bình thường không có DC.
+- Bật khối thì không có tiếng bụp. Tắt khối lúc đang có DC thì phần lệch trở lại ngay, có thể nghe thấy.
+- Muốn bảo vệ loa nhỏ khỏi bass thấp thì dùng high-pass của EQ, khối này không đủ dốc.
 
 ### [Thông số ẩn](#hidden-parameters)
 

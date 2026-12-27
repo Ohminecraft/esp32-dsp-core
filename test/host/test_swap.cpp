@@ -290,14 +290,16 @@ static void blocks(bool dual) {
     calm();
 
     // Every type at once, on both paths (as many blocks as a graph can have), then another sample rate
+    bool full = true;
     const bool all = draw([&](DspGraph& g) {
         for (uint8_t t : TYPES) insert(g, 0x30 + t, t, MODULE_ID_EQ_DSP_2);
 #ifdef USING_SUB_OUT
-        for (uint8_t t : TYPES) insert(g, 0x40 + t, t, MODULE_ID_SUB_EQ);
-        insert(g, 0x4F, BLOCK_EQ, MODULE_ID_SUB_EQ);
+        int effects = 0; for (int i = 0; i < g.nNodes; i++) effects += g.node[i].kind < BLOCK_TYPES;
+        for (uint8_t t : TYPES) if (effects < GRAPH_MAX_MODULES) { insert(g, 0x40 + t, t, MODULE_ID_SUB_EQ); effects++; }
+        full = effects == GRAPH_MAX_MODULES;
 #endif
     });
-    if (!all) { check(false, mode, "a graph with every type is accepted", 0); return; }
+    if (!all || !full) { check(false, mode, "a graph with every type is accepted", 0); return; }
     use();
     int have = 0;
     for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) { m->enable(); have++; }

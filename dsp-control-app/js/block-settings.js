@@ -137,7 +137,8 @@ function hasLowPass(settings) {
     return settings?.enable !== 0 && sides.every(e => Object.values(e).some(b => b.enabled && LOW_PASS.includes(b.type)));
 }
 
-/** Do they change the phase of what goes through? An Exciter only adds to a signal that it leaves as it is. */
+/** Do they change the phase of what goes through? An Exciter only adds to a signal that it leaves as it is,
+ *  and the corner of a DC Blocker is so low that it does not matter in the music. */
 function shiftsPhase(n, settings) {
     if (!settings?.enable) return false;
     if (n.kind === TYPE.EQ || n.kind === TYPE.LEFTRIGHT_EQ) return [settings, settings.left, settings.right].some(bandOn);

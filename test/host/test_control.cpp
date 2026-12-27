@@ -147,6 +147,19 @@ static void bassEnhancer() {
     send(CMD_SET_GRAPH);
 }
 
+// ── DC Blocker: one parameter, as a number with a fraction ──
+static void dcBlocker() {
+    const uint8_t id = 0x52;
+    edit([](DspGraph& g) { insert(g, id, BLOCK_DC_BLOCKER, MODULE_ID_EQ_DSP_2); });
+    const auto told = [] { const Frames f = about(send(CMD_GET_ALL_STATE), id); float x = -1; if (f.size() == 1 && f[0].cmd == CMD_SET_PARAM && f[0].data[0] == 0) memcpy(&x, &f[0].data[1], 4); return x; };
+    check(told() == 5, "dc blocker: a new one, as it is reported", (int)told());
+    const bool taken = ackOf(send(CMD_SET_PARAM, id, Bytes{ 0 } + f32({ 2.5f }))) == Bytes{ 0 };
+    check(taken && told() == 2.5f, "dc blocker: its frequency", (int)(told() * 10));
+    param(id, 0, 9999); const float most = told(); param(id, 0, -9999);
+    check(most == 20 && told() == 1, "dc blocker: the largest and the smallest value", (int)most);
+    send(CMD_SET_GRAPH);
+}
+
 // ── The rest of the Compander: the times of the level and the gain, and the points of its curve ──
 static void curve() {
     struct Value { uint8_t id; float set, is; };
@@ -349,5 +362,6 @@ int main() {
     blockList();
     meters();
     bassEnhancer();
+    dcBlocker();
     return fails ? 1 : 0;
 }

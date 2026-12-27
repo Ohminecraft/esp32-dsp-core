@@ -35,6 +35,7 @@
 #include "exciter.h"
 #include "dynamic_bass.h"
 #include "bass_enhancer.h"
+#include "dc_blocker.h"
 #include "eq.h"
 #include "dynamic_eq.h"
 #include "isf.h"          // replaces auto_eq.h

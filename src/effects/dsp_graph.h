@@ -51,6 +51,7 @@ enum BlockType : uint8_t {
     BLOCK_LEFTRIGHT_EQ,
     BLOCK_DRC,
     BLOCK_BASS_ENHANCER,
+    BLOCK_DC_BLOCKER,
     BLOCK_TYPES                        // one past the last
 };
 

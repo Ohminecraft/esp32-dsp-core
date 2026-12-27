@@ -596,6 +596,9 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 5, (float)b.getBalance());
             break;
         }
+        case BLOCK_DC_BLOCKER:
+            sendParam(id, 0, static_cast<const DcBlocker&>(*m).getFreq());
+            break;
         case BLOCK_DRC: {
             const DRC& d = static_cast<const DRC&>(*m);
             sendParam(id, 0, (float)d._mode);
@@ -998,6 +1001,9 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
             }
             break;
         }
+        case BLOCK_DC_BLOCKER:
+            if (paramId == 0) static_cast<DcBlocker&>(*m).setFreq(fValue);      // Hz
+            break;
         case BLOCK_DRC: {
             DRC& drc = static_cast<DRC&>(*m);
 
