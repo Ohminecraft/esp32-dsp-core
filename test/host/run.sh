@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Host tests of the firmware: effect graph (compiler, blocks, switching), presets, commands, CLI, pipeline, mute logic, I2S
-# clock setup and output fades. Needs g++ with C++20, and node for the CLI test; run from anywhere.
+# Host tests of the firmware: effect graph (compiler, blocks, switching), presets, commands, CLI, Schematic tab, pipeline, mute
+# logic, I2S clock setup, output fades, encoder button and the WebSocket connection of the app. Needs g++ with C++20, node for
+# the CLI, the tab and the connection, and the packages of the app (npm install) for the last one; run from anywhere.
 #   test/host/run.sh [seeds]
 #   REF=<commit>            compare with this version instead of firmware v20
 #   ONLY="swap control"     only these tests
@@ -67,6 +68,7 @@ fake="-DHOST_FAKE_TIME"
 wanted graph    && job link new_sub graph test_graph.cpp "$fw/effects/dsp_graph.cpp"
 wanted audio_io && job link new_sub audio_io $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted system   && job link new_sub system $fake test_system.cpp "$fw/control/system_control.cpp"
+wanted encoder  && job link new_sub encoder $fake test_encoder.cpp "$fw/control/display/encoder.cpp"
 for v in sub nosub; do
     n=new_$v
     # shellcheck disable=SC2046
@@ -86,7 +88,7 @@ for v in sub nosub; do
     }
 done
 # shellcheck disable=SC2046
-wanted cli && job link new_sub device cli_device.cpp $(control new_sub) $(effects new_sub)
+{ wanted cli || wanted schematic; } && job link new_sub device cli_device.cpp $(control new_sub) $(effects new_sub)
 wait
 [ -f "$B/failed" ] && { echo "FAIL  build"; exit 1; }
 
@@ -121,14 +123,19 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph system audio_io; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph system audio_io encoder; do wanted $t && start $t "$B/$t.exe"; done
 for v in sub nosub; do
     for t in blocks prof swap control control_tft; do wanted $t && start ${t}_$v "$B/${t}_$v.exe"; done
     if wanted graph_cmd; then for p in commands websocket control rate; do start graph_cmd_${v}_$p "$B/graph_cmd_$v.exe" $p; done; fi
     wanted preset && start preset_$v "$B/preset_$v.exe" "$B/slots_$v.txt"
 done
-if wanted cli; then
-    if command -v node > /dev/null; then start cli node --no-warnings test_cli_graph.mjs "$B/device.exe"; else echo "SKIP  CLI: node not found"; fi
+for t in cli_graph schematic; do
+    wanted "${t%_graph}" || continue
+    if command -v node > /dev/null; then start "${t%_graph}" node --no-warnings "test_$t.mjs" "$B/device.exe"; else echo "SKIP  $t: node not found"; fi
+done
+if wanted ws; then
+    if command -v node > /dev/null && [ -d "$ROOT/dsp-control-app/node_modules/ws" ]; then start ws node --no-warnings test_ws.mjs
+    else echo "SKIP  ws: node or the packages of the app not found"; fi
 fi
 if wanted protocol; then for v in sub nosub; do start protocol_$v same protocol $v "$SEEDS"; done; fi
 if wanted slots; then for v in sub nosub; do start slots_$v slots $v; done; fi

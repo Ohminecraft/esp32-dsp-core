@@ -1,0 +1,780 @@
+/**
+ * @file schematic.js
+ * @brief "Schematic" tab: the effect graph as a drawing. Blocks and wires are edited as a draft that the device gets with Apply;
+ *        the switch on a block and the settings in its panel (block-panels.js) act at once.
+ *
+ * Decisions without a page are in schem-core.js, the graph and its edits in graph-core.js, the reports of the device in
+ * block-model.js. The device alone decides whether a graph is allowed: a refusal is shown at the block it names.
+ *
+ * Wires: drag from an output to a block, or tap the output and then the block. A pin that is held turns the block: input and
+ * output change places. Blocks: drag them; dropped on a wire they go into it. New ones come from the list on the left, dragged or
+ * tapped and then placed. A box drawn on an empty place selects several, which are moved together.
+ * The right button moves the drawing about, the wheel zooms.
+ */
+
+import {
+    CMD, MODULE, buildFrame, buildEnableModule, buildDisableModule
+} from './protocol.js';
+import { graphCore } from './graph-core.js';
+import { schemCore } from './schem-core.js';
+import { blockModel } from './block-model.js';
+import { blockPanels } from './block-panels.js';
+import { stretch } from './stretch.js';
+import { registerOutTab, getActiveOutTab } from './out-tabs.js';
+
+export const schematic = (() => {
+const { KIND, TYPE } = graphCore;
+const { UNIT, WIDTH, HEIGHT } = schemCore;
+const ALWAYS_ON = new Set([MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.POST_GAIN]);      // no switch
+const PALETTE = [['eq', 'EQ'], ['lreq', 'Left/Right EQ'], ['dyneq', 'Dynamic EQ'], ['isf', 'ISF'], ['drc', 'DRC'], ['comp', 'Compander'],
+                 ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['vbass', 'Virtual Bass'], ['gain', 'Gain'], ['mono', 'Mono']];
+const MARGIN = 20, MIN_ZOOM = 0.4, MAX_ZOOM = 1.5, FIT_ZOOM = 0.6;     // FIT_ZOOM: not smaller by itself
+const DRAG_FROM = 5;                                    // pixels; less is a tap
+const HOLD_MS = 500;                                    // a pin that is held so long turns the block
+const IN_SIGHT = 80;                                    // so much of the drawing stays in the view when it is moved about
+const PANEL_MIN = [360, 180], DRAWING_MIN = [200, 80];  // width, height
+const ON_WIRE = 22;                                     // a block that is dropped so close to a wire goes into it
+const REPLY_MS = 3000;
+const SVG = 'http://www.w3.org/2000/svg';
+
+let api = null;                                         // see init()
+const device = blockModel.createDevice();
+const draft = schemCore.createDraft();
+const ui = {};                                          // open tabs of the panels, by block ID
+const overrides = {};                                   // ISF override by block ID, shared with the CLI
+const debounce = {};
+
+let selected = null;                                    // { blocks: [ID] } | { wire: ID of the block it leads to }
+let mode = null;                                        // { place: type } | { from: ID } | { to: ID }: waiting for a tap
+let drag = null;                                        // see onDown()
+let applying = null;                                    // { graph, frames, next, timer }
+let refused = null;                                     // { text, block }
+let synced = false;                                     // a complete state dump has come in
+let zoom = 1, zoomByHand = false;
+let pad = { x: 0, y: 0 };                               // free space around the drawing, in pixels
+let panel = null;                                       // { id, live } + what blockPanels.build() returned
+let panelStale = false;                                 // build it again when the blocks have been reported
+const switched = {};                                    // block ID -> time of a tap on its switch: older reports do not turn it back
+const dom = {};
+
+// ─── Small helpers ───────────────────────────────────────────────────────────
+
+function el(parent, tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    parent?.appendChild(e);
+    return e;
+}
+function button(parent, cls, text, onClick, label) {
+    const b = el(parent, 'button', cls, text);
+    b.type = 'button';
+    if (label) { b.title = label; b.setAttribute('aria-label', label); }
+    if (onClick) b.addEventListener('click', onClick);
+    return b;
+}
+const shape = (parent, tag, attrs) => {
+    const e = document.createElementNS(SVG, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    parent.appendChild(e);
+    return e;
+};
+
+const graph    = () => draft.graph;
+const nodeOf   = (id) => graph()?.nodes.find(n => n.id === id);
+const nameOf   = (id) => graphCore.nameOf(graph(), id);
+const titleOf  = (id) => schemCore.titleOf(graph(), id);
+const wireTo   = (id) => graph()?.wires.find(w => w.dst === id);
+const isEffect = (n) => n.kind < KIND.IN;
+const hasInput  = (n) => n.kind !== KIND.IN;
+const hasOutput = (n) => n.kind !== KIND.OUT && n.kind !== KIND.OUT_SUB;
+const onDevice  = (n) => !!device.model.graph?.nodes.some(b => b.id === n.id && b.kind === n.kind);
+const shown     = () => getActiveOutTab() === 'schem';
+const subOff    = () => device.model.blocks[MODULE.SUB_GAIN]?.on === 0;
+const isSelected = (id) => !!selected?.blocks?.includes(id);
+const finePointer = matchMedia('(pointer: fine)');      // a mouse; a finger scrolls the drawing as it is
+const send = (key, frame) => { clearTimeout(debounce[key]); debounce[key] = setTimeout(() => api.sendFrame(frame), 16); };
+
+// ─── Frames ──────────────────────────────────────────────────────────────────
+
+/** Every frame of the device. true: only this tab and the CLI are interested in it. */
+function onFrame(frame) {
+    const event = device.onFrame(frame);
+    if (frame.cmd === CMD.ACK_RESPONSE && frame.moduleId === MODULE.SYSTEM && applying) onReply(frame.data);
+    if (event === 'state' || event === 'graph') onGraph(event === 'state');
+    else if (event === 'blocks') onBlocks();
+    else if (frame.cmd === CMD.REPORT_CORE_LOAD) showCores();
+    else panel?.meter?.(frame);
+    const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < 0x80 && frame.cmd !== CMD.ERROR;
+    if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${titleOf(frame.moduleId)}`, 'error');
+    return ofBlock || OWN_FRAMES.has(frame.cmd);
+}
+const OWN_FRAMES = new Set([CMD.REPORT_GRAPH, CMD.REPORT_BLOCKS, CMD.REPORT_CORE_LOAD, CMD.REPORT_CHAIN_ORDER, CMD.REPORT_ENABLE_MASK, CMD.REPORT_ISF]);
+
+function onGraph(isDump) {
+    const g = device.model.graph;
+    if (isDump) {
+        synced = true;
+        api.status('State synchronized successfully!', 'ok');
+        for (const id of ALWAYS_ON) {                   // a preset of the display left it off
+            const b = device.model.blocks[id];
+            if (b && !b.on && id !== MODULE.MMPARAMGAIN) { b.on = 1; api.sendFrame(buildEnableModule(id)); }
+        }
+    }
+    if (!g) { draft.clear(); selected = null; draw(); showPanel(); return; }
+    if (draft.load(g)) api.status('The graph on the device has changed. Your changes were not applied and are gone', 'error');
+    for (const id in ui) if (!g.nodes.some(n => n.id === Number(id))) delete ui[id];
+    refused = null;
+    panelStale = !isDump;                               // the settings of new blocks follow, then the list of blocks
+    if (drag) stopDrag();
+    keepSelection();
+    draw();
+    if (isDump) showPanel(true);
+}
+
+function onBlocks() {
+    for (const id in switched) {
+        const b = device.model.blocks[id];
+        if (Date.now() - switched[id].at > 700) delete switched[id];
+        else if (b) b.on = switched[id].on;
+    }
+    showStates();
+    if (panelStale) { panelStale = false; showPanel(true); }
+}
+
+/** Connected or not. The drawing stays: when the same graph comes back, a short interruption costs no edits. */
+function connection() {
+    clearTimeout(applying?.timer);
+    mode = applying = null;
+    synced = false;
+    if (drag) stopDrag();
+    draw();
+}
+
+// ─── Apply ───────────────────────────────────────────────────────────────────
+
+function apply() {
+    if (!draft.changed || applying) return;
+    applying = { graph: graph(), frames: graphCore.buildFrames(graph()), next: 0 };
+    refused = null;
+    sendNext();
+    showBar();
+}
+
+function sendNext() {                                   // one at a time: a refused one ends the transfer
+    applying.timer = setTimeout(() => finish('No answer from the device'), REPLY_MS);
+    api.sendFrame(applying.frames[applying.next++]);
+}
+
+function onReply(d) {
+    clearTimeout(applying.timer);
+    if (d[0] !== 0) finish(graphCore.errorText(applying.graph, d, schemCore.titleOf), d[2]);
+    else if (applying.next < applying.frames.length) sendNext();
+    else finish();
+}
+
+function finish(error, block) {
+    clearTimeout(applying.timer);
+    applying = null;
+    refused = error ? { text: `Not applied. ${error}`, block } : null;
+    if (error) api.status('The device did not take the graph', 'error');
+    else api.status('Graph applied. Save keeps it in the preset', 'ok');
+    if (block !== undefined && nodeOf(block)) reveal(block);
+    draw();
+}
+
+// ─── Edits ───────────────────────────────────────────────────────────────────
+
+/** Change the draft. What is not possible is said and changes nothing. */
+function edit(fn) {
+    let result;
+    try { result = draft.edit(g => { const r = fn(g); schemCore.spread(g); return r; }); }
+    catch (e) { api.status(e.message.replace(/^./, c => c.toUpperCase()), 'error'); return undefined; }
+    refused = null;
+    afterEdit();
+    return result;
+}
+
+function afterEdit() {
+    keepSelection();
+    draw();
+    showPanel();
+}
+
+/** Another drawing: what is selected may not be in it. */
+function keepSelection() {
+    if (selected?.blocks) selected.blocks = selected.blocks.filter(nodeOf);
+    if (selected && !(selected.blocks ? selected.blocks.length : wireTo(selected.wire))) selected = null;
+}
+
+function step(back) {
+    if (back) draft.undo(); else draft.redo();
+    refused = null;
+    afterEdit();
+}
+
+function connect(from, to) {
+    if (from === to) return;
+    edit(g => graphCore.connect(g, graphCore.nameOf(g, from), graphCore.nameOf(g, to)));
+    if (wireTo(to)?.src === from) select({ wire: to });
+}
+
+/** A new block of a type: into the wire that leads to `into`, or at a place (upper left corner, in units). */
+function add(type, into, place) {
+    const name = edit(g => {
+        const made = graphCore.add(g, type, into === undefined ? undefined : graphCore.nameOf(g, into), draft.base);
+        if (into === undefined) schemCore.settle(g, Object.assign(g.nodes.at(-1), place));
+        return made;
+    });
+    if (name) select({ blocks: [graph().nodes.find(n => nameOf(n.id) === name).id] });
+}
+
+const removable = () => selected?.blocks?.filter(id => !graphCore.isFixed(nodeOf(id))) ?? [];
+const canRemove = () => !!selected && (selected.wire !== undefined || removable().length > 0);
+
+function removeSelected() {
+    if (!selected) return;
+    if (selected.wire !== undefined) {
+        const to = selected.wire, from = wireTo(to).src;
+        edit(g => graphCore.cut(g, graphCore.nameOf(g, from), graphCore.nameOf(g, to)));
+        return;
+    }
+    const ids = canRemove() ? removable() : selected.blocks;       // only fixed ones: it says so
+    edit(g => ids.forEach(id => graphCore.remove(g, graphCore.nameOf(g, id))));
+}
+
+function setSwitch(id, on) {
+    const b = device.model.blocks[id];
+    if (!b) return;
+    b.on = on ? 1 : 0;
+    switched[id] = { at: Date.now(), on: b.on };
+    api.sendFrame(on ? buildEnableModule(id) : buildDisableModule(id));
+    showStates();
+    showNotes();
+    if (id === MODULE.SUB_GAIN) lockPanel();
+}
+
+// ─── Selection and modes ─────────────────────────────────────────────────────
+
+function select(what) {
+    selected = what;
+    mode = null;
+    showSelection();
+    showNotes();
+    showBar();
+    showPanel();
+    if (what?.blocks?.length === 1) reveal(what.blocks[0]);
+}
+
+function setMode(m) {
+    mode = m;
+    if (m) selected = null;
+    showSelection();
+    showNotes();
+    showBar();
+    showPanel();
+}
+
+/** Scroll a block into view, above the panel on a phone. */
+function reveal(id) {
+    requestAnimationFrame(() => dom.blocks.get(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+}
+
+// ─── Drawing ─────────────────────────────────────────────────────────────────
+
+/** Everything new from the draft. */
+function draw() {
+    const g = graph(), focus = document.activeElement?.closest?.('.sc-block')?.dataset.id;
+    dom.stage.querySelectorAll('.sc-block').forEach(b => b.remove());
+    dom.svg.textContent = '';
+    dom.blocks = new Map();
+    dom.wires = new Map();
+    dom.root.inert = !api.connected();
+    dom.empty.style.display = g && api.connected() ? 'none' : '';
+    dom.empty.firstChild.textContent = !api.connected() ? 'Not connected' : synced ? 'This firmware has no effect graph. Update the firmware' : 'Loading the graph…';
+    if (g) {
+        const lane = schemCore.paths(g).lane;
+        for (const w of g.wires) {
+            const group = shape(dom.svg, 'g', { class: `sc-wire sc-lane-${lane[w.dst] ?? 'none'}`, 'data-to': w.dst });
+            dom.wires.set(w.dst, { group, hit: shape(group, 'path', { class: 'sc-wire-hit' }), line: shape(group, 'path', { class: 'sc-wire-line' }) });
+        }
+        for (const n of g.nodes) dom.blocks.set(n.id, drawBlock(n, lane[n.id]));
+        placeAll();
+        if (focus !== undefined) dom.blocks.get(Number(focus))?.focus({ preventScroll: true });
+    }
+    showStates();
+    showSelection();
+    showNotes();
+    showBar();
+}
+
+function drawBlock(n, lane) {
+    const title = titleOf(n.id), port = !isEffect(n);
+    const b = el(dom.stage, 'div', `sc-block sc-lane-${lane ?? 'none'}${port ? ' sc-port' : ''}${graphCore.isFixed(n) ? ' sc-fixed' : ''}`);
+    b.dataset.id = n.id;
+    b.tabIndex = 0;
+    b.setAttribute('role', 'group');
+    b.setAttribute('aria-label', title);
+    const text = el(b, 'div', 'sc-text');
+    el(text, 'span', 'sc-title', title);
+    if (!port) el(text, 'span', 'sc-load', '');
+    if (!port && !ALWAYS_ON.has(n.id)) {
+        const s = el(b, 'input', 'acc-toggle');
+        s.type = 'checkbox';
+        s.setAttribute('aria-label', `${title} on`);
+        s.addEventListener('change', () => setSwitch(n.id, s.checked));
+    }
+    const pins = schemCore.sides(n);
+    for (const kind of ['in', 'out']) for (const side of pins[kind]) {
+        const p = button(b, `sc-pin sc-${side} sc-${kind}`, '');
+        p.setAttribute('aria-label', `${kind === 'out' ? 'Output' : 'Input'} of ${title}`);
+        p.tabIndex = -1;
+        p.dataset.side = side;
+    }
+    return b;
+}
+
+/** Positions of the blocks and the course of the wires. moved: { ids, x, y }: blocks that are being dragged, and how far in pixels. */
+function placeAll(moved) {
+    const g = graph(), at = {};
+    let right = 0, bottom = 0;
+    for (const n of g.nodes) {
+        const r = schemCore.rect(n);
+        if (moved?.ids.includes(n.id)) { r.x += moved.x; r.y += moved.y; }
+        at[n.id] = r;
+        const b = dom.blocks.get(n.id);
+        b.style.width = `${r.w}px`;
+        b.style.height = `${r.h}px`;
+        b.style.transform = `translate(${r.x}px, ${r.y}px)`;
+        right = Math.max(right, r.x + r.w);
+        bottom = Math.max(bottom, r.y + r.h);
+        b.querySelectorAll('.sc-pin').forEach(p => p.classList.remove('sc-used'));
+        b.classList.toggle('sc-open-in', !wireTo(n.id));
+        b.classList.toggle('sc-open-out', !g.wires.some(w => w.src === n.id));
+    }
+    for (const w of g.wires) {
+        if (!at[w.src] || !at[w.dst]) continue;
+        const r = schemCore.route(at[w.src], at[w.dst]), e = dom.wires.get(w.dst);
+        e.route = r;
+        e.line.setAttribute('d', r.d);
+        e.hit.setAttribute('d', r.d);
+        dom.blocks.get(w.src).querySelector(`.sc-out.sc-${r.from}`)?.classList.add('sc-used');
+        dom.blocks.get(w.dst).querySelector(`.sc-in.sc-${r.to}`)?.classList.add('sc-used');
+    }
+    if (!moved) { dom.width = right; dom.height = bottom; fit(); }
+}
+
+/** Zoom, and the size of the drawing with free space around it. What is in the upper left corner of the view stays there. */
+function fit(byHand = zoomByHand ? zoom : undefined) {
+    const p = dom.palette, beside = p.offsetHeight > p.offsetWidth ? p.offsetWidth + 8 : 0;
+    const room = dom.main.clientWidth - beside, v = dom.view;       // the panel does not count: it comes and goes
+    if (room <= 0) return;                              // another tab is shown
+    const x = (v.scrollLeft - pad.x) / zoom, y = (v.scrollTop - pad.y) / zoom;
+    zoom = byHand ?? Math.max(FIT_ZOOM, Math.min(1, (room - 12) / (dom.width + 2 * MARGIN)));
+    const free = (size) => finePointer.matches ? Math.max(0, size - IN_SIGHT) : 0;
+    pad = { x: free(room), y: free(dom.root.clientHeight) };
+    const s = dom.sizer.style;
+    s.setProperty('--zoom', zoom);
+    s.setProperty('--left', `${pad.x + MARGIN}px`);
+    s.setProperty('--top', `${pad.y + MARGIN}px`);
+    s.width = `${2 * (pad.x + MARGIN) + dom.width * zoom}px`;
+    s.height = `${2 * (pad.y + MARGIN) + dom.height * zoom}px`;
+    dom.stage.style.width = `${dom.width}px`;
+    dom.stage.style.height = `${dom.height}px`;
+    v.scrollLeft = pad.x + x * zoom;
+    v.scrollTop = pad.y + y * zoom;
+    dom.zoom.textContent = `${Math.round(zoom * 100)} %`;
+}
+
+/** Zoom by hand. e: what is under the pointer stays there. */
+function setZoom(z, e) {
+    if (!graph()) return;
+    const p = e && toStage(e);
+    zoomByHand = true;
+    fit(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z)));
+    if (e) bring(p, e);
+}
+
+/** Moves the drawing until its point p is at the pointer. */
+function bring(p, e) {
+    const q = toStage(e);
+    dom.view.scrollLeft += (p.x - q.x) * zoom;
+    dom.view.scrollTop += (p.y - q.y) * zoom;
+}
+
+function onWheel(e) {
+    if (!e.deltaY || e.shiftKey) return;                // sideways: it scrolls
+    e.preventDefault();
+    const pinch = e.ctrlKey && Math.abs(e.deltaY) < 50; // two fingers on a touchpad: small steps
+    const by = -e.deltaY * [1, 33, 300][e.deltaMode] * (pinch ? 0.01 : 0.0015);
+    setZoom(zoom * Math.exp(Math.max(-0.3, Math.min(0.3, by))), e);
+}
+
+/** Switches, load and what depends on them. */
+function showStates() {
+    if (!graph()) return;
+    const off = subOff();
+    for (const n of graph().nodes) {
+        const b = dom.blocks.get(n.id), s = device.model.blocks[n.id], real = isEffect(n) && onDevice(n);
+        const locked = off && b.classList.contains('sc-lane-sub') && n.id !== MODULE.SUB_GAIN;
+        b.classList.toggle('sc-new', isEffect(n) && !real);
+        b.classList.toggle('sc-off', real && !s?.on);
+        b.classList.toggle('sc-locked', locked);
+        const sw = b.querySelector('.acc-toggle'), load = b.querySelector('.sc-load');
+        if (sw) { sw.checked = real && !!s?.on; sw.disabled = !real || locked; }
+        if (load) load.textContent = !real ? 'new' : s?.runs ? `${s.load.toFixed(1)} %` : '';
+    }
+    if (panel?.load) { const s = device.model.blocks[panel.id]; panel.load.textContent = panel.live && s?.runs ? `${s.load.toFixed(1)} %` : ''; }
+}
+
+function showCores() {
+    const c = device.model.cores;
+    dom.cores.textContent = '';
+    c?.forEach((v, i) => {
+        if (v === null) return;
+        const e = el(dom.cores, 'span', `sc-core${v > 90 ? ' sc-over' : v > 75 ? ' sc-high' : ''}`, `Core ${i} `);
+        el(e, 'b', '', `${v.toFixed(0)} %`);
+    });
+}
+
+function showSelection() {
+    dom.blocks?.forEach((b, id) => {
+        const n = nodeOf(id);
+        b.classList.toggle('sc-selected', isSelected(id));
+        b.classList.toggle('sc-refused', refused?.block === id);
+        b.classList.toggle('sc-source', mode?.from === id || mode?.to === id);
+        b.classList.toggle('sc-target', !!n && (mode?.from !== undefined && mode.from !== id && hasInput(n) || mode?.to !== undefined && mode.to !== id && hasOutput(n)));
+        b.querySelectorAll('.sc-pin').forEach(p => { p.tabIndex = isSelected(id) || mode ? 0 : -1; });
+    });
+    dom.wires?.forEach((w, to) => w.group.classList.toggle('sc-selected', selected?.wire === to));
+    dom.view.classList.toggle('sc-placing', !!mode?.place);
+    dom.view.classList.toggle('sc-from', mode?.from !== undefined);
+    dom.view.classList.toggle('sc-to', mode?.to !== undefined);
+    dom.palette.querySelectorAll('button').forEach(b => { b.classList.toggle('active', mode?.place === b.dataset.type); b.setAttribute('aria-pressed', mode?.place === b.dataset.type); });
+}
+
+function showBar() {
+    const g = graph();
+    dom.apply.disabled = !draft.changed || !!applying;
+    dom.apply.textContent = applying ? 'Applying…' : 'Apply';
+    dom.pending.style.visibility = draft.changed ? '' : 'hidden';
+    dom.undo.disabled = !draft.canUndo;
+    dom.redo.disabled = !draft.canRedo;
+    dom.remove.disabled = !canRemove();
+    dom.arrange.disabled = dom.factory.disabled = !g;
+    const sub = !!g?.nodes.some(n => n.kind === KIND.OUT_SUB);
+    dom.palette.querySelectorAll('button').forEach(b => { b.disabled = !g; if (b.dataset.type === 'mono') b.style.display = g && !sub ? 'none' : ''; });
+}
+
+function showNotes() {
+    dom.notes.textContent = '';
+    const note = (cls, text) => el(dom.notes, 'div', `sc-note ${cls}`, text);
+    if (mode?.place) note('sc-hint', `${PALETTE.find(p => p[0] === mode.place)[1]}: tap a wire to put it in there, or an empty place`);
+    if (mode?.from !== undefined) note('sc-hint', `Tap the block that gets the signal of ${titleOf(mode.from)}`);
+    if (mode?.to !== undefined) note('sc-hint', `Tap the block that feeds ${titleOf(mode.to)}`);
+    if (refused) note('sc-error', refused.text);
+    if (graph()) schemCore.warnings(graph(), (id) => blockPanels.hasLowPass(device.model, id)).forEach(t => note('sc-warning', t));
+}
+
+// ─── Panel ───────────────────────────────────────────────────────────────────
+
+/** The panel of the selected block. again: also if it is that of the same block. */
+function showPanel(again = false) {
+    const n = selected?.blocks?.length === 1 ? nodeOf(selected.blocks[0]) : undefined;
+    const id = n && isEffect(n) ? n.id : undefined, live = n && onDevice(n);
+    if (!again && panel?.id === id && panel?.live === live) return;
+    const top = again && panel?.id === id ? dom.panel.scrollTop : 0;
+    panel?.destroy?.();
+    panel = null;
+    dom.panel.textContent = '';
+    dom.main.classList.toggle('sc-open', id !== undefined);
+    if (id === undefined) return;
+    const head = el(dom.panel, 'div', 'sc-panel-head');
+    el(head, 'h2', '', titleOf(id));
+    el(head, 'span', 'sc-cli-name', nameOf(id));
+    const load = el(head, 'span', 'sc-load', '');
+    button(head, 'btn-del', '×', () => select(null), 'Close');
+    const body = el(dom.panel, 'div', 'sc-panel-body');
+    if (live && !panelStale) {
+        panel = { id, live, load, ...blockPanels.build(body, { id, type: n.kind, model: device.model, ui: (ui[id] ||= {}), overrides, send, changed: showNotesSoon }) };
+    } else {
+        el(body, 'p', 'hint', live ? 'Loading…' : 'Apply the graph to set this block up');
+        panel = { id, live, load };
+    }
+    lockPanel();
+    showStates();
+    dom.panel.scrollTop = top;
+}
+
+let notesTimer = null;
+function showNotesSoon() { clearTimeout(notesTimer); notesTimer = setTimeout(showNotes, 200); }
+
+/** The blocks of a sub output that is off cannot be changed. */
+function lockPanel() {
+    const body = dom.panel.querySelector('.sc-panel-body');
+    if (body && panel) body.inert = subOff() && panel.id !== MODULE.SUB_GAIN && !!dom.blocks.get(panel.id)?.classList.contains('sc-lane-sub');
+}
+
+/** What the bar between the drawing and the panel changes: they are side by side, on a phone one above the other. */
+function panelSize() {
+    const [p, d] = [dom.panel, dom.view.parentElement];
+    return getComputedStyle(dom.main).display === 'grid'
+        ? { name: '--panel-w', side: 'left', size: p.offsetWidth, min: PANEL_MIN[0], max: p.offsetWidth + d.offsetWidth - DRAWING_MIN[0] }
+        : { name: '--panel-h', side: 'top', size: p.offsetHeight, min: PANEL_MIN[1], max: p.offsetHeight + d.offsetHeight - DRAWING_MIN[1] };
+}
+
+// ─── Pointer ─────────────────────────────────────────────────────────────────
+
+/** Place on the drawing in pixels at 100 %. */
+function toStage(e) {
+    const r = dom.stage.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / zoom, y: (e.clientY - r.top) / zoom };
+}
+
+const under = (e, what) => document.elementFromPoint(e.clientX, e.clientY)?.closest?.(what);
+const inView = (e) => { const r = dom.view.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
+
+/** The wire next to a point; not one of the block `except`. Returns the ID of the block it leads to. */
+function wireNear(p, except) {
+    let best, min = ON_WIRE;
+    for (const w of graph().wires) {
+        if (w.src === except || w.dst === except) continue;
+        const l = schemCore.distance(dom.wires.get(w.dst).route.way, p.x, p.y);
+        if (l < min) { min = l; best = w.dst; }
+    }
+    return best;
+}
+
+const corner = (p) => ({ x: Math.max(0, Math.min(255, Math.round((p.x - WIDTH / 2) / UNIT))), y: Math.max(0, Math.min(255, Math.round((p.y - HEIGHT / 2) / UNIT))) });
+
+let noClick = false;                                    // something has ended that was more than a tap
+/** The click that follows it is no tap either. It can come late, so this holds until the next press. */
+const isTap = (e) => !noClick || !e.detail;             // 0: Enter, not a pointer
+
+/** Every press on the page. */
+function onDown(e) {
+    if (drag) { if (!e.isPrimary) return; onCancel({ pointerId: drag.pointer }); }     // the end of that one was not reported
+    noClick = false;
+    if (!graph()) return;
+    const pin = e.target.closest('.sc-pin'), block = e.target.closest('.sc-block'), type = e.target.closest('.sc-palette button')?.dataset.type;
+    const id = block && Number(block.dataset.id), start = { x: e.clientX, y: e.clientY, pointer: e.pointerId };
+    const v = dom.view.getBoundingClientRect(), free = e.target.closest('.sc-view') &&       // not on its scroll bars
+        e.clientX < v.left + dom.view.clientWidth && e.clientY < v.top + dom.view.clientHeight;
+    if (e.button === 2) { if (free) drag = { ...start, pan: toStage(e) }; return; }
+    if (e.button !== 0 || e.target.closest('.acc-toggle')) return;
+    if (type) drag = { ...start, type };
+    else if (pin) {
+        const n = nodeOf(id);
+        drag = { ...start, pin: id, out: pin.classList.contains('sc-out'), side: pin.dataset.side };
+        if (hasInput(n) && hasOutput(n) && !mode) { drag.hold = setTimeout(onHold, HOLD_MS); pin.classList.add('sc-hold'); }
+        e.preventDefault();                             // no text selection, no focus change
+    } else if (block) {
+        // a finger scrolls the drawing; it moves the block that is selected
+        if (e.pointerType === 'touch' && !isSelected(id)) return;
+        drag = { ...start, block: id, ids: isSelected(id) ? selected.blocks : [id], from: toStage(e) };
+    } else if (free && !e.target.closest('.sc-wire') && !mode && e.pointerType !== 'touch') drag = { ...start, box: toStage(e) };
+}
+
+/** The pin was held: its block is turned. The button is still down. */
+function onHold() {
+    const { pin, side } = drag;
+    drag.on = drag.held = true;
+    edit(g => schemCore.turn(g.nodes.find(n => n.id === pin), side));
+    dom.blocks.get(pin).querySelector(`.sc-${side}`).classList.add('sc-held');
+}
+
+function onMove(e) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    if (e.pointerType === 'mouse' && !e.buttons) { onCancel(e); return; }      // let go where nobody saw it
+    if (!drag.on) {
+        if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_FROM) return;
+        drag.on = true;
+        clearTimeout(drag.hold);
+        document.body.classList.add('sc-dragging');
+        if (drag.type) { drag.ghost = el(document.body, 'div', 'sc-ghost', PALETTE.find(p => p[0] === drag.type)[1]); select(null); }
+        if (drag.pin !== undefined) { mode = drag.out ? { from: drag.pin } : { to: drag.pin }; showSelection(); drag.line = shape(dom.svg, 'path', { class: 'sc-wire-new' }); }
+        if (drag.box) { drag.lasso = el(dom.stage, 'div', 'sc-lasso'); document.body.classList.add('sc-boxing'); }
+        drag.ids?.forEach(id => dom.blocks.get(id).classList.add('sc-moving'));
+    }
+    e.preventDefault();
+    const p = toStage(e);
+    if (drag.held) return;
+    if (drag.pan) { bring(drag.pan, e); return; }
+    if (drag.box) { drawBox(p); return; }
+    if (drag.line) {
+        const s = schemCore.pinAt(schemCore.rect(nodeOf(drag.pin)), drag.side);
+        drag.line.setAttribute('d', `M${s.x},${s.y} L${p.x},${p.y}`);
+        const over = Number(under(e, '.sc-target')?.dataset.id);
+        dom.blocks.forEach((b, id) => b.classList.toggle('sc-over', id === over));
+        return;
+    }
+    let into;
+    if (drag.type) {
+        drag.ghost.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+        into = inView(e) && !under(e, '.sc-block') ? wireNear(p) : undefined;
+    } else {
+        const all = drag.ids.map(nodeOf), n = nodeOf(drag.block);
+        const by = (k) => Math.max(-Math.min(...all.map(b => b[k])) * UNIT, p[k] - drag.from[k]);       // none leaves the drawing
+        drag.by = { x: by('x'), y: by('y') };
+        if (all.length === 1 && !graphCore.isFixed(n)) into = wireNear({ x: n.x * UNIT + drag.by.x + WIDTH / 2, y: n.y * UNIT + drag.by.y + HEIGHT / 2 }, n.id);
+        placeAll({ ids: drag.ids, ...drag.by });
+    }
+    drag.into = into;
+    dom.wires.forEach((w, to) => w.group.classList.toggle('sc-over', to === into));
+}
+
+/** The box from where the button went down to p, and the blocks it touches. */
+function drawBox(p) {
+    const a = drag.box, x = Math.min(a.x, p.x), y = Math.min(a.y, p.y), w = Math.abs(a.x - p.x), h = Math.abs(a.y - p.y);
+    Object.assign(drag.lasso.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    drag.inside = graph().nodes.filter(n => { const r = schemCore.rect(n); return r.x < x + w && x < r.x + r.w && r.y < y + h && y < r.y + r.h; }).map(n => n.id);
+    dom.blocks.forEach((b, id) => b.classList.toggle('sc-selected', drag.inside.includes(id)));
+}
+
+function onUp(e) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const d = drag, p = toStage(e), target = Number(under(e, '.sc-target')?.dataset.id), inside = inView(e) && !!under(e, '.sc-view');
+    stopDrag();
+    if (!d.on || d.held || d.pan) return;               // not on: a tap, onClick() does it
+    if (d.box) select(d.inside.length ? { blocks: d.inside } : null);
+    else if (d.pin !== undefined) {
+        setMode(null);
+        if (!Number.isNaN(target)) { if (d.out) connect(d.pin, target); else connect(target, d.pin); }
+    } else if (d.type) {
+        if (inside) add(d.type, d.into, corner(p));
+    } else {
+        edit(g => {
+            if (d.into !== undefined) graphCore.move(g, graphCore.nameOf(g, d.block), graphCore.nameOf(g, d.into));
+            else schemCore.shift(g, d.ids, Math.round(d.by.x / UNIT), Math.round(d.by.y / UNIT));
+        });
+        placeAll();                                     // also back to its place if nothing has changed
+    }
+}
+
+function stopDrag() {
+    const d = drag;
+    drag = null;
+    clearTimeout(d.hold);
+    noClick = !!d.on;
+    document.body.classList.remove('sc-dragging', 'sc-boxing');
+    d.ghost?.remove();
+    d.line?.remove();
+    d.lasso?.remove();
+    if (d.line) mode = null;
+    dom.wires.forEach(w => w.group.classList.remove('sc-over'));
+    dom.blocks.forEach(b => b.classList.remove('sc-over', 'sc-moving'));
+    dom.stage.querySelectorAll('.sc-hold, .sc-held').forEach(p => p.classList.remove('sc-hold', 'sc-held'));
+}
+
+function onCancel(e) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    stopDrag();
+    if (graph()) placeAll();
+    showSelection();
+}
+
+/** Taps, and Enter or Space on a pin. */
+function onClick(e) {
+    if (!isTap(e) || !graph() || e.target.closest('.acc-toggle')) return;
+    const pin = e.target.closest('.sc-pin'), id = Number(e.target.closest('.sc-block')?.dataset.id), wire = Number(e.target.closest('.sc-wire')?.dataset.to);
+    const n = nodeOf(id);
+    if (mode?.from !== undefined || mode?.to !== undefined) {
+        const m = mode;
+        setMode(null);
+        if (!n) return;
+        if (m.from !== undefined && hasInput(n)) connect(m.from, id);
+        else if (m.to !== undefined && hasOutput(n)) connect(id, m.to);
+    } else if (mode?.place) {
+        const type = mode.place, p = toStage(e), near = Number.isNaN(wire) && !n ? wireNear(p) : wire;
+        if (n) select({ blocks: [id] });                // changed their mind
+        else add(type, Number.isNaN(near) ? undefined : near, corner(p));
+    } else if (pin) {
+        if (pin.classList.contains('sc-out')) setMode({ from: id });
+        else if (wireTo(id)) select({ wire: id });
+        else setMode({ to: id });
+    } else if (n) select({ blocks: [id] });
+    else select(Number.isNaN(wire) ? null : { wire });
+}
+
+function onKey(e) {
+    if (!shown() || !graph() || !document.getElementById('scan-overlay').classList.contains('hidden')) return;
+    const typing = e.target.closest?.('input:not([type="checkbox"]), textarea, select');
+    const k = e.key.toLowerCase();
+    if (k === 'escape') { if (drag) onCancel({ pointerId: drag.pointer }); else if (mode) setMode(null); else select(null); return; }
+    if (typing) return;
+    if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); step(k === 'z' && !e.shiftKey); return; }
+    if (k === 'delete' || k === 'backspace') { if (selected) { e.preventDefault(); removeSelected(); } return; }
+    if ((k === 'enter' || k === ' ') && e.target.classList?.contains('sc-block')) {
+        e.preventDefault();
+        e.target.click();
+    }
+}
+
+// ─── The tab ─────────────────────────────────────────────────────────────────
+
+/**
+ * @param io.sendFrame(frame)
+ * @param io.status(text, type)     line at the bottom of the app; type: ok | error | info
+ * @param io.connected()
+ */
+function init(io) {
+    api = io;
+    const root = dom.root = el(null, 'div');
+    root.id = 'schem';
+    const bar = el(root, 'div', 'sc-bar');
+    dom.apply = button(bar, 'btn btn-primary btn-sm', 'Apply', apply);
+    dom.pending = el(bar, 'span', 'sc-pending', 'Not applied');
+    el(bar, 'span', 'sc-gap');
+    dom.undo = button(bar, 'btn btn-outline btn-sm', 'Undo', () => step(true));
+    dom.redo = button(bar, 'btn btn-outline btn-sm', 'Redo', () => step(false));
+    dom.remove = button(bar, 'btn btn-outline btn-sm', 'Delete', removeSelected);
+    el(bar, 'span', 'sc-gap');
+    dom.arrange = button(bar, 'btn btn-outline btn-sm', 'Arrange', () => edit(schemCore.arrange));
+    dom.factory = button(bar, 'btn btn-outline btn-sm', 'Factory', () => edit(g => Object.assign(g, schemCore.factory(g.nodes.some(n => n.kind === KIND.OUT_SUB)))));
+    const z = el(bar, 'span', 'sc-zoom');
+    dom.cores = el(bar, 'span', 'sc-cores');
+    dom.notes = el(root, 'div', 'sc-notes');
+    dom.notes.setAttribute('role', 'status');
+
+    dom.main = el(root, 'div', 'sc-main');
+    dom.palette = el(dom.main, 'div', 'sc-palette');
+    el(dom.palette, 'span', 'sc-palette-title', 'Add block');
+    for (const [type, label] of PALETTE) button(dom.palette, 'sc-item', label, (e) => { if (isTap(e)) setMode(mode?.place === type ? null : { place: type }); }).dataset.type = type;
+    const frame = el(dom.main, 'div', 'sc-frame');
+    dom.view = el(frame, 'div', 'sc-view');
+    dom.sizer = el(dom.view, 'div', 'sc-sizer');
+    dom.stage = el(dom.sizer, 'div', 'sc-stage');
+    dom.svg = shape(dom.stage, 'svg', { class: 'sc-wires' });
+    dom.empty = el(frame, 'div', 'sc-empty');
+    el(dom.empty, 'span', '', '');
+    button(z, '', '−', () => setZoom(zoom - 0.1), 'Zoom out');
+    dom.zoom = button(z, '', '100 %', () => { zoomByHand = false; if (graph()) { fit(); dom.view.scrollTo(pad.x, pad.y); } }, 'Fit');
+    button(z, '', '+', () => setZoom(zoom + 0.1), 'Zoom in');
+    stretch.bar(dom.main, 'sc-stretch-panel', 'Size of the panel', panelSize, () => { if (selected?.blocks?.length === 1) reveal(selected.blocks[0]); });
+    dom.panel = el(dom.main, 'div', 'sc-panel');
+
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    // the right button moves the drawing: no menu there, nor where that ends
+    window.addEventListener('contextmenu', (e) => { if (noClick && e.button === 2 || e.target.closest?.('.sc-view')) e.preventDefault(); });
+    dom.view.addEventListener('click', onClick);
+    dom.view.addEventListener('wheel', onWheel, { passive: false });
+    document.addEventListener('keydown', onKey);
+    new ResizeObserver(() => { if (graph() && !drag) fit(); }).observe(frame);
+
+    document.getElementById('main-content').appendChild(root);
+    registerOutTab('schem', 'Schematic', root, () => { if (graph() && !drag) placeAll(); });
+    draw();
+
+    setInterval(() => { if (panel?.poll && shown() && api.connected() && device.model.blocks[panel.id]?.runs) api.sendFrame(panel.poll); }, 100);
+    setInterval(() => {
+        if (!shown() || !api.connected() || !device.model.graph || applying) return;
+        api.sendFrame(buildFrame(CMD.GET_BLOCKS, MODULE.SYSTEM));
+        api.sendFrame(buildFrame(CMD.GET_CORE_LOAD, MODULE.SYSTEM));
+    }, 1000);
+}
+
+return { init, onFrame, connection, overrides, pending: () => draft.changed };
+})();

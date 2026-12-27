@@ -209,7 +209,7 @@ void WiFiManager::_startSTA() {
     }
 
     WiFi.begin(_staSsid, _staPass);
-    LOG_INFO(TAG, "Connecting to '%s', Pass:'%s'...", _staSsid, _staPass);
+    LOG_INFO(TAG, "Connecting to '%s'...", _staSsid);
 }
 
 void WiFiManager::loop() {

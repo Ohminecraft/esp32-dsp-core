@@ -178,7 +178,7 @@ static void busy(bool controlDraws, int changes) {
                     case 3:  poke(r, !controlDraws); break;
                     case 4:  send(CMD_SAVE_PRESET, MODULE_ID_SYSTEM, { (uint8_t)r.pick(MAX_PRESET_SLOTS) }, !controlDraws); saves += last() == Bytes{ 0 }; break;
                     case 5:  send(CMD_LOAD_PRESET, MODULE_ID_SYSTEM, { (uint8_t)r.pick(MAX_PRESET_SLOTS) }, !controlDraws); loads += last() == Bytes{ 0 }; break;
-                    default: meters += (int)send(CMD_GET_MODULE_METER, MODULE_ID_SYSTEM, { (uint8_t)(0x20 + r.pick(8)) }, !controlDraws).size(); break;
+                    default: for (uint8_t id = 0x20; id < 0x28; id++) meters += (int)send(CMD_GET_MODULE_METER, MODULE_ID_SYSTEM, { id }, !controlDraws).size(); break;
                 }
                 rest(!controlDraws);
             }
@@ -191,7 +191,8 @@ static void busy(bool controlDraws, int changes) {
     }
     g_frameUs = 0;
     check(graphs == changes && refused == 0, "two tasks at once: graphs taken over while playing", graphs);
-    check(dumps > 0 && meters > 0, "two tasks at once: state and meters read meanwhile", dumps + meters);
+    check(dumps > 0, "two tasks at once: state read meanwhile", dumps);
+    check(meters > 0, "two tasks at once: meters read meanwhile", meters);
     check(loads > 5 && saves > 5, "two tasks at once: presets loaded and saved meanwhile", loads);
     check(garbage == 0, "two tasks at once: nothing read from a block that is gone", garbage);
     check(heard == 0 && notFinite == 0 && ran > 200, "two tasks at once: blocks of sound without a click or a wrong value", ran);

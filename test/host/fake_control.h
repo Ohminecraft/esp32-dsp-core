@@ -1,5 +1,5 @@
 // The device as the app sees it: the real command dispatcher, presets, graph commands and pipeline of the firmware, with
-// commands going in as frames and the answers collected. WiFi, battery, log, system settings and BT do nothing.
+// commands going in as frames and the answers collected. WiFi, battery, log and system settings do nothing.
 // Also builds with firmware v20 (test_protocol.cpp).
 #pragma once
 #include <mutex>
@@ -20,6 +20,7 @@ HardwareSerial Serial, Serial0;
 void logPrintf(Print*, const char*, ...) {}
 volatile bool g_inNvsSaving = false, g_usingWifi = false;
 volatile uint16_t s_cpu_usage = 0;
+volatile uint16_t s_coreLoad[2] = { 125, 0xFFFF };
 volatile uint8_t  s_heapPct = 0;
 volatile uint32_t s_fs = 48000;
 
@@ -38,10 +39,6 @@ bool SystemControl::set(uint8_t, float) { return true; }
 void SystemControl::report(UartProtocol&) {}
 void logStreamControl(const uint8_t*, uint16_t) {}
 void logStreamReportCapability(UartProtocol&) {}
-#ifdef USING_AT_COMMAND_FOR_BT
-size_t BtAt::write(const uint8_t*, size_t n) { return n; }
-void   BtAt::reportCapability(UartProtocol&) {}
-#endif
 
 // ── Answers ──
 typedef std::vector<uint8_t> Bytes;
@@ -71,6 +68,33 @@ static DspPipeline*    pl;
 static PresetManager   pm;
 static ParamController pc;
 static AudioCmdQueue   q;                                    // without an audio task commands run at once
+
+#ifdef USING_AT_COMMAND_FOR_BT
+// A Bluetooth module: repeats every line it gets and says OK, a few bytes at a time as a UART delivers them. It does not answer
+// AT+SILENT, does not end the line after AT+PROMPT, and sends a control character after AT+CTRL.
+static void fromModule(const std::string& s) {
+    for (size_t i = 0; i < s.size(); i += 7) {
+        const std::string part = '\0' + s.substr(i, 7);      // 0: received from the module
+        uart.sendFrame(CMD_BT_AT_RX, MODULE_ID_SYSTEM, (const uint8_t*)part.data(), (uint16_t)part.size());
+    }
+}
+size_t BtAt::write(const uint8_t* d, size_t n) {
+    static std::string in;
+    in.append((const char*)d, n);
+    for (size_t e; (e = in.find("\r\n")) != std::string::npos;) {
+        const std::string line = in.substr(0, e);
+        in.erase(0, e + 2);
+        if (line == "AT+PROMPT") fromModule("ready>");
+        else if (line == "AT+CTRL") fromModule("a\x01z\r\n");
+        else if (line != "AT+SILENT") fromModule("got " + line + "\r\n\r\nOK\r\n");
+    }
+    return n;
+}
+void BtAt::reportCapability(UartProtocol& u) {
+    const uint8_t p[5] = { 1, 0x00, 0xC2, 0x01, 0x00 };      // 115200
+    u.sendFrame(CMD_REPORT_BT_AT, MODULE_ID_SYSTEM, p, sizeof(p));
+}
+#endif
 
 static void startDevice(int32_t rate = 48000) {
 #ifdef _WIN32

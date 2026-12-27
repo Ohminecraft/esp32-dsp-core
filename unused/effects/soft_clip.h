@@ -28,7 +28,7 @@ public:
     float   getThreshold()   const { return _threshold;   }
 
 private:
-    float   _threshold    = 1.0f;
+    float   _threshold    = 0.999f;
     float   _headroom     = 0.001f;
     float   _invHeadroom  = 1000.0f;
     int32_t _thresholdDb  = 0;

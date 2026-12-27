@@ -1,4 +1,4 @@
-# Firmware Development Guide
+# Firmware Development
 
 > **Languages**: [English](#english) | [Tiếng Việt](#tiếng-việt)
 
@@ -8,311 +8,123 @@
 
 ## Firmware Development (English)
 
-### Development Environment Setup
+How the firmware is put together: [Architecture](./architecture.md). A new effect: [Adding Effects](./adding-effects.md).
 
-#### Prerequisites
-
-1. **VS Code** + PlatformIO Extension
-   - Install: https://platformio.org/platformio-ide
-   - Or: `code --install-extension platformio.platformio-ide`
-
-2. **Python 3.8+**
-   ```bash
-   python --version  # Should be 3.8 or newer
-   ```
-
-3. **Git**
-   ```bash
-   git --version
-   ```
-
-#### Installation
+### Build
 
 ```bash
-# Clone repository
-git clone https://github.com/ohminecraft/esp32-dsp-core.git
-cd esp32-dsp-core
-
-# Install PlatformIO CLI (if not using VS Code)
-pip install platformio
-
-# Initialize project
-pio project init --ide vscode
+pio run -e esp32s3                # build
+pio run -e esp32s3 -t upload      # build and flash
 ```
 
----
+| Environment | Board | Partitions |
+|---|---|---|
+| `esp32s3` | ESP32-S3-DevKitC-1 N16R8, 16 MB flash, 8 MB PSRAM | `modified_16MB.csv` |
+| `esp32` | ESP32 DevKit, 4 MB flash, no PSRAM | `modified_4MB.csv` |
 
-### Build Configuration
+- `pio run` without `-e` builds both.
+- The Arduino core appends `-Os` to the compiler flags, so the `-O2` in `build_flags` has no effect. For `src/` of `esp32s3`, `build_src_flags` sets it again.
+- Before every build `scripts/build_webui.py` packs the control app into `include/embedded_ui.h`. This header is generated: change the files in `dsp-control-app/`.
+- A push to `dev` or `release` builds both environments and publishes the files, see [build.yml](../.github/workflows/build.yml).
 
-**platformio.ini** controls build settings:
+### Switches
 
-```ini
-build_flags =
-    -DCORE_DEBUG_LEVEL=0    # Change to 1-5 for debug output
-    -O3
-    -funroll-loops
-    -fstrict-aliasing
+In [config.h](../include/config.h), or with `-D` in `platformio.ini`. The pins are in [pin_config.h](../include/pin_config.h).
 
-lib_deps =
-    # Add external libraries here if needed
+| Define | Effect |
+|---|---|
+| `USING_SUB_OUT` | sub output, needs `I2S_SUB_DATA_OUT_PIN` |
+| `USE_MASTER_MODE` | the ESP32 makes the I2S clock, at the fixed rate `DSP_SAMPLE_RATE_DEFAULT` |
+| `DSP_FRAME_SIZE` | stereo frames per block, 256 |
+| `ONLY_SERIAL` | no WiFi |
+| `SET_WIFI_ON_AS_DEFAULT` | WiFi is on until the user turns it off |
+| `USE_BUILTIN_SERIAL` | the app connects to the USB port of the board. Without it: UART |
+| `USING_AT_COMMAND_FOR_BT` | AT commands to the Bluetooth module, with `AT_CMD_BAUD`, `AT_RX_PIN`, `AT_TX_PIN` |
+| `USING_DISPLAY` | TFT display and encoder, ESP32-S3 only |
+| `USING_BATTERY_MON` | battery monitor INA226 |
+| `MUTE_PIN_LOGIC` | level of `MUTE_PIN` that mutes |
+| `USING_OUTPUT_GUARD` | the output guard is on by default |
+| `DISABLE_DUAL_CORE_DSP` | leaves out the pipeline for two cores |
+| `DISABLE_PERF_LOG` | leaves out the `[PERF]` lines |
+| `SYS_DEFAULT_MUTE_SOURCE`, `_MUTE_DB`, `_MUTE_MS`, `_RATE_MUTE_MS`, `_DUAL_CORE` | defaults of the system settings |
+
+`BQ_USE_TDF2`, `DRC_LR2_FIX`, `DYNEQ_WARM_MODE` and `ISF_SKIP_IDLE_BANK_B` select between two versions of an algorithm for comparisons. All are 1.
+
+<a name="log"></a>
+
+### Log
+
+```cpp
+#include "utils/debug_log.h"
+
+LOG_INFO("TAG", "value %d", v);       // also LOG_WARN, LOG_ERROR
 ```
 
-**Debug Levels** (change `-DCORE_DEBUG_LEVEL`):
-- `0` = NONE (no debug, smallest binary)
-- `1` = ERROR (errors only)
-- `2` = WARN (warnings + errors)
-- `3` = INFO (general info)
-- `4` = DEBUG (detailed info, recommended for development)
-- `5` = VERBOSE (very detailed, for module debugging)
+`CORE_DEBUG_LEVEL` in `platformio.ini` must be at least 1, it is 3. Never log in `process()` or anything else the audio task calls.
 
----
+Every line goes to two places:
 
-### Building
+- a memory of 4 KB that the app reads with `log on` in the CLI tab. The messages from the start are still there if you connect soon after it
+- a serial port at 115200 baud, depending on the chip:
+
+| | `USE_BUILTIN_SERIAL` defined | not defined |
+|---|---|---|
+| ESP32-S3 | UART0, TX on GPIO 43 | USB port of the chip |
+| ESP32 | none, use `log on` | USB port of the DevKit |
+
+### CPU load
+
+One block of 256 frames has to be done in 2.67 ms at 96 kHz (5.33 ms at 48 kHz, 5.80 ms at 44.1 kHz). With two cores this is the limit for each core.
+
+- The Schematic tab shows the load of both cores and of every block.
+- `prof on` prints `[PROF]` lines with the average and the maximum of every block, and `[PERF]` lines with these totals:
+
+| In `[PERF]` | Meaning |
+|---|---|
+| `core0`, `core1`, max | time per block; the maximum is that of the last 2 s |
+| `TX miss` | blocks that were late for the DAC. If it rises during playback, there are gaps |
+| `RX overflow` | input that was lost |
+| `DAC clip samples`, `Peak` | samples above full scale, highest sample |
+| `NaN resets` | how often the output guard had to step in |
+
+`Peak` and `NaN resets` need the output guard (`set sys.guard on`).
+
+Decide on speed with measurements on the board. Timing on a PC says little about the ESP32-S3.
+
+### Host tests
+
+The tests run the firmware code on a PC. They need `g++` with C++20, for some of them Node.js.
 
 ```bash
-# Build only (no upload)
-pio run
-
-# Upload to device
-pio run -t upload
-
-# Clean build
-pio run -t clean
-pio run
-
-# Monitor serial output
-pio device monitor -b 115200
-
-# Build and upload in one command
-pio run -t upload && pio device monitor -b 115200
+bash test/host/run.sh                        # all
+ONLY="graph blocks" bash test/host/run.sh    # some
+REF=<commit> bash test/host/run.sh           # compare with another version
 ```
 
----
+| Test | Checks |
+|---|---|
+| `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks |
+| `preset`, `slots` | presets, and those of older firmware |
+| `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
+| `cli`, `schematic`, `ws` | the logic of the app against the firmware code |
+| `pipeline` | output equal to that of firmware `REF`, bit by bit |
+| `audio_io`, `system`, `prof`, `encoder` | I2S setup and fades, mute, CPU profile, button of the encoder |
 
-### Development Workflow
+They do not cover I2S, timing, WiFi, the display and the sound itself. Those need a board.
 
-1. **Edit Code**
-   ```bash
-   # Modify src/dsp/your_module.cpp
-   nano src/dsp/your_module.cpp
-   ```
-
-2. **Build & Upload**
-   ```bash
-   pio run -t upload
-   ```
-
-3. **Test & Debug**
-   ```bash
-   pio device monitor -b 115200
-   
-   # Example output:
-   # [DSP] Module enabled: Exciter
-   # [DSP] Exciter gain: 5.0 dB
-   # [AUDIO] I2S initialized at 96000 Hz
-   ```
-
-4. **Iterate**
-   - Make changes to code
-   - Build and upload
-   - Monitor output
-   - Adjust parameters via GUI
-
----
-
-### Debugging
-
-#### Debug Logging via CORE_DEBUG_LEVEL
-
-Control debug output from `platformio.ini` without modifying source code:
-
-**Step 1**: Edit `platformio.ini` to change debug level:
-
-```ini
-build_flags =
-    -DCORE_DEBUG_LEVEL=4    # Change this value (0-5)
-    -O3
-    # ... other flags ...
-```
-
-**Step 2**: Rebuild and upload:
+### Control app
 
 ```bash
-pio run -t upload
+cd dsp-control-app
+npm install
+npm start
 ```
 
-**Step 3**: View debug output in serial monitor:
-
-```bash
-pio device monitor -b 115200
-```
-
-**Example Output** (with CORE_DEBUG_LEVEL=4):
-
-```
-I (1234) ESP32_DSP: DSP Core Initializing...
-D (1235) ESP32_DSP: Core 1: Audio Task Started
-D (1236) ESP32_DSP: I2S Input configured: 96kHz, PCM1808
-D (1237) ESP32_DSP: Processing pipeline: 12 modules active
-D (1238) ESP32_DSP: Exciter gain: 5.0 dB
-```
-
-#### Using Debug Macros in Code
-
-Debug macros are defined in `include/config.h` and automatically controlled by `CORE_DEBUG_LEVEL`:
-
-```cpp
-#include "config.h"
-
-void YourModule::process(...) {
-    // These only compile/run if CORE_DEBUG_LEVEL >= 4
-    DEBUG_LOG("Processing %d samples", samples);
-    DEBUG_LOG("Parameter value: %f", param);
-    
-    // CORE_DEBUG_LEVEL >= 3
-    INFO_LOG("Module enabled");
-    
-    // CORE_DEBUG_LEVEL >= 2
-    WARN_LOG("Near clipping: %f", level);
-    
-    // CORE_DEBUG_LEVEL >= 1
-    ERROR_LOG("Invalid parameter");
-}
-```
-
-#### Debug Level Reference
-
-| Level | Purpose | Output | Binary Size |
-|-------|---------|--------|-------------|
-| 0 | Production | None | Smallest |
-| 1 | Critical errors only | Errors | Small |
-| 2 | Warnings + errors | Warn/Error | Medium |
-| 3 | General info | Info/Warn/Error | Medium |
-| 4 | Development | Debug/Info/Warn/Error | Larger |
-| 5 | Deep debugging | Verbose/Debug/Info/... | Largest |
-
-**Recommended**: Use Level 0 for production, Level 4 for development
-
----
-
-### Performance Profiling
-
-Monitor CPU usage and heap via GUI:
-
-```
-CPU Usage: 45%        → Safe (plenty of headroom)
-CPU Usage: 80%        → High (consider disabling modules)
-CPU Usage: > 95%      → Danger (audio will glitch)
-
-Heap Left: 52 KB      → Healthy
-Heap Left: < 20 KB    → Warning (fragmentation possible)
-```
-
----
-
-### Common Build Errors
-
-| Error | Cause | Fix |
-|-------|-------|-----|
-| `implicit declaration of function 'abs'` | Missing `#include <cmath>` | Add header |
-| `undefined reference to '_Z...'` | Function not implemented | Implement or link library |
-| `memory exhausted` | Code size too large | Enable `-Os` optimization |
-| `No such file or directory: 'config.h'` | Include path wrong | Check `-I` flags in platformio.ini |
-
----
-
-### Code Organization Best Practices
-
-#### File Structure
-```
-src/
-├── main.cpp              # Entry point, task creation
-├── audio/
-│   ├── audio_io.cpp      # I2S input/output
-│   └── audio_sync.cpp    # Sync clock with Master I2S Bluetooth Clock by using PCNT
-├── effects/
-│   ├── helper/
-│   │   └── biquad.cpp # Contain Biquad function
-│   ├── dsp_pipeline.cpp  # Pipeline orchestrator
-│   ├── dsp_module.h      # Base class definition
-│   ├── eq.cpp            # Effect File
-│   ├── exciter.cpp
-│   └── ...
-├── control/
-│   ├── display/
-│   │   ├── battery_monitor.cpp # Battery monitor
-│   │   ├── display.cpp # Display
-│   │   └── encoder.cpp # Encoder handle
-│   ├── param/
-│   |   ├── param_controller.cpp # Param command handle
-│   │   ├── preset_manager.cpp # Store all param data
-│   │   └── settings_manager.cpp # Store all firmware settings like Wifi, etc..
-│   ├── wifi/
-│   │   ├── web_server.cpp # WebServer handler
-│   │   └── wifi_manager.cpp # Wifi handler
-│   └── uart_protocol.cpp # UART handler
-└── utils/
-    ├── dynanmics_processor.h # Some envelope processing
-    ├── status_led.h      # Neopixel led for some board have built-in led
-    ├── psram.h           # Some PSRAM function
-    ├── debug_log.h       # Debug macros
-    └── fixed_math.h      # Math utilities
-```
-
-#### Header Guards
-Always use header guards:
-```cpp
-#ifndef MODULE_NAME_H
-#define MODULE_NAME_H
-
-// ... content ...
-
-#endif
-```
-
-#### Includes
-Order includes logically:
-```cpp
-#include <math.h>           // Standard library
-#include <cstring>
-
-#include "config.h"        // Project headers
-#include "dsp_module.h"
-#include "helper/biquad.h"
-
-#include "debug_log.h"     // Debug/utility headers
-```
-
----
-
-### Testing
-
-#### Unit Testing (Manual)
-
-Test individual modules:
-
-```cpp
-// In test_module.cpp
-void test_module() {
-    YourModule mod;
-    float buffer[512];
-    memset(buffer, 0.5f, sizeof(buffer));
-    
-    mod.setParameter(0, 5.0f);
-    mod.process(buffer, 512);
-    
-    assert(buffer[0] > 0.5f);
-}
-```
-
-#### Integration Testing (Real Hardware)
-
-Test on actual ESP32:
-
-1. Connect audio analyzer to PCM5102A output
-2. Play test signal through PCM1808 input
-3. Monitor frequency response
-4. Check for distortion/clipping
+- Plain JavaScript without a framework. The same files run in Electron and in the firmware.
+- `build_webui.py` puts all scripts into one scope. Names at the top level of a file must not appear in a second file.
+- Raise the number after `?v=` in `index.html` when a script or the style sheet changes.
+- The browser keeps the page of the device for 7 days. After flashing a new UI, reload it with Ctrl+F5.
+- `npm run package` makes a Windows program.
 
 ---
 
@@ -320,231 +132,63 @@ Test on actual ESP32:
 
 ## Phát Triển Firmware (Tiếng Việt)
 
-### Thiết Lập Môi Trường
+Cấu trúc của firmware: [Kiến trúc](./architecture.md#tiếng-việt). Viết hiệu ứng mới: [Thêm hiệu ứng](./adding-effects.md#tiếng-việt).
 
-#### Yêu Cầu Chuẩn Bị
-
-1. **VS Code** + PlatformIO
-   ```bash
-   code --install-extension platformio.platformio-ide
-   ```
-
-2. **Python 3.8+**
-   ```bash
-   python --version
-   ```
-
-3. **Git**
-   ```bash
-   git --version
-   ```
-
-#### Cài Đặt
+### Build
 
 ```bash
-# Clone dự án
-git clone https://github.com/ohminecraft/esp32-dsp-core.git
-cd esp32-dsp-core
-
-# Cài PlatformIO CLI
-pip install platformio
+pio run -e esp32s3                # build
+pio run -e esp32s3 -t upload      # build và nạp
 ```
 
----
+- Có hai môi trường: `esp32s3` (N16R8, flash 16 MB, PSRAM 8 MB) và `esp32` (flash 4 MB, không PSRAM). `pio run` không có `-e` sẽ build cả hai.
+- Arduino core thêm `-Os` vào cuối các cờ biên dịch, nên `-O2` trong `build_flags` không có tác dụng. Riêng `src/` của `esp32s3` được đặt lại bằng `build_src_flags`.
+- Trước mỗi lần build, `scripts/build_webui.py` đóng gói app vào `include/embedded_ui.h`. File này được sinh tự động, muốn sửa giao diện thì sửa trong `dsp-control-app/`.
+- Push lên `dev` hoặc `release` sẽ build cả hai môi trường và phát hành file, xem [build.yml](../.github/workflows/build.yml).
 
-### Xây Dựng
+Các tuỳ chọn nằm trong [config.h](../include/config.h), chân nằm trong [pin_config.h](../include/pin_config.h). Tác dụng của từng tuỳ chọn: [bảng Switches](#switches).
 
-```bash
-# Xây dựng
-pio run
-
-# Tải lên ESP32
-pio run -t upload
-
-# Xóa và xây dựng lại
-pio run -t clean
-pio run
-
-# Giám sát nối tiếp
-pio device monitor -b 115200
-```
-
----
-
-### Quy Trình Phát Triển
-
-1. **Chỉnh Sửa Mã**
-   ```bash
-   nano src/dsp/your_module.cpp
-   ```
-
-2. **Xây Dựng & Tải Lên**
-   ```bash
-   pio run -t upload
-   ```
-
-3. **Kiểm Tra & Gỡ Lỗi**
-   ```bash
-   pio device monitor -b 115200
-   ```
-
-4. **Lặp Lại**
-   - Thay đổi mã
-   - Xây dựng và tải lên
-   - Giám sát đầu ra
-   - Điều chỉnh tham số
-
----
-
-### Gỡ Lỗi
-
-#### Kích Hoạt Debug qua CORE_DEBUG_LEVEL
-
-Kiểm soát đầu ra debug từ `platformio.ini` mà không cần sửa mã nguồn:
-
-**Bước 1**: Chỉnh sửa `platformio.ini` để thay đổi debug level:
-
-```ini
-build_flags =
-    -DCORE_DEBUG_LEVEL=4    # Thay giá trị này (0-5)
-    -O3
-    # ... flags khác ...
-```
-
-**Bước 2**: Xây dựng lại và tải lên:
-
-```bash
-pio run -t upload
-```
-
-**Bước 3**: Xem đầu ra debug:
-
-```bash
-pio device monitor -b 115200
-```
-
-**Mức Debug** (thay đổi `-DCORE_DEBUG_LEVEL`):
-- `0` = NONE (không debug, nhị phân nhỏ nhất)
-- `1` = ERROR (chỉ lỗi)
-- `2` = WARN (cảnh báo + lỗi)
-- `3` = INFO (thông tin chung)
-- `4` = DEBUG (thông tin chi tiết, khuyên dùng cho phát triển)
-- `5` = VERBOSE (rất chi tiết, để debug module)
-
-#### Sử Dụng Debug Macro trong Mã
-
-Debug macro được định nghĩa trong `include/config.h` và tự động được điều khiển bởi `CORE_DEBUG_LEVEL`:
+### Log
 
 ```cpp
-#include "config.h"
+#include "utils/debug_log.h"
 
-void YourModule::process(...) {
-    // Chỉ biên dịch/chạy nếu CORE_DEBUG_LEVEL >= 4
-    DEBUG_LOG("Processing %d samples", samples);
-    
-    // CORE_DEBUG_LEVEL >= 3
-    INFO_LOG("Module enabled");
-    
-    // CORE_DEBUG_LEVEL >= 2
-    WARN_LOG("Gần cắt ngắn: %f", level);
-    
-    // CORE_DEBUG_LEVEL >= 1
-    ERROR_LOG("Tham số không hợp lệ");
-}
+LOG_INFO("TAG", "value %d", v);       // còn có LOG_WARN, LOG_ERROR
 ```
 
-#### Bảng Tham Khảo Mức Debug
+`CORE_DEBUG_LEVEL` trong `platformio.ini` phải từ 1 trở lên, hiện là 3. Không ghi log trong `process()` hay bất cứ chỗ nào task Audio gọi đến.
 
-| Mức | Mục Đích | Đầu Ra | Kích Thước Nhị Phân |
-|-----|----------|--------|-------------------|
-| 0 | Sản xuất | Không | Nhỏ nhất |
-| 1 | Lỗi nghiêm trọng | Lỗi | Nhỏ |
-| 2 | Cảnh báo + lỗi | Cảnh báo/Lỗi | Trung bình |
-| 3 | Thông tin chung | Info/Cảnh báo/Lỗi | Trung bình |
-| 4 | Phát triển | Debug/Info/... | Lớn |
-| 5 | Debug sâu | Verbose/Debug/... | Lớn nhất |
+Mỗi dòng log đi đến hai nơi:
 
-**Khuyên dùng**: Dùng Mức 0 cho sản xuất, Mức 4 để phát triển
+- bộ nhớ 4 KB, app đọc bằng `log on` trong tab CLI. Kết nối sớm sau khi khởi động thì vẫn còn thấy các dòng lúc khởi động
+- một cổng serial 115200 baud: với ESP32-S3 là UART0 (TX ở GPIO 43). Với ESP32 thì không có, dùng `log on`. Nếu bỏ `USE_BUILTIN_SERIAL` thì log ra cổng USB
 
----
+### Tải CPU
 
-### Tổ Chức Mã
+Một block 256 frame phải xong trong 2.67 ms ở 96 kHz (5.33 ms ở 48 kHz, 5.80 ms ở 44.1 kHz). Khi chạy hai nhân, đây là giới hạn của từng nhân.
 
-#### Cấu Trúc Thư Mục
+- Tab Schematic hiện tải của hai nhân và của từng khối.
+- `prof on` in các dòng `[PROF]` với mức trung bình và lớn nhất của từng khối, và các dòng `[PERF]` với số liệu tổng.
+- Trong `[PERF]`: `TX miss` tăng khi đang phát nghĩa là dữ liệu ra DAC bị trễ, sẽ có chỗ ngắt. `DAC clip samples` là số mẫu vượt mức tối đa. `Peak` và `NaN resets` cần bật output guard (`set sys.guard on`).
 
-```
-src/
-├── main.cpp              # Nơi Khởi tạo, chạy toàn bộ firmware
-├── audio/
-│   ├── audio_io.cpp      # Đầu vào/ra của I2S
-│   └── audio_sync.cpp    # Sync clock với clock của mạch Bluetooth 
-├── effects/
-│   ├── helper/
-│   │   └── biquad.cpp    # Chứa những hàm xử lý thuật toán Biquad
-│   ├── dsp_pipeline.cpp  # Pipeline của module
-│   ├── dsp_module.h      # Định nghĩa chung cho các hàm effects
-│   ├── eq.cpp            # Những file effects
-│   ├── exciter.cpp
-│   └── ...
-├── control/
-│   ├── display/
-│   │   ├── battery_monitor.cpp # Kiểm tra Pin
-│   │   ├── display.cpp # Màn Hình
-│   │   └── encoder.cpp # Xử lý encoder
-│   ├── param/
-│   |   ├── param_controller.cpp # Xử lý command từ app/ws về fw
-│   │   ├── preset_manager.cpp # Chứa những cài đặt của effects/param
-│   │   └── settings_manager.cpp # Chứa những cài đặt như bật tắt Wifi, v.v..
-│   ├── wifi/
-│   │   ├── web_server.cpp # Khởi tạo/Vận Hành Web Server
-│   │   └── wifi_manager.cpp # Khởi tạo/Vận Hành Wifi
-│   └── uart_protocol.cpp # Giao tiếp với app thông qua UART
-└── utils/
-    ├── dynanmics_processor.h # Những hàm về Envelope
-    ├── status_led.h      # Led trạng thái cho những board nào có hỗ trợ Neopixel Led
-    ├── psram.h           # các hàm helper cho PSRAM
-    ├── debug_log.h       # Debug
-    └── fixed_math.h      # Các hàm toán cho effects
+Muốn biết code nhanh hay chậm thì đo trên board, số đo trên máy tính không nói lên nhiều về ESP32-S3.
+
+### Host test
+
+Các test chạy code firmware trên máy tính, cần `g++` hỗ trợ C++20, một số test cần Node.js.
+
+```bash
+bash test/host/run.sh                        # tất cả
+ONLY="graph blocks" bash test/host/run.sh    # một số
+REF=<commit> bash test/host/run.sh           # so với phiên bản khác
 ```
 
-#### Include
+Từng test kiểm tra gì: [bảng ở phần tiếng Anh](#host-tests). Host test không kiểm tra được I2S, thời gian chạy, WiFi, màn hình và âm thanh thật, những thứ đó phải thử trên board.
 
-```cpp
-#include <math.h>           // Thư Viện có sẵn
-#include <cstring>
+### App điều khiển
 
-#include "config.h"        // Header của Project
-#include "dsp_module.h"
-#include "helper/biquad.h"
-
-#include "debug_log.h"     // Header của Debug/tiện ích
-```
-
----
-
-### Lỗi Biên Dịch Phổ Biến
-
-| Lỗi | Nguyên Nhân | Cách Sửa |
-|-----|-----------|---------|
-| `implicit declaration of function` | Thiếu #include | Thêm header cần thiết |
-| `undefined reference` | Hàm không triển khai | Triển khai hoặc link |
-| `memory exhausted` | Code quá lớn | Bật tối ưu hóa |
-
----
-
-### Kiểm Tra
-
-#### Kiểm Tra Đơn Vị
-
-```cpp
-void test_module() {
-    YourModule mod;
-    float buffer[512];
-    memset(buffer, 0.5f, sizeof(buffer));
-    
-    mod.setParameter(0, 5.0f);
-    mod.process(buffer, 512);
-    
-    assert(buffer[0] > 0.5f);
-}
-```
+- JavaScript thuần, không dùng framework. Cùng một bộ file chạy trong Electron và trong firmware.
+- `build_webui.py` gộp mọi script vào một phạm vi, nên tên khai báo ở cấp ngoài cùng của một file không được trùng với file khác.
+- Khi sửa script hoặc style sheet thì tăng số sau `?v=` trong `index.html`.
+- Trình duyệt giữ trang của thiết bị trong 7 ngày. Nạp giao diện mới xong thì tải lại bằng Ctrl+F5.
+- `npm run package` tạo chương trình cho Windows.

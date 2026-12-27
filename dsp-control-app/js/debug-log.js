@@ -1,7 +1,7 @@
 /**
  * @file debug-log.js
- * @brief "CLI" tab: command line for every effect and system setting (language: cli-core.js), plus the
- *        firmware log (LOG_I / LOG_W / LOG_E ...) and per-module CPU profile in the same window.
+ * @brief "CLI" tab: command line for every effect and system setting (language: cli-core.js) and for AT commands to the
+ *        Bluetooth module, plus the firmware log (LOG_I / LOG_W / LOG_E ...) and per-module CPU profile in the same window.
  *
  * All frames use MODULE.SYSTEM:
  *   app -> device  LOG_CONTROL  [stream 0/1][cpu profile 0/1]   the firmware stops by itself 10 s after the last one
@@ -9,10 +9,10 @@
  *
  * The tab stays hidden until the empty LOG_DATA or a SYS_REPORT arrives (both sent inside GET_ALL_STATE), so
  * older firmware shows no change. The log is off until asked for ("Log" box or `log on`), so it does not bury
- * the command output. Reuses the bt-* styles of the BT Passthrough tab.
+ * the command output.
  */
 
-import { CMD, buildLogControl, buildGetAllState, buildLoadPreset, buildSavePreset } from './protocol.js';
+import { CMD, buildLogControl, buildLoadPreset, buildSavePreset } from './protocol.js';
 import { registerOutTab, setOutTabPresent } from './out-tabs.js';
 import { createCli } from './cli-core.js';
 import { store } from './store.js';
@@ -44,8 +44,9 @@ let dbgRoot = null, dbgLogEl = null, dbgBadge = null, dbgCaptureBox = null, dbgP
 
 /**
  * @param api.sendFrame(frame)
- * @param api.requestSync()      redraw the app's controls from a fresh state dump
+ * @param api.requestSync()      ask for a state dump, which redraws the app's controls
  * @param api.loadPreset(i)      same as clicking the preset button
+ * @param api.isfOverrides       { module ID: dB }, shared with the panels of the ISFs
  */
 export function initDebugLog(api) {
     dbgSendFn = api.sendFrame;
@@ -54,11 +55,10 @@ export function initDebugLog(api) {
         print: dbgPrint,
         connected: () => store.system.connected,
         transport: () => store.system.transport,
-        requestSync: (rebuild) => (rebuild ? api.requestSync() : dbgSendFn(buildGetAllState())),
+        requestSync: () => api.requestSync(),
         loadPreset: (i) => (api.loadPreset ? api.loadPreset(i) : dbgSendFn(buildLoadPreset(i))),
         savePreset: (i) => { store.setActivePreset(i); dbgSendFn(buildSavePreset(i)); },
-        getIsfOverride: (which) => store[which].overrideDb ?? undefined,
-        setIsfOverride: (which, v) => { store[which].overrideDb = v; },
+        isfOverrides: api.isfOverrides,
         log: dbgSetCapture,
         profile: dbgSetProfile,
         clear: () => { dbg.lines = []; dbg.partial = ''; dbgRerender(); }
@@ -79,7 +79,7 @@ export function watchCliFrame(frame) { if (dbgCli) dbgCli.onFrame(frame); }
 
 /** Called for every frame; returns true when the frame belonged to the log / CLI only. */
 export function handleDebugFrame(frame) {
-    if (frame.cmd === CMD.REPORT_GRAPH || frame.cmd === CMD.REPORT_BLOCKS) return true;     // watchCliFrame() has read it
+    if (frame.cmd === CMD.BT_AT_RX || frame.cmd === CMD.REPORT_BT_AT) return true;      // the CLI has read it, see watchCliFrame()
     if (frame.cmd !== CMD.LOG_DATA && frame.cmd !== CMD.SYS_REPORT) return false;
     if (!dbg.present) {
         dbg.present = true;
@@ -160,9 +160,9 @@ function dbgMatches(text) {
 }
 
 function dbgLineEl(l) {
-    const row = dbgEl('div', `bt-line ${l.cli !== undefined ? 'cli-line ' + l.cli : dbgClass(l.text)}`);
-    if (l.cli === undefined) row.appendChild(dbgEl('span', 'bt-ts', dbgStamp(l.t)));
-    row.appendChild(dbgEl('span', 'bt-text', l.text));
+    const row = dbgEl('div', `dbg-line ${l.cli !== undefined ? 'cli-line ' + l.cli : dbgClass(l.text)}`);
+    if (l.cli === undefined) row.appendChild(dbgEl('span', 'dbg-ts', dbgStamp(l.t)));
+    row.appendChild(dbgEl('span', 'dbg-text', l.text));
     if (l.cli === undefined && !dbgMatches(l.text)) row.style.display = 'none';    // the filter is for log lines
     return row;
 }
@@ -181,10 +181,10 @@ function dbgAddLine(text, cli) {
     if (dbgLogEl) { dbgLogEl.appendChild(dbgLineEl(l)); dbgScrollEnd(false); }
 }
 
-// Output of a command: always shown, and the view follows it
+// Output of a command: always shown, and the view follows it. The Bluetooth module also talks by itself: only with auto-scroll
 function dbgPrint(text, cls) {
     dbgAddLine(String(text), cls || '');
-    dbgScrollEnd(true);
+    dbgScrollEnd(cls !== 'cli-at');
 }
 
 function dbgHistoryLoad() {
@@ -247,7 +247,7 @@ function dbgUpdateBadge() {
 }
 
 function dbgCheck(label, checked, set) {
-    const l = dbgEl('label', 'bt-check');
+    const l = dbgEl('label', 'dbg-check');
     const c = dbgEl('input'); c.type = 'checkbox'; c.checked = checked;
     c.addEventListener('change', () => set(c.checked));
     l.appendChild(c); l.appendChild(dbgEl('span', null, label));
@@ -262,14 +262,14 @@ function dbgDownload(name, text) {
 }
 
 function dbgBuildUi() {
-    dbgRoot = dbgEl('div', 'bt-panel');
+    dbgRoot = dbgEl('div', 'dbg-panel');
     dbgRoot.id = 'dbg-panel';
 
-    const head = dbgEl('div', 'bt-head');
-    head.appendChild(dbgEl('span', 'bt-title', 'CLI'));
-    dbgBadge = dbgEl('span', 'bt-badge', 'not available');
+    const head = dbgEl('div', 'dbg-head');
+    head.appendChild(dbgEl('span', 'dbg-title', 'CLI'));
+    dbgBadge = dbgEl('span', 'dbg-badge', 'not available');
     head.appendChild(dbgBadge);
-    head.appendChild(dbgEl('span', 'bt-spacer'));
+    head.appendChild(dbgEl('span', 'dbg-spacer'));
     const cap = dbgCheck('Log', false, dbgSetCapture);
     const prof = dbgCheck('CPU profile', false, dbgSetProfile);
     dbgCaptureBox = cap.box; dbgProfileBox = prof.box;
@@ -297,11 +297,11 @@ function dbgBuildUi() {
     dbgLogEl.tabIndex = 0;
     dbgRoot.appendChild(dbgLogEl);
 
-    const row = dbgEl('div', 'bt-input-row cli-row');
+    const row = dbgEl('div', 'dbg-input-row cli-row');
     row.appendChild(dbgEl('span', 'cli-prompt', '>'));
-    dbgInput = dbgEl('input', 'bt-input cli-input');
+    dbgInput = dbgEl('input', 'dbg-input cli-input');
     dbgInput.type = 'text';
-    dbgInput.placeholder = 'help    get comp    set comp.threshold -20    set sys.wifi off';
+    dbgInput.placeholder = 'help    get comp    set comp.threshold -20    atcmd AT+VER';
     dbgInput.spellcheck = false;
     dbgInput.autocomplete = 'off';
     dbgInput.setAttribute('autocapitalize', 'off');

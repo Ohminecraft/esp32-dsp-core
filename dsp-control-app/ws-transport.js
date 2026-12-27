@@ -22,26 +22,28 @@ class WsTransport {
 
             this.url = url;
             try {
-                this.ws = new WebSocket(url);
-                this.ws.binaryType = 'arraybuffer';
+                // A closed socket whose device does not answer lives on for 30 s: it must not speak for the one opened since
+                const ws = this.ws = new WebSocket(url);
+                ws.binaryType = 'arraybuffer';
 
-                this.ws.on('open', () => {
+                ws.on('open', () => {
                     resolve(true);
                 });
 
-                this.ws.on('message', (data) => {
-                    if (this.onDataCb) {
+                ws.on('message', (data) => {
+                    if (this.ws === ws && this.onDataCb) {
                         // data is a Buffer in Node.js
                         this.onDataCb(new Uint8Array(data));
                     }
                 });
 
-                this.ws.on('close', () => {
-                    if (this.onDisconnectCb) this.onDisconnectCb();
+                ws.on('close', () => {
+                    if (this.ws !== ws) return;
                     this.ws = null;
+                    if (this.onDisconnectCb) this.onDisconnectCb();
                 });
 
-                this.ws.on('error', (err) => {
+                ws.on('error', (err) => {
                     reject(err);
                 });
             } catch (e) {

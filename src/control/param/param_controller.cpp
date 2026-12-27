@@ -221,7 +221,7 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             g_system.report(*_uart);
             break;
 
-        // ── Bluetooth AT passthrough (app tab "BT Passthrough") ─────────────────
+        // ── Bluetooth AT passthrough (`atcmd` in the CLI of the app) ────────────
         case CMD_BT_AT_SEND:
 #ifdef USING_AT_COMMAND_FOR_BT
             if (cmd.dataLen >= 1) BtAt::write(cmd.data, cmd.dataLen);   // raw bytes, no ACK (the BT module's reply is the answer)
@@ -242,6 +242,13 @@ void ParamController::handleCommand(const UartCommand& cmd) {
                 (uint8_t)((s_fs >> 24) & 0xFF)
             };
             _uart->sendFrame(CMD_SEND_REPORT_CPU_USAGE, MODULE_ID_SYSTEM, data, sizeof(data));
+            break;
+        }
+
+        case CMD_GET_CORE_LOAD: {
+            const uint16_t a = s_coreLoad[0], b = s_coreLoad[1];
+            const uint8_t  data[4] = { (uint8_t)a, (uint8_t)(a >> 8), (uint8_t)b, (uint8_t)(b >> 8) };
+            _uart->sendFrame(CMD_REPORT_CORE_LOAD, MODULE_ID_SYSTEM, data, sizeof(data));
             break;
         }
 
@@ -726,7 +733,7 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     _graph.reportBlocks(*_uart);
 
 #ifdef USING_AT_COMMAND_FOR_BT
-    BtAt::reportCapability(*_uart);   // the app shows the "BT Passthrough" tab only when it sees this
+    BtAt::reportCapability(*_uart);
 #endif
 
     _uart->sendAck(MODULE_ID_SYSTEM, 0);

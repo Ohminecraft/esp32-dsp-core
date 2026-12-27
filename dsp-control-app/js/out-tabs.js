@@ -1,85 +1,49 @@
 /**
- * out-tabs.js — the tab bar above the module list:
- *   Main        Pre Gain, Pre EQ, Post Gain (Left/Right) and, with a sub output, Post Gain (Sub)
- *   Left Right  every other module of the main (stereo) chain
- *   Sub Out / BT Passthrough   extra tabs that only appear when the connected firmware has the feature
- *
- * "Main" and "Left Right" share the one #modules-list element: each accordion carries data-group="main"|"lr"
- * and the list's own data-group (set here) decides which ones are visible (css/style.css).
- * An extra tab registers its own container element; this file only shows/hides containers.
+ * out-tabs.js — the tab bar: Schematic (always there), and CLI, which only appears when the connected firmware has it.
+ * A tab registers its container element; this file only shows and hides containers.
  */
 
-const outTabs = new Map();      // key -> { btn, views: Element[], onShow, present }
+const outTabs = new Map();      // key -> { btn, view, onShow, present }
 let outTabBar = null;
-let outTabActive = 'main';
-let outTabList = null;
+let outTabActive = 'schem';
 
-export function initOutTabs() {
-    if (outTabBar) return outTabBar;
-    const main = document.getElementById('main-content');
-    const list = document.getElementById('modules-list');
-    if (!main || !list) return null;
-    outTabList = list;
-    list.dataset.group = 'main';
-    outTabBar = document.createElement('div');
-    outTabBar.id = 'out-tabs';
-    outTabBar.className = 'out-tabs';
-    outTabBar.addEventListener('click', (e) => {
-        const b = e.target.closest('.out-tab');
-        if (b) showOutTab(b.dataset.view);
-    });
-    main.insertBefore(outTabBar, list);
-    [['main', 'Main'], ['lr', 'Left Right']].forEach(([key, label], i) => {
-        const btn = document.createElement('button');
-        btn.className = 'out-tab' + (i === 0 ? ' active' : '');
-        btn.dataset.view = key;
-        btn.textContent = label;
-        outTabBar.appendChild(btn);
-        outTabs.set(key, { btn, views: [list], onShow: () => { list.dataset.group = key; }, present: true });
-    });
-    return outTabBar;
-}
-
-/** Add a tab. `view` is its container element (hidden until the tab is shown). */
+/** Add a tab. `view` is its container element, hidden until the tab is shown. The first one is always there. */
 export function registerOutTab(key, label, view, onShow) {
-    if (!initOutTabs()) return;
+    const main = document.getElementById('main-content');
+    if (!outTabBar) {
+        outTabBar = document.createElement('div');
+        outTabBar.id = 'out-tabs';
+        outTabBar.className = 'out-tabs';
+        main.insertBefore(outTabBar, main.firstChild);
+    }
+    const first = outTabs.size === 0;
     const btn = document.createElement('button');
-    btn.className = 'out-tab';
+    btn.className = 'out-tab' + (first ? ' active' : '');
     btn.dataset.view = key;
     btn.textContent = label;
-    btn.style.display = 'none';
+    btn.addEventListener('click', () => showOutTab(key));
+    btn.style.display = view.style.display = first ? '' : 'none';
     outTabBar.appendChild(btn);
-    view.style.display = 'none';
-    outTabs.set(key, { btn, views: [view], onShow: onShow || null, present: false });
+    outTabs.set(key, { btn, view, onShow, present: first });
 }
 
-/** Show one more container together with an existing tab (e.g. the Sub Post Gain on the Main tab). */
-export function addOutTabView(key, view) {
-    if (!initOutTabs()) return;
-    const t = outTabs.get(key);
-    if (!t || t.views.includes(view)) return;
-    t.views.push(view);
-    view.style.display = key === outTabActive ? '' : 'none';
-}
-
-/** Show or hide a tab button (the firmware reported the feature or not). Main / Left Right are always there. */
+/** Show or hide a tab button (the firmware reported the feature or not). */
 export function setOutTabPresent(key, present) {
     const t = outTabs.get(key);
-    if (!t || key === 'main' || key === 'lr') return;
+    if (!t) return;
     t.present = !!present;
     t.btn.style.display = t.present ? '' : 'none';
-    if (!t.present && outTabActive === key) showOutTab('main');
+    if (!t.present && outTabActive === key) showOutTab('schem');
 }
 
 export function showOutTab(key) {
-    const t = outTabs.get(key);
-    if (!t || !t.present) key = 'main';
+    if (!outTabs.get(key)?.present) return;
     outTabActive = key;
-    const show = new Set(outTabs.get(key).views);
-    outTabs.forEach((v) => v.views.forEach(el => { el.style.display = show.has(el) ? '' : 'none'; }));
-    outTabs.forEach((v, k) => v.btn.classList.toggle('active', k === key));
-    const cur = outTabs.get(key);
-    if (cur && cur.onShow) cur.onShow();
+    outTabs.forEach((t, k) => {
+        t.view.style.display = k === key ? '' : 'none';
+        t.btn.classList.toggle('active', k === key);
+    });
+    outTabs.get(key).onShow?.();
 }
 
 export function getActiveOutTab() { return outTabActive; }

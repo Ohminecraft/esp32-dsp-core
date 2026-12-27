@@ -1,19 +1,18 @@
 /**
  * bt_at.h — Serial passthrough to the Bluetooth module's AT-command UART (Serial2).
  *
- * Compiled only when USING_AT_COMMAND_FOR_BT is defined. The control app gets a "BT Passthrough"
- * tab with a command box and a log; this class is the bridge:
+ * Compiled only when USING_AT_COMMAND_FOR_BT is defined. The control app sends AT commands from its CLI
+ * (`atcmd <AT command>`) and prints there what the module says; this class is the bridge:
  *
  *   app -> device : CMD_BT_AT_SEND  (module SYSTEM)  payload = raw bytes (1..UART_MAX_DATA_LEN),
  *                                                    written to Serial2 unchanged. The app appends
- *                                                    the line terminator it was told to use.
+ *                                                    CR LF and splits long commands.
  *                                                    Empty payload = "report capability".
  *   device -> app : CMD_BT_AT_RX    (module SYSTEM)  payload = [direction][bytes...]
  *                                                    direction 0 = bytes received from the BT module
  *   device -> app : CMD_REPORT_BT_AT(module SYSTEM)  payload = [1][baud u32 LE]  passthrough present
  *                                                             [0]                 passthrough absent
- *                   sent inside every GET_ALL_STATE dump, so the app only shows the tab on firmware
- *                   built with USING_AT_COMMAND_FOR_BT.
+ *                   also sent inside every GET_ALL_STATE dump.
  *
  * Everything runs on the control task (Core 0). Nothing here touches the audio path.
  * The pin / baud macros (AT_CMD_BAUD, AT_RX_PIN, AT_TX_PIN) come from the project's config.

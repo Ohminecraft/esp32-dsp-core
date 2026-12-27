@@ -121,10 +121,18 @@
 // Misc Pin 
 // ============================================================================
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define POWER_PIN_OUT 39
 #define POWER_PIN_OFF 38
 
 #define MUTE_PIN 8
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+// -1 = not connected. 38, 39 and 8 cannot be used here: inputs only and SPI flash
+#define POWER_PIN_OUT -1
+#define POWER_PIN_OFF -1
+
+#define MUTE_PIN -1
+#endif
 
 // ============================================================================
 // TFT Display & Encoder
@@ -164,8 +172,13 @@
 // AT Command UART Pin
 // ============================================================================
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define AT_RX_PIN 21
 #define AT_TX_PIN 45
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+#define AT_RX_PIN UART_CONTROL_RX_PIN
+#define AT_TX_PIN UART_CONTROL_TX_PIN
+#endif
 
 // ============================================================================
 // Trigger GPIO Settings

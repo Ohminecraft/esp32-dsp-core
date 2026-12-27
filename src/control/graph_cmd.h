@@ -21,6 +21,10 @@
  * bit 1 = running (on, connected, and not on the way to a sub output that is off). Load: what the block needed when it ran
  * last, in 0.1 % of one core; 0 = it never ran.
  *
+ *  app -> device  CMD_GET_CORE_LOAD (module SYSTEM)     no payload
+ *  device -> app  CMD_REPORT_CORE_LOAD (module SYSTEM)  [core 0 u16][core 1 u16]: time each core needed for its part of the
+ *                 last audio block, in 0.1 % of the time there is; CORE_NOT_USED = it does no audio
+ *
  * All other commands address a block by its ID in the MODULE byte, added blocks (0x20..0x7F) like built-in ones.
  */
 #ifndef GRAPH_CMD_H
@@ -44,6 +48,13 @@
 #ifndef CMD_REPORT_BLOCKS
 #define CMD_REPORT_BLOCKS 0x5F
 #endif
+#ifndef CMD_GET_CORE_LOAD
+#define CMD_GET_CORE_LOAD 0x60
+#endif
+#ifndef CMD_REPORT_CORE_LOAD
+#define CMD_REPORT_CORE_LOAD 0x61
+#endif
+#define CORE_NOT_USED     0xFFFF
 
 #define GRAPH_FRAME_DATA  60
 #define GRAPH_FRAMES_MAX  ((GRAPH_BLOB_MAX + GRAPH_FRAME_DATA - 1) / GRAPH_FRAME_DATA)

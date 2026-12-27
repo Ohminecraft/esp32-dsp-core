@@ -793,6 +793,13 @@ void Display::update(EncoderEvent enc) {
     if (_dirty) { draw(); _dirty = false; }
 }
 
+// The places that have a case for SW_DOUBLE in handleEncoder()
+bool Display::usesDoubleClick() const {
+    const ScreenID s = currentScreen();
+    return s == ScreenID::MAIN_MENU ||
+           (s == ScreenID::DSP_LIST && (uint8_t)(_focusIdx - DSP_LIST_MODULE_START_IDX) < MODULE_COUNT);
+}
+
 void Display::handleEncoder(EncoderEvent enc) {
     ScreenID s = currentScreen();
     int8_t dir = 0;
@@ -824,11 +831,12 @@ void Display::handleEncoder(EncoderEvent enc) {
     // ── SW release events — always disarm the tab-return hold ─────────────────
     // SW, SW_DOUBLE, SW_HOLD3, SW_HOLD5 all represent button-released or
     // threshold-fired; in any case the arm should be cleared.
-    if (enc == EncoderEvent::SW || enc == EncoderEvent::SW_DOUBLE ||
+    if (enc == EncoderEvent::SW || enc == EncoderEvent::SW_DOUBLE || enc == EncoderEvent::SW_RELEASE ||
         enc == EncoderEvent::SW_HOLD3 || enc == EncoderEvent::SW_HOLD5) {
         _mmTabReturnArmed = false;
         _globalHoldArmed  = false;
     }
+    if (enc == EncoderEvent::SW_RELEASE) return;    // the click itself is still to come
 
     // A double-click or HOLD3 means something other than a plain tab-bar release
     // happened — cancel any pending hold-to-switch-tab flip so it doesn't fire later.

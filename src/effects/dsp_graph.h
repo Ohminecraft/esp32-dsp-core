@@ -85,7 +85,8 @@ uint8_t builtinType(uint8_t id);
   #endif
 #endif
 
-struct GraphNode { uint8_t id, kind, x, y, num; };            // x, y: place in the drawing, in steps of its grid; num: the 3 of "eq3", 0 = none
+// x, y: place in the drawing, in steps of its grid. num: bits 0-5 the 3 of "eq3", 0 = none; bits 6, 7 how the app has turned the block
+struct GraphNode { uint8_t id, kind, x, y, num; };
 struct GraphWire { uint8_t src, dst, pin, invert; int16_t gainQ88; };   // node IDs; invert and gain (dB*256): mixer inputs only
 
 struct DspGraph {

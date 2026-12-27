@@ -6,79 +6,159 @@
 
 <a name="english"></a>
 
-## 🏗️ System Architecture (English)
+## System Architecture (English)
 
-The ESP32 DSP Core is designed as a **deterministic real-time system**. It leverages the ESP32's dual-core architecture to decouple high-priority audio processing from asynchronous communication tasks.
-
-### 1. High-Level Block Diagram
+### 1. Tasks and cores
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                       ESP32 (Dual-Core)                     │
-├─────────────────────────────┬───────────────────────────────┤
-│  Core 0 (System & Control)  │  Core 1 (Real-time Audio)     │
-│                             │                               │
-│  Priority: 5 (Low)          │  Priority: 24 (CRITICAL)      │
-│                             │                               │
-│  ┌─────────────────┐        │  ┌──────────────────────────┐ │
-│  │ WebServer,      │        │  │ I2S Port 0 (Input)       │ │
-│  │ Display         │        │  │ 96kHz / 32-bit Float     │ │
-│  └────────┬────────┘        │  └──────────┬───────────────┘ │
-│           ↓                 │             ↓                 │
-│  ┌─────────────────┐        │  ┌──────────────────────────┐ │
-│  │ UART Protocol   │        │  │ DSP Signal Chain         │ │
-│  │ (Binary Parser) │        │  │ (9 Modular Blocks)       │ │
-│  └────────┬────────┘        │  └──────────┬───────────────┘ │
-│           ↓                 │             ↓                 │
-│  ┌─────────────────┐        │  ┌──────────────────────────┐ │
-│  │ NVS Preset Mgr  │◄───────┼─►│ I2S Port 0 (Output)      │ │
-│  │ (5 Slots)       │        │  │ PCM5102A Master          │ │
-│  └─────────────────┘        │  └──────────────────────────┘ │
-└──────────────┬──────────────┴───────────────────────────────┘
-               │
-        ┌──────┴──────┐          ┌──────────────────────────┐
-        │   Dual      │          │   Control Application    │
-        │   Transport │◄────────►│   (Browser / Electron)   │
-        └─────────────┘          └──────────────────────────┘
+            Core 0                                         Core 1
+┌──────────────────────────────────┐        ┌──────────────────────────────────┐
+│ DspWorker    first part of the   │◄──────►│ Audio    I2S read                │
+│              graph, block n      │ blocks │          rest of the graph,      │
+│                                  │        │          block n-1               │
+│ Control      USB / WiFi commands,│        │          fades, I2S write        │
+│              reports, mute       ├───────►│          applies the commands    │
+│ Display      TFT, encoder        │ queue  │                                  │
+│ Sync         clock detection     │        │                                  │
+└──────────────────────────────────┘        └──────────────────────────────────┘
 ```
 
-### 2. Signal Chain Logic
-The DSP pipeline operates in **Core 1** with a strict frame-based approach (256 samples per frame @ 96kHz).
+| Task | Core | Priority | Work |
+|---|---|---|---|
+| Audio | 1 | highest (`configMAX_PRIORITIES - 1`) | read a block, process, write it |
+| DspWorker | 0 | 20 | first stage of the split chain (ESP32-S3 only) |
+| Control | 0 | 12 | commands, telemetry, mute, power button |
+| Display | 0 | 8 | TFT and encoder, only in builds with `USING_DISPLAY` for the ESP32-S3 |
+| Sync | 0 | 5 | watches the I2S clock, starts the restart at another rate |
 
-`INPUT → Pre Gain → Compander → Exciter → Dynamic Bass → Dynamic EQ → ISF EQ 1 → ISF EQ 2 → EQ1 → EQ2 → Left/Right EQ → Multi-band DRC → Post Gain → OUTPUT`
+On the ESP32-S3 the graph is cut in two stages. Core 0 runs the first one on the new block while core 1 runs the second one on the block before it. Each core then has a whole block period for its part, and the output is one block later. The place of the cut follows the measured load of the blocks. `set sys.dualcore off` in the CLI goes back to one core. The classic ESP32 always processes on core 1 alone.
 
-- **In-place Processing**: Each module modifies the global audio buffer directly to minimize latency and memory footprint.
-- **Stateful Processing**: Modules like Compander and DRC persist their envelope and gain states between frames for smooth tracking.
-- **Math Safety**: Uses hardened assembly-optimized fast math (FastLog2/FastExp2) with built-in protection against NaN and Infinite values to prevent audio crashes.
-- **Zero-Heap Policy**: No dynamic memory allocation in the audio path.
+### 2. Audio path
 
-### 3. Control & Sync Mechanism
-- **Hybrid Control**: The system accepts commands via UART (USB) and WebSocket (WiFi) simultaneously.
-- **Atomic Sync (Batching)**: When the UI connects, the ESP32 dumps its entire internal state (all parameters) in a single high-speed binary batch.
-- **Heartbeat**: A periodic "Alive" signal ensures the WebSocket connection remains active even during idle periods.
+- Input and main output share one I2S port in full duplex, with 32-bit slots. The subwoofer DAC has the second port, on the same bit and word clock.
+- By default the ESP32 is I2S slave and the source, for example a QCC5125, is the master. With `USE_MASTER_MODE` the ESP32 makes the clock, and the rate is fixed at `DSP_SAMPLE_RATE_DEFAULT`.
+- A block is `DSP_FRAME_SIZE` frames (256). Samples are converted to 32-bit float after reading and limited to full scale when they are written.
+- The driver holds 8 DMA buffers of one block each.
+- The path from input to output adds the DMA buffers, the converters and one block for the second core. It has not been measured. The length of a block (2.67 ms at 96 kHz) is only the time there is to compute it.
+
+`process()` of an effect never allocates memory, writes to flash, logs or waits.
+
+### 3. Effect graph
+
+What the app draws is a list of blocks and wires. The device checks it and compiles it into a list of steps for the audio task (`dsp_graph.*`).
+
+- IN → MM Gain → Pre EQ is fixed at the start. Post Gain feeds OUT, Sub Gain feeds OUT SUB.
+- The subwoofer path leaves the main path through one Mono block, (L+R)/2, and is delayed there to match the lookahead of the main path.
+- A block has a type (what it does) and an ID (its address in commands and presets). Built-in blocks have fixed IDs, added ones get an ID from 0x20 on.
+- Loops, open inputs and two wires on one input are refused, and the answer names the block. Mixers, that is parallel branches that are added again, are part of the format but still refused.
+
+When a new graph is applied, the control task compiles it and creates the new blocks. The output fades out, the audio task changes over between two blocks, and the output fades in. Blocks that were removed are deleted later on core 0. A graph that leads to the same steps does not interrupt the sound.
+
+The graph from the factory:
+
+| Path | Blocks in order |
+|---|---|
+| Main | MM Gain, Pre EQ, Pre Gain, Compander, Exciter, Dynamic Bass, Virtual Bass, Dynamic EQ, ISF 1, EQ 1, EQ 2, Left/Right EQ, DRC, Post Gain |
+| Sub, after Pre Gain | Mono, Dynamic Bass, Virtual Bass, EQ, Dynamic EQ, ISF 2, DRC, Sub Gain |
+
+In a build without `USING_SUB_OUT` there is no sub path, and ISF 2 sits after ISF 1.
+
+### 4. Commands
+
+USB and WebSocket carry the same frames, see [Protocol](./protocol.md). Commands arrive on core 0. Whatever changes an effect goes through a queue to the audio task, which applies at most 8 commands or 1.5 ms of work per block and reports the result back. So only the audio task changes effects that are running; a few editors of the TFT menu still bypass this.
+
+`GET_ALL_STATE` answers with everything the app needs: parameters, graph, list of blocks and system settings. Over WebSocket the frames are packed into messages of up to 2 KB.
+
+### 5. Clock and sample rate
+
+`AudioSync` counts the bit clock with the pulse counter (PCNT). It accepts a new rate after three equal windows of 500 ms. Then:
+
+1. The audio task fades out, drains the DMA buffers and stops at a safe place. A preset that is being saved is finished first.
+2. The mute output is set.
+3. I2S and all effects start again at the new rate, and the preset is loaded again. Changes that were not saved are lost.
+4. The audio task continues and fades in. The mute output is released after `rate_mute_ms`. With `mute_source off` it is only used while the device starts and shuts down.
+
+Two missing blocks in a row (30 ms without a clock) mute at once, because the source stops its clock before it changes the rate.
+
+### 6. Storage
+
+| What | Where |
+|---|---|
+| 5 presets: graph and all parameters | partition `nvs2`, one namespace per slot, with version and CRC-16 |
+| System settings of the CLI | `nvs`, only the values that were changed |
+| Selected preset, WiFi, display settings | `nvs` |
+
+Presets of older firmware are read and converted. Older firmware cannot read presets saved by this one. An empty or damaged slot gives the factory settings.
+
+### 7. Memory
+
+Built-in effects are static. Added blocks are created on the internal heap when a graph is applied, their delay lines in PSRAM if there is any. A block that would leave less than 24 KB of internal heap is refused.
 
 ---
 
 <a name="tiếng-việt"></a>
 
-## 🏗️ Kiến Trúc Hệ Thống (Tiếng Việt)
+## Kiến Trúc Hệ Thống (Tiếng Việt)
 
-### 1. Phân bổ tài nguyên Song nhân (Dual-Core)
-Hệ thống tận dụng tối đa kiến trúc 2 nhân của ESP32 để đảm bảo âm thanh không bao giờ bị giật (glitch):
+### 1. Các task và hai nhân
 
-- **Core 1 (Audio Core)**: Chạy tác vụ xử lý âm thanh với độ ưu tiên cao nhất (Priority 24). Tác vụ này "độc chiếm" CPU để tính toán các thuật toán EQ, Bass, Compression ở tần số 96kHz.
-- **Core 0 (System Core)**: Xử lý các tác vụ "chậm" và không đồng bộ như: Nhận lệnh từ WiFi/WebSocket, Phân tích giao thức UART, Lưu trữ Preset vào bộ nhớ Flash (NVS).
+Xem sơ đồ và bảng task ở [phần tiếng Anh](#1-tasks-and-cores).
 
-### 2. Giao thức Điều khiển Kép
-Dự án hỗ trợ chuyển đổi mượt mà giữa 2 phương thức:
-- **Serial (USB)**: Dành cho cân chỉnh chuyên sâu tại bàn kỹ thuật.
-- **WebSocket (WiFi)**: Dành cho điều khiển không dây qua điện thoại hoặc máy tính từ xa.
+- **Core 1** chạy task Audio với độ ưu tiên cao nhất: đọc một block, xử lý, ghi ra.
+- **Core 0** chạy DspWorker (nửa đầu của chuỗi xử lý, chỉ trên ESP32-S3), Control (lệnh, báo cáo, mute), Display và Sync (theo dõi clock).
 
-### 3. Đặc tính Kỹ thuật Audio
-- **Tần số mẫu**: 96.000 Hz (Đồng bộ hóa tự động qua PCNT).
-- **Độ trễ hệ thống**: 2.67 ms.
-- **An toàn toán học**: Tích hợp các hàm toán học nhanh (Q31/Float) có khả năng chống tràn và khử nhiễu NaN/Inf, đảm bảo hệ thống không bao giờ bị "treo" âm thanh (Mute).
-- **Bộ nhớ tĩnh**: 100% bộ đệm âm thanh được cấp phát tĩnh ngay khi khởi động.
+Trên ESP32-S3 sơ đồ được cắt thành hai phần. Core 0 tính phần đầu cho block mới, cùng lúc core 1 tính phần sau cho block trước đó. Mỗi nhân có trọn một chu kỳ block cho phần của mình, đổi lại ngõ ra trễ thêm một block. Chỗ cắt tự dời theo tải đo được. `set sys.dualcore off` trong CLI đưa về một nhân. ESP32 đời cũ luôn chỉ xử lý trên core 1.
 
----
-**Last Updated**: May 26, 2026
+### 2. Đường âm thanh
+
+- Ngõ vào và ngõ ra chính dùng chung một cổng I2S full duplex, slot 32 bit. DAC sub dùng cổng thứ hai, chung bit clock và word clock.
+- Mặc định ESP32 là I2S slave, nguồn phát (ví dụ QCC5125) là master. Với `USE_MASTER_MODE` thì ESP32 tạo clock và tần số cố định ở `DSP_SAMPLE_RATE_DEFAULT`.
+- Một block là `DSP_FRAME_SIZE` frame (256). Mẫu được đổi sang float 32 bit khi đọc và chặn ở mức tối đa khi ghi.
+- Driver giữ 8 buffer DMA, mỗi buffer một block.
+- Độ trễ từ ngõ vào đến ngõ ra gồm buffer DMA, bộ chuyển đổi và thêm một block cho nhân thứ hai; chưa được đo. Độ dài một block (2.67 ms ở 96 kHz) chỉ là thời gian được phép tính block đó.
+
+`process()` của hiệu ứng không cấp phát bộ nhớ, không ghi flash, không ghi log và không chờ gì cả.
+
+### 3. Sơ đồ hiệu ứng
+
+Thứ app vẽ ra là một danh sách khối và dây. Thiết bị kiểm tra rồi biên dịch thành danh sách bước cho task Audio (`dsp_graph.*`).
+
+- IN → MM Gain → Pre EQ cố định ở đầu. Post Gain nối vào OUT, Sub Gain nối vào OUT SUB.
+- Đường sub rời đường chính qua một khối Mono, (L+R)/2, và được làm trễ tại đó cho khớp lookahead của đường chính.
+- Mỗi khối có loại (làm gì) và ID (địa chỉ trong lệnh và preset). Khối có sẵn có ID cố định, khối thêm vào nhận ID từ 0x20.
+- Vòng lặp, ngõ vào hở và hai dây vào một ngõ đều bị từ chối, câu trả lời chỉ rõ khối nào. Mixer (tách nhánh song song rồi cộng lại) đã có trong định dạng nhưng vẫn bị từ chối.
+
+Khi áp dụng sơ đồ mới, task Control biên dịch và tạo các khối mới. Âm thanh nhỏ dần, task Audio chuyển sang sơ đồ mới giữa hai block, rồi âm thanh to lại. Khối bị bỏ được xoá sau đó trên core 0. Sơ đồ cho ra cùng các bước thì không làm gián đoạn âm thanh.
+
+Thứ tự các khối lúc xuất xưởng nằm trong [bảng ở phần tiếng Anh](#3-effect-graph).
+
+### 4. Lệnh điều khiển
+
+USB và WebSocket mang cùng một loại frame, xem [Giao thức](./protocol.md#tiếng-việt). Lệnh đến core 0. Mọi thay đổi lên hiệu ứng đi qua một hàng đợi đến task Audio, mỗi block xử lý nhiều nhất 8 lệnh hoặc 1.5 ms, rồi báo kết quả lại. Nhờ vậy chỉ task Audio thay đổi hiệu ứng đang chạy; riêng vài màn hình chỉnh trong menu TFT vẫn chưa theo cách này.
+
+`GET_ALL_STATE` trả về mọi thứ app cần: tham số, sơ đồ, danh sách khối và cài đặt hệ thống. Qua WebSocket các frame được gộp thành gói tối đa 2 KB.
+
+### 5. Clock và tần số lấy mẫu
+
+`AudioSync` đếm bit clock bằng bộ đếm xung (PCNT) và nhận tần số mới sau ba cửa sổ 500 ms giống nhau. Sau đó:
+
+1. Task Audio nhỏ dần âm thanh, xả hết buffer DMA và dừng ở chỗ an toàn. Nếu đang lưu preset thì chờ lưu xong.
+2. Bật chân mute.
+3. I2S và mọi hiệu ứng khởi động lại ở tần số mới, preset được nạp lại. Thay đổi chưa lưu sẽ mất.
+4. Task Audio chạy tiếp và to dần. Chân mute mở sau `rate_mute_ms`. Với `mute_source off` chân mute chỉ được dùng lúc khởi động và lúc tắt máy.
+
+Thiếu hai block liên tiếp (30 ms không có clock) thì mute ngay, vì nguồn phát dừng clock trước khi đổi tần số.
+
+### 6. Lưu trữ
+
+| Nội dung | Nơi lưu |
+|---|---|
+| 5 preset: sơ đồ và mọi tham số | partition `nvs2`, mỗi slot một namespace, có phiên bản và CRC-16 |
+| Cài đặt hệ thống của CLI | `nvs`, chỉ những giá trị đã đổi |
+| Preset đang chọn, WiFi, cài đặt màn hình | `nvs` |
+
+Preset của firmware cũ vẫn đọc được và được chuyển đổi. Firmware cũ không đọc được preset do bản này lưu. Slot trống hoặc hỏng thì dùng giá trị xuất xưởng.
+
+### 7. Bộ nhớ
+
+Hiệu ứng có sẵn là biến tĩnh. Khối thêm vào được tạo trên heap nội khi áp dụng sơ đồ, đường trễ của chúng nằm trong PSRAM nếu có. Khối nào khiến heap nội còn dưới 24 KB sẽ bị từ chối.

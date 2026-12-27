@@ -9,6 +9,7 @@ import { graphCore } from '../../dsp-control-app/js/graph-core.js';
 let fails = 0;
 const check = (ok, name, out) => { console.log(`${ok ? 'PASS' : 'FAIL'}  CLI: ${name}`); if (!ok) { fails++; console.log(out.map(l => '      ' + l).join('\n')); } };
 
+let hook = null;                // collects what is printed instead of `out`, also after the command has ended
 // `slow`: the answers come in portions of 10 frames, one every few ms
 function connect({ filter = () => true, timeoutMs = 2000, slow = false } = {}) {
     const dev = spawn(process.argv[2]);
@@ -16,7 +17,7 @@ function connect({ filter = () => true, timeoutMs = 2000, slow = false } = {}) {
     const hex = (b) => Buffer.from(b).toString('hex');
     const write = (cmd, module, data = []) => dev.stdin.write(hex([cmd, module, ...data]) + '\n');
     const cli = createCli({
-        print: (t) => out.push(t), connected: () => true, transport: () => 'serial', clear() {}, log() {}, profile() {},
+        print: (t) => (hook ?? out).push(t), connected: () => true, transport: () => 'serial', clear() {}, log() {}, profile() {},
         requestSync: () => write(CMD.GET_ALL_STATE, MODULE.SYSTEM),
         savePreset: (i) => write(CMD.SAVE_PRESET, MODULE.SYSTEM, [i]), loadPreset: (i) => write(CMD.LOAD_PRESET, MODULE.SYSTEM, [i]),
         send: async (f) => {
@@ -45,9 +46,8 @@ let o = await run('graph');
 check(has(o, MAIN, SUB) && !has(o, 'draft'), 'graph shows the factory graph', o);
 o = await run('graph connect eq1 mono');
 check(has(o, 'sub: eq1 > mono > sub.dynbass', 'draft'), 'connect: another sub source, as a draft', o);
-o = await run('chain'); check(has(o, 'main chain: [menu_gain] > [pre_eq] > [pre_gain] > comp'), 'the draft changes nothing on the device', o);
-o = await run('graph apply', 'graph'); check(has(o, 'ok', 'sub: eq1 > mono') && !has(o, 'draft'), 'apply', o);
-o = await run('chain'); check(has(o, 'graph') && !has(o, 'main chain:'), 'chain: says that the graph is not two chains', o);
+o = await run('graph revert'); check(has(o, MAIN, SUB) && !has(o, 'draft'), 'the draft changes nothing on the device', o);
+o = await run('graph connect eq1 mono', 'graph apply'); o = await run('graph'); check(has(o, 'sub: eq1 > mono') && !has(o, 'draft'), 'apply', o);
 o = await run('graph remove exciter', 'graph remove isf1', 'graph apply'); check(has(o, 'comp > dynbass > vbass > dyneq > eq1', 'not used: exciter, isf1', 'ok'), 'remove closes the gap', o);
 o = await run('get exciter', 'get comp'); check(has(o, 'Exciter') && o.filter(l => l.includes('not in the effect graph')).length === 1, 'get: marks a block that is not in the graph', o);
 o = await run('graph add exciter before drc', 'graph apply', 'graph'); check(has(o, 'lreq > exciter > drc', 'not used: isf1', 'ok'), 'add in front of a block', o);
@@ -63,9 +63,10 @@ check(o.length >= 5 && !has(o, 'draft') && !has(o, 'internal error'), 'wrong lin
 
 o = await run('graph remove vbass'); write(CMD.SET_GRAPH, MODULE.SYSTEM); o = await run('graph');
 check(has(o, MAIN, SUB, 'draft was dropped'), 'graph changed elsewhere (preset): the draft is dropped', o);
-o = await run('chain move drc 1', 'graph'); check(has(o, 'pre_gain > drc > comp'), 'chain still works on two plain chains', o);
+o = await run('graph move drc before comp', 'graph apply', 'graph'); check(has(o, 'pre_gain > drc > comp', 'ok'), 'move', o);
 o = await run('graph remove drc', 'graph apply', 'graph factory'); check(has(o, MAIN, SUB, 'ok'), 'factory', o);
-o = await run('graph remove eq2', 'graph remove eq2', 'graph add eq2 before lreq', 'graph apply', 'graph apply', 'chain'); check(has(o, 'eq1 > eq2 > lreq', 'main chain:', 'nothing to apply'), 'out and back in: two plain chains again', o);
+o = await run('graph remove eq2', 'graph remove eq2', 'graph add eq2 before lreq', 'graph apply', 'graph apply'); check(has(o, MAIN, 'nothing to apply'), 'out and back in', o);
+o = await run('chain'); check(has(o, 'unknown command "chain"'), 'no chain command', o);
 check(cli.complete('graph a').join() === 'add,apply' && cli.complete('graph remove sub.e').join() === 'sub.eq', 'completion', [cli.complete('graph a').join(), cli.complete('graph remove sub.e').join()]);
 
 // ── Added blocks ──
@@ -121,7 +122,32 @@ o = await run('set lreq2.right.b3 gain=-4', 'get lreq2'); check(has(o, 'ok  lreq
 await run('graph factory');
 o = await run(...Array(19).fill('graph add isf before drc'), 'graph apply', 'graph revert');
 check(o.some(l => /refused the graph: isf\d+: not enough memory/.test(l)), 'no memory: refused, with the block', o);
+
+// ── AT commands ──
+const pause = (ms) => new Promise(r => setTimeout(r, ms));
+let seen = [];
+const print = async (line, ms) => { seen = []; hook = seen; await run(line); await pause(ms ?? 60); hook = null; return seen; };
+o = await print('atcmd AT+NAME=My  Speaker 1');
+check(o.join('|') === 'AT: got AT+NAME=My  Speaker 1|AT: OK', 'atcmd: sent as it was typed, every line that comes back is shown', o);
+o = await print('ATCMD   AT+NAME=Loa phòng khách');
+check(o.join('|') === 'AT: got AT+NAME=Loa phòng khách|AT: OK', 'atcmd: letters of more than one byte', o);
+const longAt = 'AT+LONG=' + 'x1234567'.repeat(20);
+o = await print(`atcmd ${longAt}`); check(o[0] === `AT: got ${longAt}`, 'atcmd: longer than a frame', o);
+o = await print('atcmd AT+CTRL'); check(o.join('|') === 'AT: a\\x01z', 'atcmd: control characters can be seen', o);
+o = await print('atcmd AT+PROMPT', 300); check(o.join('|') === 'AT: ready>', 'atcmd: a reply without the end of a line', o);
+o = await print('atcmd AT+SILENT'); check(o.length === 1 && /no answer/.test(o[0]) && !o[0].startsWith('AT:'), 'atcmd: no answer from the module is said', o);
+o = await print('atcmd'); check(o.length === 1 && /usage: atcmd/.test(o[0]), 'atcmd: needs a command', o);
+seen = []; hook = seen;
+cli.onFrame({ cmd: CMD.BT_AT_RX, moduleId: MODULE.SYSTEM, data: Uint8Array.from([0, ...Buffer.from('+CONN\r')]) });
+cli.onFrame({ cmd: CMD.BT_AT_RX, moduleId: MODULE.SYSTEM, data: Uint8Array.from([0, ...Buffer.from('\n')]) });
+await pause(10); hook = null; check(seen.join('|') === 'AT: +CONN', 'what the module sends by itself is shown too', seen);
+o = await run('help'); check(has(o, 'atcmd <AT command>'), 'help lists atcmd', o);
+o = await run('help atcmd'); check(o.length && o.every(l => l.startsWith('atcmd')), 'help atcmd', o);
+check(cli.complete('at').join() === 'atcmd' && !cli.complete('atcmd e').length, 'completion of atcmd', [cli.complete('at').join(), cli.complete('atcmd e').join()]);
 close();
+const noAt = connect({ filter: (f) => { if (f.cmd === CMD.REPORT_BT_AT) f.data = Uint8Array.of(0); return f.cmd !== CMD.BT_AT_RX; } });
+o = await noAt.run('atcmd AT'); check(o.length === 1 && has(o, 'USING_AT_COMMAND_FOR_BT'), 'atcmd: firmware without the passthrough', o);
+noAt.close();
 
 // Names when another program numbered the blocks badly: no number, one of a built-in block, one twice
 {
@@ -135,7 +161,16 @@ const t0 = Date.now();
 o = await slow.run('get eq1'); check(has(o, 'Parametric EQ 1') && Date.now() - t0 > 200, `a state dump that takes longer than the timeout (${Date.now() - t0} ms)`, o);
 slow.close();
 
+// The Schematic tab asks for the list of blocks all the time: that is no sign of an answer
+const dead = connect({ timeoutMs: 200, filter: (f) => f.cmd === CMD.REPORT_BLOCKS });
+const polls = setInterval(() => dead.write(CMD.GET_BLOCKS, MODULE.SYSTEM), 30);
+const t1 = Date.now();
+o = await Promise.race([dead.run('get eq1'), new Promise(r => setTimeout(() => r(['still waiting']), 1500))]);
+check(has(o, 'no answer') && Date.now() - t1 < 1000, `gives up although lists of blocks come in (${Date.now() - t1} ms)`, o);
+clearInterval(polls);
+dead.close();
+
 const old = connect({ filter: (f) => f.cmd !== CMD.REPORT_GRAPH });
-o = await old.run('graph', 'chain'); check(has(o, 'no effect graph', 'main chain:'), 'older firmware: graph refused, chain works', o);
+o = await old.run('graph', 'get eq1'); check(has(o, 'no effect graph', 'Parametric EQ 1'), 'older firmware: graph refused, the rest works', o);
 old.close();
 process.exit(fails ? 1 : 0);

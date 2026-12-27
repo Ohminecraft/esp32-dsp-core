@@ -87,6 +87,8 @@ export const CMD = {
     REPORT_GRAPH: 0x5D,        // device -> app: one frame
     GET_BLOCKS:    0x5E,       // app -> device: no payload
     REPORT_BLOCKS: 0x5F,       // device -> app: [index][count] and up to 12 x [ID][type][flags: 1 = on, 2 = running][load u16, 0.1 % of one core]
+    GET_CORE_LOAD:    0x60,    // app -> device: no payload
+    REPORT_CORE_LOAD: 0x61,    // device -> app: [core 0 u16][core 1 u16], 0.1 % of the time for one audio block; 0xFFFF = does no audio
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };
@@ -107,7 +109,7 @@ export const MODULE = {
     PRE_EQ: 0x0D,  // Pre EQ (3-band tone control: Bass/Mid/Treble)
     MMPARAMGAIN: 0x0E,
     VIRTUAL_BASS: 0x0F,  // Psychoacoustic bass (NLD harmonics); enable-mask bit 14
-    // Sub-out chain (firmware built with USING_SUB_OUT). Not part of MODULE_ORDER / the preset enable mask.
+    // Sub-out chain (firmware built with USING_SUB_OUT)
     SUB_GAIN: 0x10,
     SUB_DYNAMIC_BASS: 0x11,
     SUB_EQ: 0x12,
@@ -116,40 +118,6 @@ export const MODULE = {
     SUB_VIRTUAL_BASS: 0x15,
     SYSTEM: 0xF0
 };
-
-export const MODULE_NAMES = {
-    [MODULE.PRE_GAIN]: 'Pre Gain',
-    [MODULE.MMPARAMGAIN]: 'Main Menu Gain',
-    [MODULE.PRE_EQ]: 'Pre EQ',
-    [MODULE.COMPANDER]: 'Compander',
-    [MODULE.EXCITER]: 'Exciter',
-    [MODULE.DYNAMIC_BASS]: 'Dynamic Bass',
-    [MODULE.VIRTUAL_BASS]: 'Virtual Bass',
-    [MODULE.DYNAMIC_EQ]: 'Dynamic EQ',
-    [MODULE.PRE_EQ]: 'Pre EQ (Tone)',
-    [MODULE.EQ_DSP_1]: 'Parametric EQ 1',
-    [MODULE.EQ_DSP_2]: 'Parametric EQ 2',
-    [MODULE.LEFTRIGHT_EQ]: 'Left Right EQ',
-    [MODULE.ISF_1]: 'Index Selectable Filter 1',
-    [MODULE.ISF_2]: 'Index Selectable Filter 2',
-    [MODULE.DRC]: 'Dynamic Range Compression',
-    [MODULE.POST_GAIN]: 'Post Gain',
-    [MODULE.SUB_GAIN]: 'Sub Output',
-    [MODULE.SUB_DYNAMIC_BASS]: 'Sub Dynamic Bass',
-    [MODULE.SUB_EQ]: 'Sub EQ',
-    [MODULE.SUB_DYNAMIC_EQ]: 'Sub Dynamic EQ',
-    [MODULE.SUB_DRC]: 'Sub DRC',
-    [MODULE.SUB_VIRTUAL_BASS]: 'Sub Virtual Bass',
-};
-
-export const MODULE_ORDER = [
-    MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.COMPANDER, MODULE.EXCITER,
-    MODULE.DYNAMIC_BASS, MODULE.DYNAMIC_EQ,
-    MODULE.ISF_1, MODULE.ISF_2,
-    MODULE.EQ_DSP_1, MODULE.EQ_DSP_2, MODULE.LEFTRIGHT_EQ,
-    MODULE.DRC, MODULE.POST_GAIN,
-    MODULE.VIRTUAL_BASS  // must stay LAST: enable-mask bit 14 (keeps legacy presets valid)
-];
 
 export const EQ_FILTER_TYPES = [
     'Peaking', 'Low Shelf', 'High Shelf', 'Low Pass',
@@ -276,10 +244,6 @@ export function buildBtAtSend(bytes) {
     return buildFrame(CMD.BT_AT_SEND, MODULE.SYSTEM, Array.from(bytes));
 }
 
-/** New order of the movable modules of the main chain (module IDs, every movable module once). */
-export function buildSetChainOrder(ids, moduleId = MODULE.SYSTEM) { return buildFrame(CMD.SET_CHAIN_ORDER, moduleId, Array.from(ids)); }
-export function buildGetChainOrder(moduleId = MODULE.SYSTEM) { return buildFrame(CMD.GET_CHAIN_ORDER, moduleId, []); }
-
 /** Start/stop the firmware log stream; profile adds the per-module CPU report every 2 s. */
 export function buildLogControl(stream, profile) {
     return buildFrame(CMD.LOG_CONTROL, MODULE.SYSTEM, [stream ? 1 : 0, profile ? 1 : 0]);
@@ -365,11 +329,6 @@ export function buildSetIsfConfig(moduleId, numPresets, rmsMs, slewMs, overrideD
         ...floatToLE(lookaheadMs)
     ];
     return buildFrame(CMD.SET_ISF_CONFIG, moduleId, data);
-}
-
-/** Request ISF state for both instances. */
-export function buildGetIsfState() {
-    return buildFrame(CMD.GET_ISF_STATE, MODULE.ISF_1);
 }
 
 // ─── WiFi Builders ──────────────────────────────────────────────────────

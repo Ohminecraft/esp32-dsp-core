@@ -1,4 +1,4 @@
-# Parameter Tuning Guide - ESP32 DSP Core
+# Parameters
 
 > **Languages**: [English](#english) | [Tiếng Việt](#tiếng-việt)
 
@@ -6,381 +6,249 @@
 
 <a name="english"></a>
 
-## Parameter Tuning Reference (English)
+## Parameters (English)
 
-Complete reference for all parameters across 11 DSP modules.
+Every parameter with its name in the settings panel, its name in the CLI, its range and its factory value. How to change them: [Usage Guide](./usage-guide.md).
 
----
+- The names in brackets are those of the built-in blocks. Added blocks are called `eq3`, `comp2`, `isf3`, `gain1` and so on, blocks of the sub path `sub.eq`, `sub.drc` and so on.
+- Every effect also has its switch: `enable comp`, `disable comp`.
+- From the factory all effects are off, and so is the sub output. Only the gains, Pre EQ and the low pass of the sub EQ are on.
+- The sliders of the panel stop earlier in a few places: gain boost of Dynamic Bass at 20 dB, Q of the DRC at 4, release times start at 10 ms.
+- **Lookahead** delays the sound by the time that is set, so that an effect can react before a peak arrives. The sub path is delayed by the same time.
 
-### [1] Pre Gain
+### Gain
 
-**Purpose**: Input volume stage to adjust levels before passing through the effect chain.
+Pre Gain (`pre_gain`), Post Gain (`post_gain`), Sub Gain (`sub`), added gain blocks (`gain1`).
 
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Gain | -60 to 18 | 0 | dB | Input adjustment level |
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Gain | `gain` | -96 to 24 dB | 0 |
+| Mute | `mute` | on / off | off |
+| Mono (not Sub Gain) | `mono` | on / off | off |
+| Phase invert (Sub Gain and added blocks) | `invert` | on / off | off |
 
----
+- Pre Gain comes before the effects. Lower it when an EQ raises the level much.
+- Post Gain is the last block. There is no limiter after it: what is louder than full scale is cut off.
+- Mono sends (L+R)/2 to both sides.
+- The switch of Sub Gain turns the sub output on and off. Phase invert helps when sub and speakers cancel each other around the crossover: use the setting with more bass.
+- MM Gain is the volume of the display and has no settings here.
 
-### [2] Compander
+### EQ
 
-**Purpose**: High-fidelity dynamic processor with separate compression (above threshold) and expansion (below threshold) ratios. Features stateful envelope tracking for smooth transitions.
+`eq1`, `eq2`. Left/Right EQ: `lreq.left`, `lreq.right`. 10 bands each, `eq1.b1` to `eq1.b10`.
 
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Threshold | -60 to 0 | -20.00 | dB | Split point for compression/expansion |
-| Ratio Above | 1.00 to 10 | 1.00 | :1 | Compression ratio (1.00 = No compression) |
-| Ratio Below | 0.10 to 10 | 1.00 | :1 | Expansion ratio (<1.00 = Expansion, 1.00 = No expansion) |
-| Attack Time | 1 to 2000 | 10 | ms | Smoothing for volume increases |
-| Release Time | 10 to 2000 | 100 | ms | Smoothing for volume decreases |
-| Pregain | -72 to 18 | 0 | dB | Level adjustment before the envelope follower |
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Pregain | `pregain` | ±24 dB | 0 |
+| type | `type` | `pk` peaking, `ls` low shelf, `hs` high shelf, `lp` low pass, `hp` high pass, `bp` band pass, `notch`, `lp1`, `hp1` first order | `pk` |
+| Hz | `freq` | 20 to 20000 Hz | 1000 |
+| dB | `gain` | ±24 dB | 0 |
+| Q | `q` | 0.1 to 20 | 0.707 |
 
----
+- A high Q is narrow, a low Q is wide.
+- Lower the Pregain by about as much as the highest point of the curve, so that the EQ does not push the signal over full scale.
+- The panel offers `lp1` and `hp1` only for a band that already has them. Set them in the CLI.
+- Two low passes with Q 0.541 and 1.307 give a 4th-order Butterworth. That is the factory setting of the sub EQ (`sub.eq`), at 80 Hz.
+- Pre EQ (`pre_eq`) is the tone control: low shelf 80 Hz, peaking 1 kHz, high shelf 8 kHz, all 0 dB. The display or the CLI sets its gains.
 
-### [3] Exciter
+### Dynamic EQ
 
-**Purpose**: Add high-frequency harmonic content (brightness, air, sparkle)
+`dyneq`. Two EQs with 10 bands: **EQ Low** for quiet music (`dyneq.low`), **EQ High** for loud music (`dyneq.high`). Between them the sound stays unchanged.
 
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Cutoff Frequency | 300 to 10000 | 3000 | Hz | Crossover frequency for Exciter |
-| Dry | 0 to 100 | 100 | % | Mid-range level (100% = No cut) |
-| Wet | 0 to 100 | 30 | % | Treble harmonic level |
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Low threshold | `low_thr` | -60 to 0 dB | -40 |
+| Normal threshold | `normal_thr` | -60 to 0 dB | -20 |
+| High threshold | `high_thr` | -60 to 0 dB | -6 |
+| Attack | `attack` | 1 to 2000 ms | 10 |
+| Release | `release` | 1 to 2000 ms | 100 |
+| Lookahead | `lookahead` | 0 to 10 ms | 0 |
 
----
+Below the low threshold EQ Low works fully, at the normal threshold neither does, above the high threshold EQ High works fully. In between they are blended.
 
-### [4] Dynamic Bass
+### ISF
 
-**Purpose**: 3-zone adaptive bass extension with automatic gain fading for speaker protection.
+`isf1`, `isf2`. Up to 10 EQ curves, one for each range of loudness. The block measures the level and moves slowly from curve to curve.
 
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Cutoff Frequency | 30 to 300 | 80 | Hz | Bass band crossover frequency |
-| Gain Boost | 0 to 20 | 6.00 | dB | Bass boost strength (0.01 dB steps) |
-| Enhanced | on/off | off | bool | Peaking punch around cutoff |
-| Boost Full Threshold | -60 to 0 | -24.00 | dB | Level for full boost |
-| Neutral Threshold | -60 to 0 | -16.00 | dB | Transition midpoint |
-| Clip Full Threshold | -60 to 0 | -8.00 | dB | Level where boost is fully removed |
-| Clip Attack | 1 to 2000 | 600 | ms | Smoothing attack for zone switching |
-| Clip Release | 1 to 2000 | 200 | ms | Smoothing release for zone switching |
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| number of presets, + and − | `presets` | 1 to 10 | ISF 1: 5, others: 1 |
+| RMS window | `rms` | 10 to 30000 ms | 300 |
+| Slew time | `slew` | 10 to 30000 ms per step | 500 |
+| Lookahead | `lookahead` | 0 to 10 ms | 0 |
+| Override | `override` | auto, -96 to 0 dB | auto |
+| Threshold of a preset | `p1.threshold` | -96 to 0 dB | |
+| Pregain of a preset | `p1.pregain` | ±24 dB | 0 |
 
----
+- The preset with the highest threshold that the level reaches is used. Its bands are `isf1.p1.b1` and so on, as in an EQ.
+- **Override** sets a level by hand, to listen to one preset. It is not stored.
+- Factory values of ISF 1: the quieter the music, the more bass and presence.
 
-### [5] Dynamic EQ
+| Preset | Threshold | Low shelf 80 Hz | Peak 200 Hz | Peak 3 kHz |
+|---|---|---|---|---|
+| P1 | -96 dB | +6 dB | -1 dB | +2 dB |
+| P2 | -50 dB | +4.5 dB | -1 dB | +1.5 dB |
+| P3 | -35 dB | +3 dB | -1 dB | +1 dB |
+| P4 | -25 dB | +1.5 dB | -1 dB | 0 dB |
+| P5 | -15 dB | 0 dB | -1 dB | -1 dB |
 
-**Purpose**: Switch between two EQ curves based on signal level
+### Compander
 
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Low Threshold Level | -60 to 0 | -40 | dB | Level threshold to switch EQ LOW |
-| Normal Threshold Level | -60 to 0 | -20 | dB | No-processing zone threshold |
-| High Threshold Level | -60 to 0 | -6 | dB | Level threshold to switch EQ HIGH |
-| Attack Time | 1 to 2000 | 10 | ms | EQ curve switch speed |
-| Release Time | 10 to 2000 | 100 | ms | EQ curve back to normal |
+`comp`. Changes the dynamics above and below one threshold.
 
----
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Threshold | `threshold` | -60 to 0 dB | -20 |
+| Ratio below | `ratio_below` | 0.1 to 10 : 1 | 1 |
+| Ratio above | `ratio_above` | 1 to 10 : 1 | 4 |
+| Attack | `attack` | 1 to 2000 ms | 10 |
+| Release | `release` | 1 to 2000 ms | 200 |
+| Lookahead | `lookahead` | 0 to 10 ms | 0 |
+| only in the CLI | `pregain` | 0.01 to 7.99, linear factor | 1 |
 
-### [6] EQ1 (Main Parametric EQ)
+- Ratio above makes loud parts quieter. 1 = unchanged.
+- Ratio below: more than 1 makes quiet parts louder, up to 36 dB and noise included, less than 1 makes them quieter. 1 = unchanged.
 
-**Purpose**: Primary 10-band parametric equalizer
+### DRC
 
-| Per Band | Range | Default | Unit | Notes |
-|----------|-------|---------|------|-------|
-| Frequency | 20 to 20000 | [varies] | Hz | Band center frequency |
-| Gain | -12 to 12 | 0 | dB | Boost/cut amount |
-| Q | 0.1 to 10.0 | 1.0 | - | Bandwidth (0.1=wide, 10=narrow) |
+`drc`. Compressor with one, two or three bands. Put it at the end of the path, where it can protect the speakers from what the effects before it add. A high ratio with a short attack comes closest to a limiter.
 
----
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Mode | `mode` | `full`, `2band`, `3band` | `full` |
+| Crossover | `xover` | `bw1` Butterworth order 1, `lr2` / `lr4` Linkwitz-Riley order 2 / 4, `q` Q-controlled order 2 | `bw1` |
+| Frequency, Low to mid | `fc1` | 20 to 20000 Hz | 120 |
+| Mid to high | `fc2` | 20 to 20000 Hz | 6000 |
+| Q (only `q`) | `q_lp`, `q_hp` | 0.1 to 10 | 0.707 |
 
-### [7] EQ2 (Post EQ / Tone Shaping)
+Each band, `drc.full`, `drc.low`, `drc.mid`, `drc.high`:
 
-**Purpose**: Secondary 10-band EQ for sound signature shaping
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Pregain | `pregain` | -72 to 18 dB | 0 |
+| Threshold | `threshold` | -90 to 0 dB | -15 |
+| Ratio | `ratio` | 1 to 100 : 1 | 4 |
+| Attack | `attack` | 1 to 2000 ms | 5 |
+| Release | `release` | 1 to 2000 ms | 160 |
+| Lookahead | `lookahead` | 0 to 10 ms | 0 |
 
-Same parameters as EQ1. Typically used for room and speaker acoustics compensation.
+- With several bands the longest lookahead applies to all of them.
+- `q` leaves a dip at the crossover frequency. `lr4` separates the bands best.
 
----
+### Exciter
 
-### [8] Left/Right EQ
+`exciter`. Adds harmonics above the cutoff.
 
-**Purpose**: Fully independent 10-band parametric EQ curves for Left and Right audio channels. Useful for 1.1 setups, asymmetric spaces, or correcting channel imbalance.
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Cutoff | `cutoff` | 300 to 10000 Hz | 3000 |
+| Dry | `dry` | 0 to 100 % | 100 |
+| Wet | `wet` | 0 to 100 % | 30 |
 
----
+Wet is the amount of added treble. Dry below 100 % takes away the range between 250 Hz and the cutoff. Below 250 Hz nothing changes.
 
-### [9] Multi-band DRC
+### Dynamic Bass
 
-**Purpose**: Professional-grade multi-band dynamic range compressor with selectable crossovers. Prevents "pumping" artifacts by processing frequency bands independently.
+`dynbass`. Raises the bass, more when the bass is quiet, and takes the boost away when it is loud.
 
-**Global Controls**
-- **Mode**: 
-    - `Full Band`: Single band processing (legacy mode).
-    - `2 Band`: Splits signal into Low/High.
-    - `2 Band + Full`: Low/High processing followed by a global compressor.
-    - `3 Band`: Low/Mid/High processing.
-    - `3 Band + Full`: 3-band processing followed by a global compressor.
-- **Crossover Filter**: Select between `Butterworth 6dB`, `Linkwitz-Riley 12dB`, `Linkwitz-Riley 24dB`, or `Q-Controlled 24dB` (Parametric).
-- **Crossover Frequencies**: 20Hz - 20kHz range for splitting bands.
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Cutoff | `cutoff` | 30 to 300 Hz | 60 |
+| Gain boost | `boost` | 0 to 24 dB | 6 |
+| Boost enhanced | `enhanced` | on / off | off |
+| Boost threshold | `boost_thr` | -60 to 0 dB | -24 |
+| Neutral threshold | `neutral_thr` | -60 to 0 dB | -16 |
+| Clip threshold | `clip_thr` | -60 to 0 dB | -8 |
+| Clip attack | `clip_attack` | 1 to 2000 ms | 5 |
+| Clip release | `clip_release` | 1 to 2000 ms | 200 |
+| Lookahead | `lookahead` | 0 to 10 ms | 0 |
 
-**Per-Band Parameters**
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Threshold | -90 to 0 | -15.00 | dB | Compression starts above this level |
-| Ratio | 1.00 to 20 | 4.00 | :1 | Ratio of reduction (1.00 to 20.00) |
-| Attack | 1 to 500 | 5 | ms | Time to apply gain reduction |
-| Release | 10 to 2000 | 160 | ms | Time to recover gain |
-| Pregain | -72 to 18 | 0 | dB | Gain applied before detection |
+- The thresholds are levels of the bass. Below the boost threshold there is extra bass, at the neutral threshold the gain boost alone, above the clip threshold the lowest bass is held back.
+- Boost enhanced adds a wide peak at the cutoff.
+- Clip attack is how fast the boost goes, clip release how fast it comes back.
 
----
+### Virtual Bass
 
-### [10] Post Gain
+`vbass`. Adds harmonics of the lowest notes. The ear hears the low note even if the speaker cannot play it.
 
-**Purpose**: Master output volume control with smooth gain ramping at the end of the DSP signal chain.
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Crossover | `xover` | 40 to 250 Hz | 90 |
+| Intensity | `intensity` | 0 to 100 % | 60 |
+| Harmonic gain | `gain` | ±12 dB | 0 |
+| Even mix | `even_mix` | 0 to 100 % | 50 |
+| Fundamental cut | `fund_cut` | 0 = off, 20 to 200 Hz | 0 |
 
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Gain | -60 to 18 | 0 | dB | Output volume level |
-
----
-
-### [11] Index Selectable Filter (ISF)
-
-**Purpose**: Dynamically switch EQ curves based on input signal level with smooth crossfading. Two independent instances allow complex routing scenarios (e.g., ISF before Master EQ, ISF in parallel chains).
-
-**How it works**:
-1. Continuously measures input RMS energy (configurable window)
-2. Maps energy level → target preset index (highest threshold ≤ level)
-3. Smoothly slews `slewIndex` toward target at a constant per-sample step
-4. Blends output between adjacent presets (floor and ceil of `slewIndex`)
-5. Per-sample blend & pregain ramp eliminates frame-boundary clicks during transitions
-
-**Key constants (from include/config.h / isf.h)**
-
-- `ISF_MAX_PRESETS` = 10 (maximum presets per ISF instance)
-- `ISF_DEFAULT_RMS_MS` = 300 ms (default RMS averaging window)
-- `ISF_DEFAULT_SLEW_MS` = 500 ms (default time to slew one index step)
-- Lookahead buffer: up to 10 ms at 96 kHz (`ISF_LOOKAHEAD_MAX = 960` samples)
-
-**Global Configuration**
-
-| Parameter | Range | Default | Unit | Notes |
-|-----------|-------|---------|------|-------|
-| Num Presets | 1 to 10 | (module default) 1 if none loaded | - | Maximum is `ISF_MAX_PRESETS` (10). Module will initialize a single flat preset if no presets are provided by the controller |
-| RMS Window | 10 to 5000 | 300 | ms | Energy averaging window; longer = slower response |
-| Slew Time | 10 to 5000 | 500 | ms | Time to smoothly transition between adjacent preset indices |
-| Lookahead | 0 to 10 | 0 | ms | Feed-forward delay for RMS detector; helps anticipate transients |
-| Level Override | -60 to 0, or auto | auto | dB | Manual level for testing; `-9999` = use RMS detection (constant `ISF_OVERRIDE_AUTO`)
-
-**Per-Preset Parameters**
-
-Each preset contains:
-- **Threshold** (-96 to 0 dB): Activation level stored Q8.8 in firmware (e.g. -30 * 256). Presets must be sorted by threshold (ascending order).
-- **Pregain** (-72 to 18 dB): Volume adjustment applied before filtering (ramped per-sample during transition).
-- **Filter Bank** (up to 10 bands): Each band is an independent biquad filter.
-  - Enabled (on/off)
-  - Type (Peaking, Low-shelf, High-shelf, Low-pass, High-pass, Notch)
-  - Frequency (20 - 20000 Hz)
-  - Gain (-12 to 12 dB)
-  - Q (0.1 to 10.0)
-
-**Default initialization behavior**
-- If the ISF instance has zero presets when initialized, firmware creates a single flat preset with `threshold = -96 dB` and `pregain = 0` and sets `_numPresets = 1` so the module is safe by default.
-
-**Smooth Crossfading Algorithm**:
-```
-// Per frame:
-// slewIndex moves toward target at: (1 step / slewMs) per sample
-// indexA = floor(slewIndex)
-// indexB = ceil(slewIndex)
-// blend = fractional part of slewIndex  (0.0..1.0)
-
-// Per sample within frame:
-// t = sample_index / numSamples           // 0..1 across frame
-// blend_i = blendStart + t * (blendEnd - blendStart)  // ramped blend
-// pgLin_i = pgLinA_start + t * (pgLinA_end - pgLinA)  // ramped pregain
-// output[i] = (1 - blend_i) * pgLin_i * filterA(input[i])
-//           + blend_i * pgLinB_i * filterB(input[i])
-```
-
-**Why ISF avoids clicks during level-based switching**:
-1. **Per-sample blend ramp** (not per-frame constant): Eliminates amplitude steps at frame boundaries
-2. **Per-sample pregain interpolation**: Smooth level transitions, no amplitude jump
-3. **Always-warm filter state**: Both filterA and filterB continuously process, preventing stale transients when blend increases
-4. **Smart state promotion**: When `slewIndex` crosses an integer boundary, stateB (preparing the next preset) may be promoted to stateA to preserve continuity
-5. **Zero-init new states**: Newly entered presets start with zero state and warm up while their blend contribution is small
-
-**Use Cases**:
-1. **Loudness Compensation**: Low preset boost bass (+8dB @ 80Hz), high preset lift treble (+6dB @ 8kHz) to match loudness curves
-2. **Adaptive Tone Shaping**: Different EQ curves for speech (narrow bandwidths) vs music (wider, more aggressive)
-3. **Speaker Protection**: ISF ramps down all gains at high levels (e.g., a protection preset that reduces bass by -18dB)
-4. **Parallel Makeup**: ISF before main EQ for level-aware bass, then main EQ handles general tone shaping
-5. **Macro Control**: Bind ISF level override to a physical volume knob for manual preset selection
-
-**Implementation Notes**:
-- ISF instances are **fully independent**: each has its own RMS detector, slew state, lookahead buffer, and filter banks.
-- **Preset atomicity**: Loading or updating presets is atomic from the audio thread's perspective; coefficients are recomputed and applied without audio interrupts.
-- **CPU cost**: Both filter banks run during transitions. In steady state (blend == 0 or 1) ISF runs only one preset processing path.
-- **Reporting & Commands**: The firmware exposes ISF-related commands and reporting opcodes (see `docs/protocol.md`) for remote configuration and telemetry.
+- Crossover: about the lowest frequency the speaker plays well.
+- Even mix: 0 % gives odd harmonics only, 100 % even ones only.
+- Fundamental cut is a high pass for the original bass. It spares small speakers what they cannot play.
+- On the way to the sub, put it after the low pass. An EQ that comes later removes the harmonics again.
 
 ---
 
 <a name="tiếng-việt"></a>
 
-## Hướng Dẫn Chỉnh Tham Số (Tiếng Việt)
+## Tham Số (Tiếng Việt)
 
-Tham chiếu đầy đủ cho 11 module DSP.
+Các bảng ở phần tiếng Anh cho biết tên trên bảng chỉnh, tên trong CLI, phạm vi và giá trị xuất xưởng của từng tham số. Phần này giải thích chúng làm gì. Cách chỉnh: [Hướng dẫn sử dụng](./usage-guide.md#tiếng-việt).
 
----
+- Khối thêm vào có tên `eq3`, `comp2`, `isf3`, `gain1`..., khối của đường sub là `sub.eq`, `sub.drc`...
+- Khi xuất xưởng, mọi hiệu ứng và cả ngõ ra sub đều tắt. Chỉ có các gain, Pre EQ và low pass của EQ sub là bật.
+- **Lookahead** làm trễ tiếng đúng bằng thời gian đã đặt, để hiệu ứng kịp phản ứng trước khi đỉnh tín hiệu đến. Đường sub được làm trễ theo.
 
-### [1] Pre Gain
+### [Gain](#gain)
 
-**Mục đích**: Chỉnh âm lượng đầu vào trước khi qua các hiệu ứng.
+- Pre Gain nằm trước các hiệu ứng, giảm nó khi EQ nâng nhiều.
+- Post Gain là khối cuối. Sau nó không có limiter, phần vượt mức tối đa sẽ bị cắt.
+- Mono đưa (L+R)/2 ra cả hai kênh.
+- Công tắc của Sub Gain bật và tắt ngõ ra sub. Phase invert dùng khi sub và loa chính triệt nhau quanh điểm cắt: chọn vị trí nào nghe nhiều bass hơn.
+- MM Gain là âm lượng trên màn hình, không có gì để chỉnh ở đây.
 
-| Tham Số | Phạm Vi | Mặc Định | Đơn Vị | Ghi Chú |
-|---------|---------|----------|--------|--------|
-| Gain | -60 đến 18 | 0 | dB | Mức tăng/giảm âm lượng đầu vào |
+### [EQ](#eq)
 
----
+- 10 band, Left/Right EQ có 10 band cho mỗi kênh. Q cao thì hẹp, Q thấp thì rộng.
+- Nên giảm Pregain một lượng xấp xỉ điểm cao nhất của đường cong để EQ không gây quá mức.
+- Bảng chỉnh chỉ hiện `lp1` và `hp1` khi band đã có loại đó, muốn dùng thì đặt bằng CLI.
+- Hai low pass với Q 0.541 và 1.307 tạo thành Butterworth bậc 4. Đó là giá trị xuất xưởng của EQ sub (`sub.eq`), ở 80 Hz.
+- Pre EQ là bass, mid, treble của màn hình: low shelf 80 Hz, peaking 1 kHz, high shelf 8 kHz. Gain đặt trên màn hình hoặc bằng CLI.
 
-### [2] Compander
+### [Dynamic EQ](#dynamic-eq)
 
-**Mục đích**: Bộ xử xử lý động cao cấp với tỷ lệ nén (trên ngưỡng) và mở rộng (dưới ngưỡng) riêng biệt. Sử dụng thuật toán envelope tracking bền vững giúp chuyển đổi âm lượng mượt mà.
+Hai EQ: **EQ Low** cho nhạc nhỏ, **EQ High** cho nhạc lớn. Dưới Low threshold thì EQ Low tác dụng hoàn toàn, tại Normal threshold thì không EQ nào tác dụng, trên High threshold thì EQ High tác dụng hoàn toàn. Ở giữa thì trộn dần.
 
----
+### [ISF](#isf)
 
-### [3] Exciter
+- Tối đa 10 đường EQ, mỗi đường cho một khoảng độ lớn. Khối đo mức tín hiệu (RMS window) rồi chuyển từ từ sang đường phù hợp (Slew time là thời gian cho mỗi bước).
+- Preset được chọn là preset có threshold cao nhất mà tín hiệu đạt tới.
+- **Override** đặt mức bằng tay để nghe thử một preset, không được lưu.
+- Giá trị xuất xưởng của ISF 1: nhạc càng nhỏ thì bass và presence càng nhiều.
 
-**Mục đích**: Thêm nội dung điều hòa tần số cao giúp âm thanh sáng hơn.
+### [Compander](#compander)
 
----
+- Ratio above làm phần lớn tiếng nhỏ lại. 1 = giữ nguyên.
+- Ratio below lớn hơn 1 làm phần nhỏ tiếng to lên (tối đa 36 dB, kể cả tiếng ồn), nhỏ hơn 1 làm phần đó nhỏ đi. 1 = giữ nguyên.
 
-### [4] Dynamic Bass
+### [DRC](#drc)
 
-**Mục đích**: Bass động 3-zone thích ứng với năng lượng để bảo vệ loa.
+- Compressor một, hai hoặc ba band. Nên đặt ở cuối đường tín hiệu để bảo vệ loa trước những gì các hiệu ứng phía trước nâng lên. Ratio cao và attack ngắn là gần với limiter nhất.
+- Khi có nhiều band, lookahead dài nhất dùng cho tất cả các band.
+- Bộ chia tần `q` để lại một chỗ lõm ở tần số cắt. `lr4` tách các band tốt nhất.
 
----
+### [Exciter](#exciter)
 
-### [5] Dynamic EQ
+Thêm hài âm phía trên Cutoff. Wet là lượng treble thêm vào. Dry dưới 100 % giảm vùng từ 250 Hz đến Cutoff. Dưới 250 Hz không thay đổi.
 
-**Mục đích**: Tự động chuyển đổi giữa 2 đường cong EQ tùy vào âm lượng.
+### [Dynamic Bass](#dynamic-bass)
 
----
+- Nâng bass, nâng nhiều hơn khi bass nhỏ và rút lại khi bass lớn. Các threshold tính theo mức của phần bass.
+- Dưới Boost threshold có thêm bass, tại Neutral threshold chỉ còn Gain boost, trên Clip threshold phần bass thấp nhất bị ghìm lại.
+- Boost enhanced thêm một đỉnh rộng tại Cutoff.
+- Clip attack: rút lại nhanh hay chậm. Clip release: nâng trở lại nhanh hay chậm.
 
-### [6] EQ1 & [7] EQ2
+### [Virtual Bass](#virtual-bass)
 
-**Mục đích**: 2 bộ EQ tham số 10 dải hoàn toàn riêng biệt.
-
----
-
-### [8] Left/Right EQ
-
-**Mục đích**: Chỉnh EQ riêng lẻ cho 2 kênh Left & Right (phù hợp cho loa 1.1 hoặc không gian không đối xứng).
-
----
-
-### [9] Multi-band DRC (Nén Đa Băng Tần)
-
-**Mục đích**: Bộ nén động đa băng tần chuyên nghiệp. Giúp kiểm soát âm lượng các dải tần độc lập (Bass/Mid/Treble), tránh hiện tượng "pumping" khi có tiếng bass mạnh.
-
-**Chế độ hoạt động (Mode)**:
-- `Full Band`: Nén toàn dải (1 băng tần).
-- `2 Band / 3 Band`: Chia tín hiệu thành các dải Bass/High hoặc Bass/Mid/High để xử lý riêng.
-- `Mode + Full`: Kết hợp nén từng dải sau đó nén tổng thể (Series Compression).
-
-**Bộ lọc phân tần (Crossover)**:
-- Hỗ trợ các kiểu lọc chuyên dụng: `Linkwitz-Riley` (đặc tuyến phẳng tại điểm cắt) và `Butterworth`.
-- Độ dốc lọc lên đến 24dB/octave giúp tách dải cực kỳ sạch sẽ.
-
-**Tham số từng băng tần**:
-- **Threshold**: Ngưỡng bắt đầu nén (dB).
-- **Ratio**: Tỷ lệ nén (ví dụ 4.00:1).
-- **Attack/Release**: Tốc độ phản ứng của bộ nén (ms).
-- **Pregain**: Bù/giảm âm lượng trước khi nén.
-
----
-
-### [10] Post Gain
-
-**Mục đích**: Điều chỉnh âm lượng tổng thể đầu ra (Master Volume).
-
-| Tham Số | Phạm Vi | Mặc Định | Đơn Vị | Ghi Chú |
-|---------|---------|----------|--------|--------|
-| Gain | -60 đến 18 | 0 | dB | Âm lượng đầu ra |
-
----
-
-### [11] Index Selectable Filter (ISF)
-
-**Mục đích**: Tự động chuyển đổi đường cong EQ dựa trên mức tín hiệu vào, kèm crossfade mượt mà giữa các preset. Hai instance hoàn toàn độc lập cho phép các cấu hình routing phức tạp (ví dụ ISF trước Master EQ hoặc chạy song song).
-
-**Cách hoạt động (tóm tắt)**:
-1. Liên tục đo năng lượng RMS của tín hiệu vào (cửa sổ có thể cấu hình)
-2. Ánh xạ mức năng lượng → chỉ số preset mục tiêu (chọn chỉ số có threshold lớn nhất ≤ level)
-3. `slewIndex` mượt mà tiến về mục tiêu với một bước cố định trên mỗi sample
-4. Blend đầu ra giữa hai preset kề nhau (floor/ceil của `slewIndex`)
-5. Per-sample blend và per-sample pregain ramp loại bỏ click khi chuyển đổi
-
-**Các hằng số chính (từ include/config.h / isf.h)**
-
-- `ISF_MAX_PRESETS` = 10 (số preset tối đa cho mỗi ISF)
-- `ISF_DEFAULT_RMS_MS` = 300 ms (mặc định cửa sổ trung bình RMS)
-- `ISF_DEFAULT_SLEW_MS` = 500 ms (mặc định thời gian để chuyển 1 bước index)
-- Lookahead: tối đa ~10 ms ở 96 kHz (`ISF_LOOKAHEAD_MAX = 960` samples)
-
-**Cấu hình toàn cục**
-
-| Tham số | Phạm vi | Mặc định | Đơn vị | Ghi chú |
-|---------|---------|----------|--------|--------|
-| Số Presets | 1 → 10 | (mặc định module) 1 nếu không có preset | - | Giới hạn bởi `ISF_MAX_PRESETS` (10). Nếu không có preset, firmware tạo 1 preset flat mặc định để an toàn |
-| RMS Window | 10 → 5000 | 300 | ms | Cửa sổ trung bình năng lượng; càng dài → phản hồi càng chậm |
-| Slew Time | 10 → 5000 | 500 | ms | Thời gian chuyển mượt giữa hai chỉ số kế tiếp |
-| Lookahead | 0 → 10 | 0 | ms | Độ trễ feed-forward cho detector, giúp phát hiện sớm các transient |
-| Level Override | -96 → 0, hoặc auto | auto | dB | Ghi chú: firmware dùng hằng số `ISF_OVERRIDE_AUTO` = -9999 để biểu thị chế độ tự động (dùng RMS)
-
-**Tham số mỗi preset**
-
-Mỗi preset gồm:
-- **Threshold** (định dạng Q8.8, tương đương -96 → 0 dB): Mức kích hoạt; preset phải được sắp xếp theo threshold tăng dần.
-- **Pregain** (-72 → 18 dB): Điều chỉnh trước khi lọc; được nội suy per-sample trong chuyển tiếp.
-- **Filter Bank** (tối đa 10 dải): mỗi dải là một biquad.
-  - Enabled (bật/tắt)
-  - Type (Peaking, Low-shelf, High-shelf, Low-pass, High-pass, Notch)
-  - Frequency (20 → 20000 Hz)
-  - Gain (-12 → 12 dB)
-  - Q (0.1 → 10.0)
-
-**Hành vi khởi tạo mặc định**
-- Nếu ISF được khởi tạo mà không có preset nào (_numPresets == 0), firmware tự tạo một preset flat mặc định với `threshold = -96 dB` và `pregain = 0`, và đặt `_numPresets = 1` để module an toàn theo mặc định.
-
-**Thuật toán crossfade (tóm tắt)**
-```
-// Mỗi frame:
-// slewIndex tiến về target với tốc độ: (1 step / slewMs) trên mỗi sample
-// indexA = floor(slewIndex)
-// indexB = ceil(slewIndex)
-// blend = phần thập phân của slewIndex (0.0 .. 1.0)
-
-// Mỗi sample trong frame:
-// t = sample_index / numSamples
-// blend_i = blendStart + t * (blendEnd - blendStart)   // blend được ramp per-sample
-// pgLin_i  = pgLinA_start + t * (pgLinA_end - pgLinA) // pregain nội suy per-sample
-// output[i] = (1 - blend_i) * pgLin_i * filterA(x[i]) + blend_i * pgLinB_i * filterB(x[i])
-```
-
-**Tại sao ISF tránh được click**
-1. Nội suy blend per-sample (không phải hằng số per-frame) → loại bỏ bước nhảy biên độ giữa các frame.
-2. Nội suy pregain per-sample → không có nhảy về mức âm lượng.
-3. Cả hai bộ lọc (A và B) luôn xử lý trong giai đoạn chuyển tiếp để giữ state "warm".
-4. Khi vượt ranh số nguyên, firmware có cơ chế promote state để giữ continuity giữa preset.
-5. Preset mới bắt đầu bằng state = 0 và sẽ warm up khi blend còn nhỏ, tránh transient lớn.
-
-**Tình huống sử dụng**
-- Loudness compensation: preset thấp boost bass, preset cao lift treble để phù hợp cảm nhận âm lượng.
-- Adaptive tone: dùng preset khác cho speech vs music.
-- Bảo vệ loa: preset bảo vệ giảm gain tại mức cao.
-- Routing song song: ISF trước main EQ để xử lý bass theo mức.
-- Điều khiển macro: gắn level-override với núm volume vật lý để chọn preset thủ công.
-
-**Ghi chú triển khai**
-- ISF là module độc lập: mỗi instance có detector, slew state, lookahead buffer và filter banks riêng.
-- Tải/ cập nhật preset là nguyên tử từ góc nhìn audio thread — hệ số được tính trước rồi copy vào cấu trúc preset.
-- Về CPU: cả hai filter banks chỉ chạy đồng thời khi đang chuyển tiếp; ở trạng thái ổn định chỉ chạy một path.
-- Firmware cung cấp các lệnh cấu hình và báo cáo ISF (xem `docs/protocol.md`) để điều khiển từ xa và thu thập telemetry.
+- Thêm hài âm của các nốt thấp nhất, tai nghe ra nốt thấp dù loa không phát được nốt đó.
+- Crossover: khoảng tần số thấp nhất mà loa còn phát tốt.
+- Even mix: 0 % chỉ có hài lẻ, 100 % chỉ có hài chẵn.
+- Fundamental cut là high pass cho phần bass gốc, giúp loa nhỏ khỏi phải phát những gì nó không phát được.
+- Trên đường sub, đặt khối này sau low pass. EQ nằm phía sau nó sẽ lọc mất hài âm.

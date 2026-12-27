@@ -26,7 +26,7 @@ void Encoder::init(uint8_t pinA, uint8_t pinB, uint8_t sw) {
     attachInterrupt(digitalPinToInterrupt(pinB), checkPosition, CHANGE);
 }
 
-void Encoder::poll(EncoderEvent* event) {
+void Encoder::poll(EncoderEvent* event, bool wantDouble) {
     // ── Rotary position tracking ──────────────────────────────────────────────
     static int           lastPos             = 0;
     static int           posDifference       = 0;
@@ -76,6 +76,8 @@ void Encoder::poll(EncoderEvent* event) {
         if (!pressed) {
             // Released — decide single vs first-of-double
             unsigned long holdDur = now - _btnPressMs;
+            if (holdDur < DEBOUNCE_MS) break;   // contact bounce, not a release
+            _btnReleaseMs = now;
             if (holdDur >= HOLD5_MS) {
                 // Hold-5 fires on release (we already fired it while held, see below)
                 // No-op here: event was already queued while pressed
@@ -85,10 +87,12 @@ void Encoder::poll(EncoderEvent* event) {
                     _pendingBtn = EncoderEvent::SW_HOLD3;
                     _holdFired  = true;
                 }
-            } else {
+            } else if (wantDouble) {
                 // Normal release — wait to see if double-click follows
                 _btnState      = BtnState::WAIT_DCLICK;
-                _btnReleaseMs  = now;
+                _pendingBtn    = EncoderEvent::SW_RELEASE;
+            } else {
+                _pendingBtn    = EncoderEvent::SW;
             }
             if (_btnState == BtnState::PRESSED) _btnState = BtnState::IDLE;
         } else {
@@ -106,13 +110,19 @@ void Encoder::poll(EncoderEvent* event) {
         if (pressed && (now - _btnReleaseMs >= DEBOUNCE_MS)) {
             // Second press arrived → double click
             _pendingBtn = EncoderEvent::SW_DOUBLE;
-            _btnState   = BtnState::IDLE;
-            // Wait for release (ignore it)
-            while (digitalRead(_sw) == LOW) { /* busy-wait short release */ }
+            _btnState   = BtnState::WAIT_RELEASE;
+            _btnPressMs = now;
         } else if (now - _btnReleaseMs >= DCLICK_WINDOW_MS) {
             // Window expired — confirm single click
             _pendingBtn = EncoderEvent::SW;
             _btnState   = BtnState::IDLE;
+        }
+        break;
+
+    case BtnState::WAIT_RELEASE:
+        if (!pressed && now - _btnPressMs >= DEBOUNCE_MS) {
+            _btnReleaseMs = now;
+            _btnState     = BtnState::IDLE;
         }
         break;
     }

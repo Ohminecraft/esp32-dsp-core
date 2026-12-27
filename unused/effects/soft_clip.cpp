@@ -31,8 +31,9 @@ void SoftClipper::init(int32_t sampleRate, int32_t numChannels) {
 void IRAM_ATTR SoftClipper::process(float* __restrict samples, size_t numSamples) {
     if (!_enabled) return;
 
-    const float thr    = _threshold;
-    const float invThr = _invHeadroom; // tái dùng, đổi tên sau
+    const float thr         = _threshold;
+    const float headroom    = _headroom;
+    const float invHeadroom = _invHeadroom;
     const size_t total = numSamples * _numChannels;
 
     for (size_t i = 0; i < total; i++) {
@@ -40,7 +41,7 @@ void IRAM_ATTR SoftClipper::process(float* __restrict samples, size_t numSamples
         float ax = x < 0.0f ? -x : x;
 
         if (ax > thr) {
-            float y    = thr * tanhf(ax / thr);
+            float y    = thr + headroom * tanhf((ax - thr) * invHeadroom);
             samples[i] = x < 0.0f ? -y : y;
         }
     }
@@ -56,10 +57,9 @@ void SoftClipper::setThreshold(int32_t db_001) {
     float db   = (float)db_001 / 100.0f;
     _threshold = db_to_linear_gain(db);
 
-    if (_threshold > 1.0f) _threshold = 1.0f;
+    if (_threshold > 0.999f) _threshold = 0.999f;   // headroom không được bằng 0
     if (_threshold < 1e-4f) _threshold = 1e-4f;
 
-    // invHeadroom tái dụng làm 1/threshold cho tanhf
-    _headroom    = _threshold;         // không dùng nữa nhưng giữ consistent
-    _invHeadroom = 1.0f / _threshold;  // dùng trong process()
+    _headroom    = 1.0f - _threshold;
+    _invHeadroom = 1.0f / _headroom;
 }

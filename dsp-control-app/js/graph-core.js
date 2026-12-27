@@ -3,10 +3,11 @@
  * @brief The effect graph on the app's side: block names, transfer format (src/control/graph_cmd.h, dsp_graph.h) and edits.
  *        No DOM. Whether a graph is allowed is decided by the device alone; it answers with an error and a block.
  *
- * Graph: { nodes: [{ id, kind, x, y, num }], wires: [{ src, dst, pin, invert, gain }] }
+ * Graph: { nodes: [{ id, kind, x, y, num, flip }], wires: [{ src, dst, pin, invert, gain }] }
  *   id:   address of the block in every command. Built-in blocks have their MODULE.* ID, added ones a free one from 0x20 on.
  *   kind: what it does, graphCore.TYPE.* or KIND.*
- *   num:  the 3 of "eq3"; 0 for built-in blocks
+ *   num:  the 3 of "eq3", up to 63; 0 for built-in blocks
+ *   flip: which way it is turned in the drawing, see sides() in schem-core.js; 0 or undefined: not
  */
 
 import { CMD, MODULE, buildFrame } from './protocol.js';
@@ -15,7 +16,7 @@ export const graphCore = (() => {
 const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84 };
 const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, VIRTUAL_BASS: 6, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10 };
 const VERSION = 2, FRAME_DATA = 60;
-const MAX_NODES = 48, MAX_WIRES = 64;
+const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63;
 const ADDED = 0x20, PORT = 0x80, MONO_ID = 0x83;        // first ID of added blocks, of ports, of the Mono blocks
 const COLUMN = 10, ROW = 4;                             // spacing of blocks in the drawing
 
@@ -94,7 +95,7 @@ function find(g, name) {
 function meaningOf(name) {
     const s = ALIASES[name] || name, id = PORTS[s] ?? BUILT_IN[s];
     const m = s.match(/^([a-z]+)([1-9]\d{0,2})?$/), t = m && TYPES[m[1]], num = m && m[2] ? Number(m[2]) : undefined;
-    const type = t && !(num < t[1] || num > 255) && { kind: t[0], first: t[1], num };
+    const type = t && !(num < t[1] || num > MAX_NUM) && { kind: t[0], first: t[1], num };
     return id !== undefined || type ? { id, ...type } : undefined;
 }
 
@@ -112,7 +113,7 @@ function crc16(b) {                             // CRC-16/CCITT without the CRC 
 
 function pack(g) {
     const b = [VERSION, g.nodes.length, g.wires.length, 0, 0, 0, 0, 0];
-    for (const n of g.nodes) b.push(n.id, n.kind, n.x, n.y, n.num);
+    for (const n of g.nodes) b.push(n.id, n.kind, n.x, n.y, n.num | n.flip << 6);
     for (const w of g.wires) {
         const q = Math.round(w.gain * 256) & 0xFFFF;
         b.push(w.src, w.dst, w.pin | (w.invert ? 0x80 : 0), q & 0xFF, q >> 8);
@@ -128,7 +129,7 @@ function unpack(b) {
     if (crc16(b) !== (b[6] | (b[7] << 8))) return null;
     const g = { nodes: [], wires: [] };
     let o = 8;
-    for (let i = 0; i < b[1]; i++, o += 5) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3], num: b[o + 4] });
+    for (let i = 0; i < b[1]; i++, o += 5) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3], num: b[o + 4] & MAX_NUM, flip: b[o + 4] >> 6 });
     for (let i = 0; i < b[2]; i++, o += 5)
         g.wires.push({ src: b[o], dst: b[o + 1], pin: b[o + 2] & 0x7F, invert: b[o + 2] >> 7, gain: (((b[o + 3] | (b[o + 4] << 8)) << 16) >> 16) / 256 });
     return g;
@@ -161,11 +162,11 @@ function createReceiver() {
 const same = (a, b) => !!a && !!b && pack(a).join() === pack(b).join();
 const clone = (g) => ({ nodes: g.nodes.map(n => ({ ...n })), wires: g.wires.map(w => ({ ...w })) });
 
-/** Text for an ACK [1][GraphError][node ID]. */
-function errorText(g, ack) {
+/** Text for an ACK [1][GraphError][node ID]. label(g, id): what the blocks are called in it. */
+function errorText(g, ack, label = nameOf) {
     const make = ERRORS[ack[1]];
     if (!make) return `error ${ack[1] ?? '?'}`;
-    return make(ack[2] === 0xFF || ack[2] === undefined ? 'a block' : nameOf(g, ack[2]));
+    return make(ack[2] === 0xFF || ack[2] === undefined ? 'a block' : label(g, ack[2]));
 }
 
 // ─── Edits: change `g`, return nothing, throw an Error with a readable text ──
@@ -228,7 +229,7 @@ function insert(g, node, before) {
         if (d.kind === KIND.IN) refuse(`${before} has no input`);
         const w = inputOf(g, d.id);
         if (!w) refuse(`nothing is connected to ${before}`);
-        Object.assign(node, { x: d.x, y: d.y });
+        Object.assign(node, { x: d.x, y: d.y, flip: node.flip ?? d.flip });
         g.nodes.forEach(n => { if (n.x === node.x && n.y >= node.y) n.y = Math.min(255, n.y + ROW); });
         g.wires.push({ ...w, src: node.id });    // new -> before keeps pin and gain of the old wire
         Object.assign(w, { dst: node.id, pin: 0, invert: 0, gain: 0 });
@@ -259,7 +260,8 @@ function remove(g, name) {
     g.wires = g.wires.filter(v => v.dst !== n.id && (w || v.src !== n.id));
     g.wires.forEach(v => { if (v.src === n.id) v.src = w.src; });
     g.nodes = g.nodes.filter(b => b !== n);
-    g.nodes.forEach(b => { if (b.x === n.x && b.y > n.y) b.y = Math.max(0, b.y - ROW); });
+    const below = g.nodes.filter(b => b.x === n.x && b.y > n.y), by = Math.min(ROW, ...below.map(b => b.y - n.y));
+    below.forEach(b => { b.y -= by; });
 }
 
 // ─── Text ────────────────────────────────────────────────────────────────────
@@ -299,6 +301,6 @@ const blockNames = (g) => g.nodes.map(n => nameOf(g, n.id));
 const addNames = (g) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(k => !TYPES[k] && !g.nodes.some(n => n.id === BUILT_IN[k]))]
     .filter(k => hasSub(g) || !ofSub(k));
 
-return { TYPE, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
+return { KIND, TYPE, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
          connect, cut, add, move, remove, describe, blockNames, addNames };
 })();

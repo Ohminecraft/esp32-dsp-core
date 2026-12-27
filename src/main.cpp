@@ -149,12 +149,13 @@ static void parkAudioTask() {
 }
 
 static void reinitPipeline(uint32_t newRateHz) {
+    while (g_inNvsSaving) vTaskDelay(1);    // a preset is being saved: wait, a new rate is reported only once
     parkAudioTask();                // fades out first, so the mute pin does not cut into the signal
     g_system.setClock(false);       // muted (if enabled) while the audio is stopped
     g_system.updateMute();
 
     bool rateChanged = false;
-    if (newRateHz > 0 && newRateHz != g_lastReinitSampleRate && !g_inNvsSaving) { // Prevent Click sound when save saving preset
+    if (newRateHz > 0 && newRateHz != g_lastReinitSampleRate) {
         rateChanged = g_lastReinitSampleRate != 0;      // the first clock after boot is not a change
         g_lastReinitSampleRate = newRateHz;
         g_audioIO.reinit(newRateHz);
@@ -317,6 +318,7 @@ void IRAM_ATTR audioTask(void* param) {
 // ============================================================================
 
 volatile uint16_t s_cpu_usage = 0;
+volatile uint16_t s_coreLoad[2] = { CORE_NOT_USED, CORE_NOT_USED };
 volatile uint8_t  s_heapPct = 0;
 volatile uint32_t s_fs = 0;
 
@@ -439,7 +441,7 @@ void IRAM_ATTR controlTask(void* param) {
             g_paramCtrl.handleCommand(g_uart.getCommand());
         }
         #ifdef USING_AT_COMMAND_FOR_BT
-        BtAt::poll(g_uart);           // BT module -> app log (BT Passthrough tab)
+        BtAt::poll(g_uart);           // BT module -> CLI of the app
         #endif
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
         {   // blocks that were removed from the graph: delete them once the audio task has let go of them
@@ -448,11 +450,10 @@ void IRAM_ATTR controlTask(void* param) {
         }
         logStreamPoll(g_uart, g_pipeline, g_isclockabsent ? 0 : (uint32_t)g_currentSampleRate);   // Debug tab
 
-        if (g_usingWifi && g_webServer.isWsConnected()) {
-            // Web server housekeeping
-            g_webServer.loop();
-            g_wifiMgr.loop();
+        if (g_usingWifi) {
+            g_wifiMgr.loop();             // also without an app: it falls back to AP mode when the saved network is not there
             g_paramCtrl.pollWifiStatus();
+            if (g_webServer.isWsConnected()) g_webServer.loop();    // Web server housekeeping
         }
 
         // Push WiFi status if connection state changes (e.g., STA connected or fell back to AP)
@@ -537,6 +538,17 @@ void IRAM_ATTR controlTask(void* param) {
 
             s_cpu_usage = (uint16_t)(s_usage * 10.0f);
 
+            uint16_t core0 = CORE_NOT_USED, core1 = s_cpu_usage;
+            #if DSP_DUAL_CORE
+            if (g_split.active() && g_system.dualCore() && !g_isclockabsent) {
+                auto load = [budgetUs](uint32_t us) { return (uint16_t)fminf((float)us / budgetUs * 1000.0f, 9999.0f); };
+                core0 = load(g_split.stageAUs());
+                core1 = load(g_split.stageBUs());
+            }
+            #endif
+            s_coreLoad[0] = core0;
+            s_coreLoad[1] = core1;
+
             s_heapPct = (uint8_t)((float)ESP.getFreeHeap() / ESP.getHeapSize() * 100.0f);
         }
 
@@ -615,7 +627,7 @@ void IRAM_ATTR displayTask(void* param) {
     while (true) {
 
         EncoderEvent ev;
-        g_encoder.poll(&ev);
+        g_encoder.poll(&ev, g_display.usesDoubleClick());
         g_display.update(ev);
 
         vTaskDelay(1);

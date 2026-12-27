@@ -185,11 +185,12 @@ enum class EncoderEvent : int8_t {
     NONE      = 0,
     CW        = +1,
     CCW       = -1,
-    SW        = 2,   // single click (confirmed on release)
-    SW_DOUBLE = 3,   // double click  (< 350 ms between presses)
+    SW        = 2,   // single click (see encoder.h)
+    SW_DOUBLE = 3,   // double click, only where usesDoubleClick()
     SW_HOLD3  = 4,   // hold ≥ 3 s   → go to DSP list / back to main
     SW_HOLD5  = 5,   // hold ≥ 5 s   → power off
     SW_PRESS  = 6,   // button went down (not debounce-confirmed) — for immediate arm
+    SW_RELEASE = 7,  // button went up, SW or SW_DOUBLE follows — for immediate disarm
 };
 
 // ─── Animation system ─────────────────────────────────────────────────────────
@@ -311,6 +312,9 @@ public:
      * Handles encoder input, auto-confirm timeout, and redraws dirty regions.
      */
     void update(EncoderEvent enc);
+
+    /** Does a double click do something at the focused place? Elsewhere a single click need not wait for a second one. */
+    bool usesDoubleClick() const;
 
     /**
      * Inject live stats (called from controlTask ~500ms interval).

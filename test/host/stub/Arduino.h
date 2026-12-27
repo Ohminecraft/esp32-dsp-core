@@ -25,8 +25,13 @@ inline uint32_t millis() { return micros() / 1000u; }
 #define LOW 0
 #define HIGH 1
 #define OUTPUT 3
+#define INPUT_PULLUP 5
+#define CHANGE 3
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t level);
+int digitalRead(uint8_t pin);
+#define digitalPinToInterrupt(pin) (pin)
+inline void attachInterrupt(uint8_t, void (*)(), int) {}
 struct Print { size_t write(const uint8_t*, size_t n) { return n; } };
 struct String : std::string {
     String(const std::string& s) : std::string(s) {}

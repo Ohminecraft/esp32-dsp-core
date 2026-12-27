@@ -55,7 +55,7 @@ uint8_t DspWebServer::getClientCount() const {
 }
 
 bool DspWebServer::isWsConnected() const {
-    return _isWsConnected;
+    return _wsClients > 0;
 }
 
 // ── private: WebSocket setup ──────────────────────────────────────────────────
@@ -74,12 +74,12 @@ void DspWebServer::_onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* clie
         case WS_EVT_CONNECT:
             LOG_INFO(TAG, "WS client #%lu connected from %s",
                      client->id(), client->remoteIP().toString().c_str());
-            _isWsConnected = true;
+            _wsClients++;
             break;
 
         case WS_EVT_DISCONNECT:
             LOG_INFO(TAG, "WS client #%lu disconnected", client->id());
-            _isWsConnected = false;
+            _wsClients--;
             break;
 
         case WS_EVT_DATA: {
@@ -120,7 +120,7 @@ void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
     uint16_t dataLen  = (uint16_t)data[4] | ((uint16_t)data[5] << 8);
 
     // Validate total length
-    if (len != (size_t)(7 + dataLen)) return;
+    if (dataLen > UART_MAX_DATA_LEN || len != (size_t)(7 + dataLen)) return;
 
     // Validate CRC8 (XOR of cmd..data bytes)
     uint8_t crc = 0;
@@ -136,7 +136,7 @@ void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
     wsCmd.moduleId = moduleId;
     wsCmd.dataLen  = dataLen;
     wsCmd.valid    = true;
-    if (dataLen > 0 && dataLen <= UART_MAX_DATA_LEN) {
+    if (dataLen > 0) {
         memcpy(wsCmd.data, &data[6], dataLen);
     }
 

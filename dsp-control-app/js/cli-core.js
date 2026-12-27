@@ -7,18 +7,19 @@
  * keeps its own copy of what the device REPORTED (real units), and after a change it reads the state again.
  *
  *   get [<group|path>]                 set <path> <value>          set <group> key=value key=value ...
- *   enable|disable <module>            save <1-5>   load <1-5>     chain [sub] [set a,b,c | move <m> <pos|up|down>]
+ *   enable|disable <module>            save <1-5>   load <1-5>
  *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> |
  *          apply | revert | factory]
- *   sys   wifi on|off   reboot         help [<group>|set]          log on|off   prof on|off   clear
+ *   atcmd <AT command>                 sys   wifi on|off   reboot   help [<group>|set]   log on|off   prof on|off   clear
  */
 
 import {
     CMD, MODULE, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds,
-    buildSetIsfPreset, buildSetIsfBandParams, buildSetIsfConfig, buildSetChainOrder,
-    buildEnableModule, buildDisableModule, floatToLE, leToFloat
+    buildSetIsfPreset, buildSetIsfBandParams, buildSetIsfConfig,
+    buildEnableModule, buildDisableModule, buildBtAtSend, buildBtAtProbe, floatToLE, leToFloat
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
+import { blockModel } from './block-model.js';
 
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
@@ -28,7 +29,10 @@ const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6
 
 const EQ_TYPE_NAMES = ['pk', 'ls', 'hs', 'lp', 'hp', 'bp', 'notch', 'lp1', 'hp1'];
 const NUM_BANDS = 10, NUM_PRESETS = 10;
+const { emptyBand, emptyEq } = blockModel;
 const ISF_AUTO = -9999;
+const AT_FRAME = 64, AT_LINE = 1024;        // bytes in one frame to the Bluetooth module, and in a line from it before it is shown anyway
+const AT_IDLE_MS = 150, AT_REPLY_MS = 2000;
 
 // ─── Parameter specs ─────────────────────────────────────────────────────────
 // num(min,max,unit) | int(min,max,unit) | flag() | pick([...names])
@@ -121,8 +125,8 @@ const GROUPS = {
     dynbass:   { kind: 'flat', mod: MODULE.DYNAMIC_BASS, params: DYNBASS_PARAMS, title: 'Dynamic Bass' },
     vbass:     { kind: 'flat', mod: MODULE.VIRTUAL_BASS, params: VBASS_PARAMS, title: 'Virtual Bass' },
     dyneq:     { kind: 'dyneq', mod: MODULE.DYNAMIC_EQ, title: 'Dynamic EQ' },
-    isf1:      { kind: 'isf', mod: MODULE.ISF_1, which: 'isf1', title: 'ISF 1' },
-    isf2:      { kind: 'isf', mod: MODULE.ISF_2, which: 'isf2', title: 'ISF 2' },
+    isf1:      { kind: 'isf', mod: MODULE.ISF_1, title: 'ISF 1' },
+    isf2:      { kind: 'isf', mod: MODULE.ISF_2, title: 'ISF 2' },
     eq1:       { kind: 'eq', mod: MODULE.EQ_DSP_1, title: 'Parametric EQ 1' },
     eq2:       { kind: 'eq', mod: MODULE.EQ_DSP_2, title: 'Parametric EQ 2' },
     lreq:      { kind: 'lr', mod: MODULE.LEFTRIGHT_EQ, title: 'Left/Right EQ' },
@@ -138,7 +142,7 @@ const GROUPS = {
     'sub.eq':      { kind: 'eq', mod: MODULE.SUB_EQ, sub: true, title: 'Sub EQ' },
     'sub.dyneq':   { kind: 'dyneq', mod: MODULE.SUB_DYNAMIC_EQ, sub: true, title: 'Sub Dynamic EQ' },
     'sub.drc':     { kind: 'drc', mod: MODULE.SUB_DRC, sub: true, title: 'Sub DRC' },
-    'sub.isf':     { kind: 'isf', mod: MODULE.ISF_2, which: 'isf2', sub: true, title: 'Sub ISF (ISF 2)' },
+    'sub.isf':     { kind: 'isf', mod: MODULE.ISF_2, sub: true, title: 'Sub ISF (ISF 2)' },
 
     sys:       { kind: 'sys', title: 'System settings' }
 };
@@ -168,19 +172,6 @@ function eqOf(name, g, rest) {
     const at = g.kind === 'eq' ? { prefix: name, rest } : { prefix: `${name}.${rest[0]}`, rest: rest.slice(1) };
     return { ...at, side, key: `${g.mod}:${side}` };
 }
-
-// Names used in the chain commands, per chain
-const CHAIN_IDS = {
-    main: { comp: MODULE.COMPANDER, exciter: MODULE.EXCITER, dynbass: MODULE.DYNAMIC_BASS, vbass: MODULE.VIRTUAL_BASS,
-            dyneq: MODULE.DYNAMIC_EQ, isf1: MODULE.ISF_1, isf2: MODULE.ISF_2, eq1: MODULE.EQ_DSP_1, eq2: MODULE.EQ_DSP_2,
-            lreq: MODULE.LEFTRIGHT_EQ, drc: MODULE.DRC },
-    sub:  { dynbass: MODULE.SUB_DYNAMIC_BASS, vbass: MODULE.SUB_VIRTUAL_BASS, eq: MODULE.SUB_EQ,
-            dyneq: MODULE.SUB_DYNAMIC_EQ, isf: MODULE.ISF_2, drc: MODULE.SUB_DRC }
-};
-const chainName = (chain, id) =>
-    Object.keys(CHAIN_IDS[chain]).find(k => CHAIN_IDS[chain][k] === id) ||
-    ({ [MODULE.PRE_EQ]: 'pre_eq', [MODULE.PRE_GAIN]: 'pre_gain', [MODULE.POST_GAIN]: 'post_gain',
-       [MODULE.MMPARAMGAIN]: 'menu_gain', [MODULE.SUB_GAIN]: 'sub' })[id] || `0x${id.toString(16)}`;
 
 // Bit in the main enable mask (DspPipeline::getEnableMask) / in the sub mask
 const MASK_BIT = {
@@ -242,8 +233,6 @@ function formatValue(spec, v) {
     return `${fmtNum(v)}${spec.unit ? ' ' + spec.unit : ''}`;
 }
 
-const emptyBand = () => ({ enabled: 0, type: 0, freq: 1000, gain: 0, q: 0.707 });
-const emptyEq = () => ({ pregain: 0, bands: [] });
 // A band the device never had reports 0 Hz / q 0: switching it on must not design a filter from that
 const usable = (b) => {
     if (b.enabled && !(b.freq >= 20)) b.freq = 1000;
@@ -251,142 +240,42 @@ const usable = (b) => {
     return b;
 };
 
-// ─── Model of what the device reported ───────────────────────────────────────
-
-function emptyModel() {
-    return {
-        flat: {},           // flat[mod][paramId] = value (as reported)
-        eq: {},             // eq[key] = { pregain, bands[] }      key: `${mod}:${'m'|'r'|'lo'|'hi'}`
-        dyneq: {},          // dyneq[mod] = { low_thr, ... }
-        drcG: {},           // drc globals, per module
-        drcB: {},           // drcB[mod][band] = { threshold, ... }
-        isf: { [MODULE.ISF_1]: { presets: [] }, [MODULE.ISF_2]: { presets: [] } },
-        mask: null, subMask: null, preset: null,
-        chain: { main: null, sub: null },
-        graph: null, graphRx: graphCore.createReceiver(),
-        blocks: {},         // blocks[mod] = { on, runs, load in % of one core }: every effect of the graph
-        sys: {}
-    };
-}
-
-const isDrc = (model, mod) => mod === MODULE.DRC || mod === MODULE.SUB_DRC ||
-    !!model.graph?.nodes.some(n => n.id === mod && n.kind === TYPE.DRC);        // added: the graph comes first
-
-function updateModel(model, frame) {
-    const d = frame.data, mod = frame.moduleId;
-    const f = (o) => leToFloat(d, o);
-    const isf = (id) => (model.isf[id] ||= { presets: [] });
-    switch (frame.cmd) {
-        case CMD.SET_PARAM: {
-            if (d.length < 5) return;
-            const p = d[0], v = f(1);
-            if (isDrc(model, mod)) {
-                // report layout: 0 mode, 1 xover, 2 fc1, 3 Q(LP) Q6.10, 4 fc2, 5 Q(HP) Q6.10, 0x20.. bands
-                if (p >= 0x20 && p <= 0x3F) {
-                    const bands = (model.drcB[mod] ||= []);
-                    const band = (bands[(p - 0x20) >> 3] ||= {});
-                    const key = Object.keys(DRC_BAND_PARAMS)[(p - 0x20) & 7];
-                    if (key) band[key] = v;         // reported in real units (ratio too)
-                } else {
-                    const g = (model.drcG[mod] ||= {});
-                    const key = ['mode', 'xover', 'fc1', 'q_lp', 'fc2', 'q_hp'][p];
-                    if (key) g[key] = (p === 3 || p === 5) ? v / 1024 : v;
-                }
-            } else {
-                (model.flat[mod] ||= {})[p] = v;
-            }
-            return;
-        }
-        case CMD.SET_EQ_BAND:
-        case CMD.SET_DYNEQ_LOW_BAND:
-        case CMD.SET_DYNEQ_HIGH_BAND: {
-            if (d.length < 19) return;
-            let idx = d[4], side = 'm';
-            if (frame.cmd === CMD.SET_DYNEQ_LOW_BAND) side = 'lo';
-            else if (frame.cmd === CMD.SET_DYNEQ_HIGH_BAND) side = 'hi';
-            else if (idx & 0x80) { side = 'r'; idx &= 0x7F; }
-            const eq = (model.eq[`${mod}:${side}`] ||= emptyEq());
-            eq.pregain = f(0);
-            eq.bands[idx] = { enabled: d[5] ? 1 : 0, type: d[6], freq: f(7), gain: f(11), q: f(15) };
-            return;
-        }
-        case CMD.SET_DYNEQ_THRESH:
-            if (d.length >= 24) model.dyneq[mod] = { low_thr: f(0), normal_thr: f(4), high_thr: f(8),
-                                                     attack: f(12), release: f(16), lookahead: f(20) };
-            return;
-        case CMD.REPORT_ISF_CONFIG:
-            if (d.length >= 13) Object.assign(isf(mod), { rms: f(1), slew: f(5), lookahead: f(9) });
-            return;
-        case CMD.REPORT_ISF:
-            if (d.length >= 16) Object.assign(isf([MODULE.ISF_1, MODULE.ISF_2][d[0]] ?? d[0]), { presetsCount: d[15], lookahead: f(9) });
-            return;
-        case CMD.REPORT_ISF_PRESET:
-            if (d.length >= 9) Object.assign(isf(mod).presets[d[0]] ||= { bands: [] }, { threshold: f(1), pregain: f(5) });
-            return;
-        case CMD.REPORT_ISF_BAND_PER_PRESET:
-            if (d.length >= 16)
-                (isf(mod).presets[d[0]] ||= { bands: [] }).bands[d[1]] = { enabled: d[2] ? 1 : 0, type: d[3], freq: f(4), gain: f(8), q: f(12) };
-            return;
-        case CMD.REPORT_ENABLE_MASK:
-            if (mod === MODULE.SUB_GAIN && d.length === 1) model.subMask = d[0];
-            else if (d.length >= 2) model.mask = d[0] | (d[1] << 8);
-            return;
-        case CMD.CURRENT_PRESET_INDEX:
-            if (d.length >= 1) model.preset = d[0];
-            return;
-        case CMD.REPORT_CHAIN_ORDER:
-            if (d.length >= 2) model.chain[mod === MODULE.SUB_GAIN ? 'sub' : 'main'] =
-                { head: d[0], tail: d[1], ids: Array.from(d).slice(2) };     // no IDs: the graph is not two plain chains
-            return;
-        case CMD.REPORT_GRAPH:
-            model.graph = model.graphRx.push(d) || model.graph;
-            return;
-        case CMD.REPORT_BLOCKS:
-            for (let o = 2; o + 5 <= d.length; o += 5)
-                model.blocks[d[o]] = { on: d[o + 2] & 1, runs: (d[o + 2] >> 1) & 1, load: (d[o + 3] | (d[o + 4] << 8)) / 10 };
-            return;
-        case CMD.SYS_REPORT:
-            if (d.length >= 5) model.sys[d[0]] = f(1);
-            return;
-        default:
-            return;
-    }
-}
-
-// Frames that only come as part of a state dump (REPORT_ISF also feeds the app's level meter)
+// Frames that only come as part of a state dump (REPORT_ISF also feeds the app's level meter, REPORT_BLOCKS the drawing)
 const DUMP_FRAMES = new Set([CMD.SET_PARAM, CMD.SET_EQ_BAND, CMD.SET_DYNEQ_LOW_BAND, CMD.SET_DYNEQ_HIGH_BAND, CMD.SET_DYNEQ_THRESH,
-                             CMD.REPORT_ISF_CONFIG, CMD.REPORT_ISF_PRESET, CMD.REPORT_ISF_BAND_PER_PRESET, CMD.REPORT_GRAPH, CMD.REPORT_BLOCKS]);
+                             CMD.REPORT_ISF_CONFIG, CMD.REPORT_ISF_PRESET, CMD.REPORT_ISF_BAND_PER_PRESET, CMD.REPORT_GRAPH]);
 
 // ─── The CLI ─────────────────────────────────────────────────────────────────
 
 /**
  * @param io.send(frame)            write one frame to the device
- * @param io.print(text, cls)       cls: '' | 'cli-ok' | 'cli-err' | 'cli-dim'
+ * @param io.print(text, cls)       cls: '' | 'cli-ok' | 'cli-err' | 'cli-dim' | 'cli-at' = from the Bluetooth module, at any time
  * @param io.connected()            boolean
  * @param io.transport()            'serial' | 'websocket'
- * @param io.requestSync(rebuild)   send GET_ALL_STATE; rebuild = true also redraws the app's controls
+ * @param io.requestSync()          send GET_ALL_STATE
  * @param io.loadPreset(i) / savePreset(i)      0-based, keep the app's preset buttons in step
- * @param io.getIsfOverride(which) / setIsfOverride(which, v)   the device does not report it
+ * @param io.isfOverrides          { module ID: dB } of the ISFs that have one; the device does not report it
  * @param io.log(on) / profile(on) / clear()
  */
 function createCli(io, opts = {}) {
     const timeoutMs = opts.timeoutMs ?? 3000;
-    let model = emptyModel();
+    let model = blockModel.empty();
     let waiter = null;          // state dump in progress: { resolve, sawPreset, load = started by a load command }
     let acks = null;            // collecting ACKs: { want, list, resolve, sys = those of module SYSTEM only }
     let lastDump = 0;           // when the last frame of a state dump came
     let queue = Promise.resolve();
     let pendingOv = {};         // ISF override given on the line being planned, by module ID
-    const addedOv = {};         // ISF override of added blocks, which the app does not know
+    const overrides = io.isfOverrides ?? {};
     let draft = null;           // edited graph that is not applied yet: { graph, base = the device's graph it started from }
 
     const print = (t, c = '') => io.print(t, c);
 
     function onFrame(frame) {
-        updateModel(model, frame);
+        blockModel.update(model, frame);
         if (DUMP_FRAMES.has(frame.cmd)) lastDump = Date.now();
+        if (frame.cmd === CMD.BT_AT_RX && frame.data[0] === 0) onAtBytes(frame.data.slice(1));
+        if (frame.cmd === CMD.REPORT_BT_AT) at.asked?.(frame.data[0] === 1);
         if (frame.cmd === CMD.REPORT_GRAPH && model.graph)
-            for (const id in addedOv) if (!model.graph.nodes.some(n => n.id === Number(id) && n.kind === TYPE.ISF)) delete addedOv[id];
+            for (const id in overrides) if (!model.graph.nodes.some(n => n.id === Number(id) && n.kind === TYPE.ISF)) delete overrides[id];
         const ack = frame.cmd === CMD.ACK_RESPONSE, sys = frame.moduleId === MODULE.SYSTEM;
         if (waiter) {
             if (frame.cmd === CMD.CURRENT_PRESET_INDEX) waiter.sawPreset = true;
@@ -415,12 +304,12 @@ function createCli(io, opts = {}) {
 
     /** Full state dump into a fresh model. true = complete, false = refused, undefined = no answer. */
     const dump = (request, load = false) => withTimeout((done) => {
-        model = emptyModel();
+        model = blockModel.empty();
         waiter = { resolve: done, sawPreset: false, load };
         request();
     }, () => { waiter = null; }, timeoutMs);
 
-    const sync = (rebuild = false) => dump(() => io.requestSync(rebuild));
+    const sync = () => dump(() => io.requestSync());
 
     const collectAcks = (want, sys, send, ms) => withTimeout((done) => {
         acks = { want, sys, list: [], resolve: done };
@@ -472,7 +361,7 @@ function createCli(io, opts = {}) {
     function isfValue(g, key) {
         const isf = isfOf(g);
         if (key === 'presets') return isf.presetsCount;
-        if (key === 'override') return pendingOv[g.mod] ?? (g.added ? addedOv[g.mod] : io.getIsfOverride?.(g.which)) ?? ISF_AUTO;
+        if (key === 'override') return pendingOv[g.mod] ?? overrides[g.mod] ?? ISF_AUTO;
         return isf[key];
     }
 
@@ -585,7 +474,7 @@ function createCli(io, opts = {}) {
     function getCommand(args) {
         if (!args.length) {
             print('groups: ' + Object.entries(allGroups()).filter(([, g]) => !g.sub || hasSub()).map(([n]) => n).join(' '));
-            print(`preset ${model.preset === null ? '?' : model.preset + 1}    (get <group>, chain, sys)`, 'cli-dim');
+            print(`preset ${model.preset === null ? '?' : model.preset + 1}    (get <group>, graph, sys)`, 'cli-dim');
             return;
         }
         for (const path of args) {
@@ -841,7 +730,7 @@ function createCli(io, opts = {}) {
             } else if (key === 'override') {
                 pendingOv[g.mod] = v;
                 sendConfig();
-                after.push(() => { if (g.added) addedOv[g.mod] = v; else io.setIsfOverride?.(g.which, v <= ISF_AUTO ? null : v); });
+                after.push(() => { if (v <= ISF_AUTO) delete overrides[g.mod]; else overrides[g.mod] = v; });
             } else {
                 isf[key] = v;
                 sendConfig();
@@ -880,7 +769,7 @@ function createCli(io, opts = {}) {
     }
 
     async function refreshed() {
-        if (!(await sync(false))) fail('no answer from the device (state request timed out)');
+        if (!(await sync())) fail('no answer from the device (state request timed out)');
     }
 
     /** Send, report refusals, then read the state back and redraw the app's controls. */
@@ -888,7 +777,7 @@ function createCli(io, opts = {}) {
         const replies = await sendAndWait(frames);
         const bad = replies.filter(r => r.code !== 0);
         const missing = frames.length - replies.length;
-        const readBack = await sync(true);
+        const readBack = await sync();
         if (bad.length) fail(`device refused ${bad.length} of ${frames.length} command(s): ` +
             bad.map(r => `module 0x${r.mod.toString(16)} code 0x${r.code.toString(16)}`).join(', '));
         if (missing > 0) print(`warning: no acknowledge for ${missing} command(s)`, 'cli-err');
@@ -909,9 +798,9 @@ function createCli(io, opts = {}) {
             await sendAndWait(p.frames);
             return print('WiFi is being switched off — reconnect over USB, or turn it on from the display menu', 'cli-ok');
         }
-        await commit(p.frames);
-        p.after.forEach(fn => fn());
+        p.after.forEach(fn => fn());                    // before the state is read back: the panels are drawn from it
         pendingOv = {};
+        await commit(p.frames);
         p.notes.forEach(n => print(n, 'cli-dim'));
         // echo what the device holds now, so a value it clamped or ignored is visible
         for (const [path, spec, wanted] of p.changed) {
@@ -950,50 +839,6 @@ function createCli(io, opts = {}) {
         return pr?.bands[Number(rest[1].slice(1)) - 1]?.[rest[2] || 'enabled'];
     }
 
-    async function chainCommand(args) {
-        await refreshed();
-        let chain = 'main';
-        if (args[0] === 'sub' || args[0] === 'main') chain = args.shift();
-        const show = () => {
-            const c = model.chain[chain];
-            if (!c) fail(chain === 'sub' ? 'this firmware has no sub chain' : 'the device did not report its chain order');
-            if (!c.ids.length) fail('the effect graph is not two plain chains: use the graph commands (graph factory brings the chains back)');
-            const fixed = (i) => i < c.head || i >= c.ids.length - c.tail;
-            print(`${chain} chain: ` + c.ids.map((id, i) => fixed(i) ? `[${chainName(chain, id)}]` : chainName(chain, id)).join(' > '));
-        };
-        if (!args.length) { show(); print('[..] = fixed.   chain [sub] move <module> <position|up|down>   chain [sub] set a,b,c,...', 'cli-dim'); return; }
-        const c = model.chain[chain];
-        if (!c || !c.ids.length) show();
-        const movable = c.ids.slice(c.head, c.ids.length - c.tail);
-        const idOf = (n) => {
-            const id = CHAIN_IDS[chain][String(n).toLowerCase()];
-            if (id === undefined || !movable.includes(id)) fail(`"${n}" is not a movable module of the ${chain} chain (${movable.map(m => chainName(chain, m)).join(', ')})`);
-            return id;
-        };
-        let order;
-        const sub = args.shift().toLowerCase();
-        if (sub === 'set') {
-            const names = args.join(' ').split(/[\s,>]+/).filter(Boolean);
-            order = names.map(idOf);
-            const missing = movable.filter(m => !order.includes(m));
-            if (missing.length || order.length !== movable.length || new Set(order).size !== order.length)
-                fail(`list every movable module exactly once (missing: ${missing.map(m => chainName(chain, m)).join(', ') || 'none'})`);
-        } else if (sub === 'move') {
-            if (args.length !== 2) fail('usage: chain [sub] move <module> <position|up|down>');
-            const id = idOf(args[0]);
-            const from = movable.indexOf(id);
-            const to = args[1] === 'up' ? from - 1 : args[1] === 'down' ? from + 1 : Number(args[1]) - 1;
-            if (!Number.isInteger(to) || to < 0 || to >= movable.length) fail(`position must be 1..${movable.length}`);
-            order = movable.filter(m => m !== id);
-            order.splice(to, 0, id);
-        } else fail('usage: chain [sub] | chain [sub] set a,b,c | chain [sub] move <module> <position|up|down>');
-
-        await commit([buildSetChainOrder(order, chain === 'sub' ? MODULE.SUB_GAIN : MODULE.SYSTEM)]);
-        show();
-        if (order.indexOf(chain === 'sub' ? MODULE.SUB_DRC : MODULE.DRC) !== order.length - 1)
-            print('note: DRC is no longer the last effect — peaks after it are not limited', 'cli-err');
-    }
-
     // ── Effect graph ───────────────────────────────────────────────────────
 
     const GRAPH_USAGE = 'graph add <block> [before <block>]   graph move <block> before <block>   graph remove <block>   ' +
@@ -1018,7 +863,7 @@ function createCli(io, opts = {}) {
             if (!r) fail('no answer to the graph command');
             if (r.code !== 0) fail(`the device refused the graph: ${graph ? graphCore.errorText(graph, r.data) : `error ${r.data[1]}`}`);
         }
-        if (!(await sync(true))) fail('sent, but reading the state back timed out');
+        if (!(await sync())) fail('sent, but reading the state back timed out');
         if (graph && !graphCore.same(graph, model.graph)) fail('the device holds another graph than the one sent');
     }
 
@@ -1066,6 +911,43 @@ function createCli(io, opts = {}) {
         showGraph();
     }
 
+    // ── Bluetooth module ───────────────────────────────────────────────────
+
+    const at = { bytes: [], timer: null, asked: null, got: null };      // asked: waits for REPORT_BT_AT, got: for a line
+
+    /** What the module sends, by lines. It also speaks without being asked, and does not end every line. */
+    function onAtBytes(bytes) {
+        clearTimeout(at.timer);
+        for (const b of bytes) {
+            if (b !== 10 && b !== 13) at.bytes.push(b);
+            if (b === 10 || b === 13 || at.bytes.length >= AT_LINE) atLine();
+        }
+        if (at.bytes.length) at.timer = setTimeout(atLine, AT_IDLE_MS);
+    }
+
+    function atLine() {
+        const text = new TextDecoder().decode(Uint8Array.from(at.bytes));
+        at.bytes = [];
+        if (!text) return;
+        print('AT: ' + text.replace(/[\u0000-\u001F\u007F]/g, c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0')), 'cli-at');
+        at.got?.();
+    }
+
+    async function atCommand(text) {
+        if (!text) fail('usage: atcmd <AT command>');
+        const there = await withTimeout((done) => { at.asked = done; io.send(buildBtAtProbe()); }, () => undefined, timeoutMs);
+        at.asked = null;
+        if (there === undefined) fail('no answer from the device');
+        if (!there) fail('this firmware has no connection to the Bluetooth module (USING_AT_COMMAND_FOR_BT)');
+        const bytes = new TextEncoder().encode(text + '\r\n');
+        const reply = await withTimeout(async (done) => {
+            at.got = () => done(true);
+            for (let i = 0; i < bytes.length; i += AT_FRAME) await io.send(buildBtAtSend(bytes.slice(i, i + AT_FRAME)));
+        }, () => false, Math.min(timeoutMs, AT_REPLY_MS));
+        at.got = null;
+        if (!reply) print('no answer from the Bluetooth module', 'cli-dim');
+    }
+
     const HELP = [
         'get                               list the groups',
         'get <group|path>                  show values        e.g. get comp    get eq1.b3    get sys',
@@ -1073,13 +955,13 @@ function createCli(io, opts = {}) {
         'set <group|band> k=v k=v ...      e.g. set eq1.b1 type=hp freq=40 q=0.7 on',
         'enable <module> / disable <module>',
         'save <1-5> / load <1-5>           device presets (changes are not saved until you save)',
-        'chain [sub] [move <m> <pos> | set a,b,c]',
         'graph                             show the effect graph, and what its blocks need',
         'graph add <block> [before <block>]    e.g. graph add eq before drc    (it gets its own name, eq3, and starts switched off)',
         'graph move <block> before <block>     graph remove <block>     graph connect|cut <a> <b>',
         'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
         'wifi on|off      sys defaults      reboot',
+        'atcmd <AT command>                send it to the Bluetooth module; what comes back is shown as  AT: ...',
         'log on|off       prof on|off       clear',
         'help <group>                      parameters and ranges of a group'
     ];
@@ -1088,7 +970,7 @@ function createCli(io, opts = {}) {
         const name = (args[0] || '').toLowerCase();
         if (name && !GROUPS[name] && io.connected()) await sync();         // the blocks of its graph
         if (!name) { HELP.forEach(l => print(l)); print('groups: ' + Object.keys(allGroups()).join(' '), 'cli-dim'); return; }
-        if (name === 'set') { HELP.slice(2, 4).forEach(l => print(l)); return; }
+        if (name === 'set' || name === 'atcmd') { HELP.filter(l => l.startsWith(name)).forEach(l => print(l)); return; }
         if (name === 'graph') {
             HELP.filter(l => l.startsWith('graph')).forEach(l => print(l));
             if (model.graph) print('blocks to add: ' + graphCore.addNames(draft ? draft.graph : model.graph).join(' '), 'cli-dim');
@@ -1190,10 +1072,10 @@ function createCli(io, opts = {}) {
                 if (!ok) fail(ok === false ? 'the device could not load the preset' : 'no answer to the load command');
                 return print(`preset ${i + 1} loaded`, 'cli-ok');
             }
-            case 'chain':
-                return chainCommand(args);
             case 'graph':
                 return graphCommand(args);
+            case 'atcmd':                                       // as it was typed: capitals and spaces count
+                return atCommand(line.trim().slice(word.length).trim());
             default:
                 fail(`unknown command "${word}" (help)`);
         }
@@ -1213,7 +1095,8 @@ function createCli(io, opts = {}) {
         const words = text.split(/\s+/);
         const last = words[words.length - 1].toLowerCase();
         let list;
-        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'chain', 'graph', 'sys', 'wifi', 'reboot', 'log', 'prof', 'help', 'clear'];
+        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'graph', 'atcmd', 'sys', 'wifi', 'reboot', 'log', 'prof', 'help', 'clear'];
+        else if (words[0].toLowerCase() === 'atcmd') list = [];
         else if (words[0].toLowerCase() === 'graph') {
             const g = draft ? draft.graph : model.graph;
             if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'apply', 'revert', 'factory'];

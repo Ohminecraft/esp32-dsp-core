@@ -30,77 +30,80 @@
 
 > **Languages**: [English](#english) | [Tiếng Việt](#tiếng-việt)
 
-A high-performance real-time audio digital signal processing (DSP) framework for ESP32/ESP32-S3. This project provides a modular signal chain, professional-grade audio algorithms, and a dual-transport control interface (USB Serial & WiFi WebSocket).
-
-**Max Sample Rate Support**: 96 kHz | **Latency**: 2.67ms | **Transport**: UART + WebSocket
+![The Schematic tab of the control app](docs/images/schematic.png)
 
 ---
 
 <a name="english"></a>
 
-## 🎯 Overview
+## English
 
-ESP32 DSP Core is a professional audio platform featuring:
-- **Dual-Core Processing**: Core 1 handles the 96kHz audio pipeline; Core 0 handles system control and networking.
-- **Advanced DSP Pipeline**: 11+ modules including Pre Gain, Compander, Exciter, Dynamic Bass, Dynamic EQ, Dual Parametric EQ, Left/Right Independent EQ, Multi-band DRC, and Post Gain.
-- **Hybrid Connectivity**: Seamlessly switch between **High-speed UART** (USB) and **Low-latency WebSocket** (WiFi).
-- **Sub-500ms Sync**: Proprietary frame batching protocol for near-instant state synchronization over WiFi.
-- **Auto Clock Sync**: Built-in PCNT-based frequency monitor for real-time sample rate tracking and I2S re-initialization.
-- **Static Memory Architecture**: Zero heap allocations in the audio path for rock-solid stability. Hardened math utilities with NaN/Inf protection.
+ESP32 DSP Core is real-time stereo audio DSP firmware for the ESP32-S3, with a control app for the desktop (Electron) and the browser. You draw the signal path yourself: effects are blocks that you add, remove and connect in the app. A smaller build runs on the classic ESP32.
 
----
+The project is experimental.
 
-## 🏗️ Architecture
+### What it does
 
-### System Overview
+- **Effect graph**: add as many blocks of each type as memory and CPU allow (at most 40 effects on the ESP32-S3, 22 on the ESP32), in any order. The output fades out and in when a new graph is applied.
+- **Effects**: 10-band parametric EQ, separate left/right EQ, Dynamic EQ, ISF (an EQ that follows the level), DRC with 1 to 3 bands, Compander, Exciter, Dynamic Bass, Virtual Bass, Gain.
+- **Subwoofer output**: a second DAC with its own chain, taken from any place in the main path.
+- **Both cores**: on the ESP32-S3 the chain is split over both cores, which costs one more block of latency. It can be switched off while running.
+- **Follows the source**: the ESP32 is an I2S slave by default. It measures the clock of the source and restarts at 44.1, 48 or 96 kHz, muted meanwhile.
+- **Control over USB or WiFi**: the same app runs in Electron and in the browser, where the device serves it itself. A CLI tab reaches every parameter.
+- **5 presets** in the device, each with its own graph.
+- **Optional hardware** (ESP32-S3): ST7789 display with rotary encoder, INA226 battery monitor, mute output, soft power button, AT commands to the Bluetooth module.
+
+### Specifications
+
+| | |
+|---|---|
+| Sample rates | 44.1, 48 and 96 kHz, detected from the source |
+| Channels | stereo in, stereo out, one subwoofer output |
+| Samples | 32-bit I2S slots, 32-bit float processing |
+| Block size | 256 frames, 2.67 ms at 96 kHz. This is the time to compute one block, not the delay from input to output, which has not been measured |
+| MCU | ESP32-S3 N16R8 (16 MB flash, 8 MB PSRAM). Classic ESP32 with 4 MB flash: one core for audio, no subwoofer output, no display |
+| Audio parts | QCC5125 Bluetooth receiver as I2S master, PCM5102A DAC. For an ADC without a clock of its own, such as the PCM1808, build with `USE_MASTER_MODE` |
+
+### Signal path from the factory
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                       ESP32 (Dual-Core)                     │
-├─────────────────────────────┬───────────────────────────────┤
-│  Core 0 (Control & Web)     │  Core 1 (Audio DSP)           │
-│  ├─ WebSocket Server        │  ├─ I2S Input (96kHz)         │
-│  ├─ UART Protocol Handler   │  ├─ DSP Pipeline (12 modules) │
-│  ├─ Clock Monitor (PCNT)    │  ├─ Sample Rate Auto-Sync     │
-│  └─ NVS Preset Manager      │  └─ I2S Output (Master)       │
-└──────────────┬──────────────┴───────────────────────────────┘
-               │
-        ┌──────┴──────┐          ┌──────────────────────────┐
-        │   WiFi      │          │   Control Application    │
-        │   WebSocket │◄────────►│   (Browser / Electron)   │
-        └─────────────┘          └──────────────────────────┘
-               ▲                          ▲
-               └────────── UART ──────────┘
+IN → MM Gain → Pre EQ → Pre Gain ┬→ Compander → Exciter → Dynamic Bass → Virtual Bass → Dynamic EQ → ISF 1
+                                 │    → EQ 1 → EQ 2 → Left/Right EQ → DRC → Post Gain → OUT L/R
+                                 └→ Mono → Sub Dynamic Bass → Sub Virtual Bass → Sub EQ → Sub Dynamic EQ
+                                      → ISF 2 → Sub DRC → Sub Gain → OUT SUB
 ```
 
-### Signal Chain
-`INPUT → Pre Gain → Compander → Exciter → Dynamic Bass → Dynamic EQ → ISF EQ 1 → ISF EQ 2 → EQ1 → EQ2 → Left/Right EQ → Multi-band DRC → Post Gain → OUTPUT`
+MM Gain and Pre EQ at the start and the last gain before each output stay in their places. Everything else can be moved, removed or added.
 
----
+### Quick start
 
-## 🚀 Key Features
+Check the pins in [pin_config.h](include/pin_config.h) and the switches in [config.h](include/config.h), then:
 
-### ⚡ High-Speed Synchronization
-Unlike traditional protocols, ESP32 DSP Core uses **Frame Batching**. Instead of sending 150+ individual packets, the system bundles the entire DSP state into a single 2KB static buffer.
-- **Serial Sync**: ~100ms
-- **WiFi Sync**: <500ms (even on crowded networks)
+```bash
+git clone https://github.com/Ohminecraft/esp32-dsp-core.git
+cd esp32-dsp-core
+pio run -e esp32s3 -t upload
 
-### 📱 Mobile-Ready Web UI
-Serve the control interface directly from the ESP32 SPIFFS.
-- **Auto-Reconnect**: Handles mobile sleep/wake cycles gracefully.
-- **Responsive Design**: Modern glassmorphism UI optimized for touch.
+cd dsp-control-app
+npm install
+npm start
+```
 
----
+### Documentation
 
-## ⚙️ Audio Specifications
+| | |
+|---|---|
+| [Getting Started](docs/getting-started.md) | wiring, build, flashing, first test |
+| [Usage Guide](docs/usage-guide.md) | the app: Schematic, CLI, presets, WiFi |
+| [Parameters](docs/parameter-tuning.md) | what every effect does, ranges and factory values |
+| [Architecture](docs/architecture.md) | tasks, cores, effect graph, storage |
+| [Protocol](docs/protocol.md) | binary protocol for your own controller |
+| [Firmware Development](docs/firmware-development.md) | build options, logs, tests |
+| [Adding Effects](docs/adding-effects.md) | how to write a new block |
 
-| Parameter | Value |
-|-----------|-------|
-| **Sample Rate** | 96 kHz (Standard) / Auto-Scaling |
-| **Channels** | 2 (Stereo) |
-| **Bit Depth** | 32-bit Float Processing |
-| **Latency** | 2.67ms (512 samples (for ESP32-S3), 256 samples (for ESP32)) @ 96kHz) |
-| **Hardware** | ESP32-S3 (N16R8 recommended) / PCM1808 ADC or Bluetooth like QCC5125 / PCM5102A DAC |
+### Licence
+
+MIT, see [LICENSE](LICENSE).
 
 ---
 
@@ -108,21 +111,52 @@ Serve the control interface directly from the ESP32 SPIFFS.
 
 ## Tiếng Việt
 
-ESP32 DSP Core là một framework xử lý âm thanh kỹ thuật số (DSP) hiệu năng cao, chạy real-time trên dòng chip ESP32/ESP32-S3. Dự án cung cấp chuỗi xử lý modular, các thuật toán âm thanh chuyên nghiệp và giao diện điều khiển kép (USB Serial & WiFi WebSocket).
+ESP32 DSP Core là firmware xử lý âm thanh stereo thời gian thực cho ESP32-S3, kèm app điều khiển chạy trên máy tính (Electron) và trên trình duyệt. Đường tín hiệu do bạn tự vẽ: mỗi hiệu ứng là một khối, thêm, xoá và nối dây ngay trong app. ESP32 đời cũ có bản build rút gọn.
 
-**Tần số mẫu tối đa**: 96 kHz (Tự động đồng bộ) | **Độ trễ**: 2.67ms | **Kết nối**: UART + WebSocket
+Dự án đang ở giai đoạn thử nghiệm.
 
-### 🎯 Điểm nổi bật
-- **Xử lý Song nhân**: Core 1 dành riêng cho audio; Core 0 xử lý kết nối và hệ thống.
-- **Đồng bộ siêu tốc**: Giao thức **Frame Batching** giúp đồng bộ toàn bộ trạng thái DSP qua WiFi trong chưa đầy 0.5 giây.
-- **Smart Workflow**: Script tự động hóa PlatformIO giúp đồng bộ file Web UI và chỉ nạp SPIFFS khi có thay đổi.
-- **Auto Clock Sync**: Tự động nhận diện và điều chỉnh I2S theo tần số mẫu thực tế từ phần cứng (ví dụ khi Bluetooth đổi Sample Rate).
-- **Giao diện hiện đại**: UI Glassmorphism, tối ưu cho cả máy tính (Electron) và điện thoại (Browser).
+### Tính năng
 
-### 🏗️ Chuỗi xử lý (Signal Chain)
-`INPUT → Pre Gain → Compander → Exciter → Dynamic Bass → Dynamic EQ → EQ1 → EQ2 → Left/Right EQ → Multi-band DRC → Post Gain → OUTPUT`
+- **Sơ đồ hiệu ứng**: thêm bao nhiêu khối mỗi loại cũng được, miễn còn RAM và CPU (tối đa 40 hiệu ứng trên ESP32-S3, 22 trên ESP32), thứ tự tuỳ ý. Khi áp dụng sơ đồ mới, âm thanh nhỏ dần rồi to lại.
+- **Hiệu ứng**: EQ tham số 10 band, EQ riêng trái/phải, Dynamic EQ, ISF (EQ đổi theo mức âm lượng), DRC 1 đến 3 dải, Compander, Exciter, Dynamic Bass, Virtual Bass, Gain.
+- **Ngõ ra subwoofer**: DAC thứ hai với chuỗi xử lý riêng, lấy tín hiệu từ bất kỳ chỗ nào trên đường chính.
+- **Dùng cả hai nhân**: trên ESP32-S3 chuỗi xử lý được chia cho hai nhân, đổi lại trễ thêm một block. Tắt được khi đang chạy.
+- **Chạy theo nguồn phát**: mặc định ESP32 là I2S slave. Nó đo clock của nguồn, tự khởi động lại ở 44.1, 48 hoặc 96 kHz và mute trong lúc đó.
+- **Điều khiển qua USB hoặc WiFi**: cùng một app chạy trong Electron và trong trình duyệt (do chính thiết bị phục vụ). Tab CLI chỉnh được mọi tham số.
+- **5 preset** lưu trong thiết bị, mỗi preset có sơ đồ riêng.
+- **Phần cứng tuỳ chọn** (ESP32-S3): màn hình ST7789 và núm xoay, đo pin INA226, chân mute, nút nguồn mềm, gửi lệnh AT cho module Bluetooth.
 
----
+### Thông số
 
-**Last Updated**: May 5, 2026  
-**Status**: In-Experimental ✅
+| | |
+|---|---|
+| Tần số lấy mẫu | 44.1, 48 và 96 kHz, tự nhận theo nguồn |
+| Kênh | vào stereo, ra stereo, thêm một ngõ ra subwoofer |
+| Mẫu | slot I2S 32 bit, tính toán float 32 bit |
+| Kích thước block | 256 frame, 2.67 ms ở 96 kHz. Đây là thời gian để tính một block, không phải độ trễ từ ngõ vào đến ngõ ra; độ trễ đó chưa được đo |
+| MCU | ESP32-S3 N16R8 (flash 16 MB, PSRAM 8 MB). ESP32 đời cũ flash 4 MB: một nhân xử lý âm thanh, không có ngõ ra sub, không có màn hình |
+| Linh kiện âm thanh | Module Bluetooth QCC5125 làm I2S master, DAC PCM5102A. Với ADC không tự có clock như PCM1808 thì build với `USE_MASTER_MODE` |
+
+### Đường tín hiệu lúc xuất xưởng
+
+Xem [sơ đồ ở phần tiếng Anh](#signal-path-from-the-factory). MM Gain và Pre EQ ở đầu, khối gain cuối trước mỗi ngõ ra là cố định. Các khối còn lại đều dời, xoá hoặc thêm được.
+
+### Bắt đầu nhanh
+
+Kiểm tra chân trong [pin_config.h](include/pin_config.h) và các tuỳ chọn trong [config.h](include/config.h), rồi chạy các lệnh ở phần [Quick start](#quick-start).
+
+### Tài liệu
+
+| | |
+|---|---|
+| [Bắt đầu](docs/getting-started.md#tiếng-việt) | nối dây, build, nạp firmware, thử lần đầu |
+| [Hướng dẫn sử dụng](docs/usage-guide.md#tiếng-việt) | dùng app: Schematic, CLI, preset, WiFi |
+| [Tham số](docs/parameter-tuning.md#tiếng-việt) | tác dụng, phạm vi và giá trị xuất xưởng của từng hiệu ứng |
+| [Kiến trúc](docs/architecture.md#tiếng-việt) | các task, hai nhân, sơ đồ hiệu ứng, lưu trữ |
+| [Giao thức](docs/protocol.md#tiếng-việt) | giao thức nhị phân để tự viết bộ điều khiển |
+| [Phát triển firmware](docs/firmware-development.md#tiếng-việt) | tuỳ chọn build, log, test |
+| [Thêm hiệu ứng](docs/adding-effects.md#tiếng-việt) | cách viết một khối mới |
+
+### Giấy phép
+
+MIT, xem [LICENSE](LICENSE).

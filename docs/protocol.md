@@ -6,129 +6,269 @@
 
 <a name="english"></a>
 
-## ⚡ Binary Protocol (English)
+## Binary Protocol (English)
 
-The ESP32 DSP Core uses a compact binary protocol for all control operations. It supports both **Point-to-Point UART** and **Atomic WebSocket Batching**.
+USB serial and WebSocket carry the same frames. The numbers come from `include/config.h` and the headers `*_cmd.h`, `bt_at.h` and `log_stream.h` in `src/control/`.
 
-### 1. Frame Format
-
-Each packet (Frame) follows this structure:
+### 1. Frame
 
 ```
-[SYNC1][SYNC2][CMD][MOD_ID][LEN_L][LEN_H][DATA...][CRC8]
- 0xAA   0x55   1B    1B      1B     1B     N bytes  1B
+[AA][55][CMD][MODULE][LEN_L][LEN_H][DATA ...][CRC]
 ```
 
-- **SYNC**: `0xAA55`
-- **CMD**: Command Opcode.
-- **MOD_ID**: Target DSP Module ID.
-- **LEN**: 16-bit payload length (Little Endian).
-- **CRC8**: XOR-based checksum of all previous bytes.
+| Field | Meaning |
+|---|---|
+| `AA 55` | start of a frame |
+| `CMD` | command, see [Commands](#3-commands) |
+| `MODULE` | ID of the block the command is for, `F0` for the system |
+| `LEN` | number of data bytes, low byte first. The device ignores frames with more than 64 |
+| `CRC` | XOR of all bytes from `CMD` to the last data byte. `AA 55` is not included |
 
----
+All numbers are little-endian. `f32` is an IEEE 754 float.
 
-### 2. Command Opcodes
+- **USB**: 115200 baud.
+- **WebSocket**: `ws://<address>/ws`, binary messages. A message to the device holds exactly one frame. A message from the device can hold several, one after the other.
 
-Below are the primary command opcodes used by the UART/WebSocket control protocol (values from include/config.h).
+Examples:
 
-| Opcode | Name | Description |
-|--------|------|-------------|
-| **0x01** | CMD_SET_PARAM | Set a specific parameter index to a value |
-| **0x02** | CMD_ENABLE_MODULE | Enable processing for a module |
-| **0x03** | CMD_DISABLE_MODULE | Disable (bypass) processing for a module |
-| **0x04** | CMD_SET_EQ_BAND | Set EQ band parameters (Freq, Gain, Q) |
-| **0x05** | CMD_SET_DYNEQ_LOW_BAND | Dynamic EQ: set low band params |
-| **0x06** | CMD_SET_DYNEQ_HIGH_BAND | Dynamic EQ: set high band params |
-| **0x07** | CMD_SET_DYNEQ_THRESH | Dynamic EQ threshold configuration |
-| **0x08** | CMD_SAVE_PRESET | Save current state to NVS slot |
-| **0x09** | CMD_LOAD_PRESET | Load state from NVS slot |
-| **0x0A** | CMD_GET_ALL_STATE | Request full state dump (batch response) |
-| **0x0B** | CMD_SET_ISF_PRESET | Set ISF preset payload |
-| **0x0C** | CMD_SET_ISF_BAND_PARAMS | Set ISF per-band params for a preset |
-| **0x0D** | CMD_GET_ISF_STATE | Request runtime ISF state |
-| **0x0E** | CMD_SET_ISF_CONFIG | Configure ISF global params (RMS, slew, lookahead) |
-| **0x10** | CMD_WIFI_SCAN | Start WiFi scan (returns SSID list) |
-| **0x11** | CMD_WIFI_SET_STA | Configure Station credentials (ssid/pass/ip) |
-| **0x12** | CMD_WIFI_SET_AP | Switch to AP mode |
-| **0x13** | CMD_WIFI_GET_STATUS | Query WiFi status (mode/IP/SSID/RSSI) |
-| **0x14** | CMD_WIFI_GET_CONFIG | Get stored WiFi config |
-| **0x15** | CMD_WIFI_SET_AP_CONFIG | Configure AP parameters |
-| **0x16** | CMD_WIFI_CLEAR_STA | Clear stored STA credentials |
-| **0x39** | CMD_GET_REPORT_CPU_USAGE | Request CPU usage report |
-| **0x40** | CMD_SEND_REPORT_CPU_USAGE | Trigger CPU usage send |
-| **0x4B** | CMD_REPORT_ENABLE_MASK | Enable/disable reporting mask |
-| **0x4C** | CMD_GET_BATTERY_STATUS | Request battery status |
-| **0x4A** | CMD_GET_CURRENT_PRESET_INDEX | Query active preset index |
-| **0x41** | CMD_REPORT_ISF | (Report) ISF runtime data |
-| **0x42** | CMD_REPORT_ISF_CONFIG | (Report) ISF config |
-| **0x43** | CMD_REPORT_ISF_PRESET | (Report) ISF preset metadata |
-| **0x44** | CMD_REPORT_ISF_BAND_PER_PRESET | (Report) ISF bands per preset |
-| **0x45** | CMD_REPORT_DYNBASS | (Report) Dynamic Bass state |
-| **0x46** | CMD_REPORT_DYNEQ | (Report) Dynamic EQ state |
-| **0x47** | CMD_REPORT_COMPANDER | (Report) Compander state |
-| **0x48** | CMD_REPORT_DRC | (Report) DRC state |
-| **0x49** | CMD_GET_MODULE_METER | Query per-module meter / levels |
-| **0x4D** | CMD_REPORT_BATTERY | (Report) Battery level |
-| **0xFE** | CMD_ACK_RESPONSE | ACK response code |
-| **0xFF** | CMD_ERROR | Error response |
+```
+AA 55 0A F0 00 00 FA                      ask for the whole state
+AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (parameter 0) = -20.0 dB
+```
 
----
+### 2. Answers
 
-### 3. Module IDs
+- `FE` = ACK. The module is that of the command, the data is `[status]`: 0 = done, anything else = refused. Some commands add data after the status.
+- `FF` = error. The module is 0, the data is `[code]`: `03` payload not usable (WiFi), `04` unknown DRC parameter, `10` WiFi not running.
+- Commands that change an effect wait in a queue for the audio task. The ACK is sent when they have been applied.
+- A block that does not exist, or a command that does not fit its type, is answered with ACK 1. Commands the firmware does not know get no answer.
+- A state dump ends with ACK 0 of module `F0`. ACKs of earlier commands come before the dump, so the first ACK does not mean that the state is complete.
 
-Module ID assignments (from include/config.h). Use these values as the `MOD_ID` byte in frames.
+### 3. Commands
 
-| ID | Module Name | Primary Parameters |
-|----|-------------|--------------------|
-| **0x01** | PRE_GAIN | Input pre-gain stage |
-| **0x02** | COMPANDER | Threshold, Ratios, Attack/Release |
-| **0x03** | EXCITER | Cutoff Frequency, Mix |
-| **0x04** | DYNAMIC_BASS | Cutoff, Boost, Zone thresholds |
-| **0x0F** | VIRTUAL_BASS | Crossover Hz, Intensity %, Harmonic gain dB, Even mix %, Fundamental cut Hz (params 0-4) |
-| **0x05** | DYNAMIC_EQ | Level thresholds, band maps |
-| **0x06** | EQ_DSP_1 | 10-band Parametric EQ (main) |
-| **0x07** | EQ_DSP_2 | 10-band Post/ Tone EQ |
-| **0x08** | DRC | Multi-band compressor parameters |
-| **0x09** | POST_GAIN | Master output gain |
-| **0x0A** | LEFTRIGHT_EQ | Independent L/R 10-band EQs |
-| **0x0B** | ISF_1 | Index Selectable Filter (instance 1) |
-| **0x0C** | ISF_2 | Index Selectable Filter (instance 2) |
-| **0x0D** | PRE_EQ | 3-band tone control (Bass/Mid/Treble) |
-| **0x0E** | MMPARAM_GAIN | Misc param gain module |
-| **0xF0** | SYSTEM | WiFi, Presets, Telemetry, System commands |
+The answer is an ACK if nothing else is said.
 
----
+#### Effects (module = block ID)
 
-### 4. WebSocket Batching
+| CMD | Name | Data |
+|---|---|---|
+| `01` | SET_PARAM | `[parameter u8][value f32]`, see [Parameters](#4-parameters-of-command-01) |
+| `02` / `03` | ENABLE / DISABLE_MODULE | none |
+| `04` | SET_EQ_BAND | EQ band, see below |
+| `05` / `06` | SET_DYNEQ_LOW / HIGH_BAND | EQ band of the low / high EQ of a Dynamic EQ |
+| `07` | SET_DYNEQ_THRESH | 6 x f32: `[low dB][normal dB][high dB][attack ms][release ms][lookahead ms]` |
+| `0B` | SET_ISF_PRESET | `[preset 0-9][threshold dB f32][pregain dB f32]` |
+| `0C` | SET_ISF_BAND_PARAMS | `[preset 0-9][band 0-9][enabled][type][frequency Hz f32][gain dB x 256 f32][Q x 1024 f32]` |
+| `0D` | GET_ISF_STATE | none. Answer: `41` |
+| `0E` | SET_ISF_CONFIG | `[number of presets u8][RMS window ms f32][slew ms f32][override dB f32][lookahead ms f32]`, override -9999 = follow the signal |
+| `49` | GET_MODULE_METER | module `F0`, `[block ID]`. Answer: `45` to `48`, or nothing while the block does not run |
 
-For high-speed synchronization over WiFi, multiple frames are concatenated into a single binary message:
-`[Frame 1][Frame 2]...[Frame N]`
-The server (ESP32) uses a **2KB static buffer** to batch these frames, ensuring atomic updates and sub-500ms sync times.
+An EQ band has 19 bytes: `[pregain dB f32][band u8][enabled u8][type u8][frequency Hz f32][gain f32][Q f32]`.
+
+- To the device the gain is dB x 256 and Q is Q x 1024. Reports have real values.
+- Band 0-9. In a Left/Right EQ bit 7 selects the right channel (`80`-`89`).
+- Types: 0 peaking, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 band pass, 6 notch, 7 low pass 1st order, 8 high pass 1st order.
+
+#### Reports of effects
+
+In a state dump the device sends `01` and `04` to `07` itself, with the values the block has. Further reports:
+
+| CMD | Name | Data |
+|---|---|---|
+| `41` | REPORT_ISF | `[instance u8][level dB f32][index f32][lookahead ms f32][from u8][to u8][number of presets u8]`. Instance 0 = ISF 1, 1 = ISF 2, otherwise the block ID. The index is the place between two presets, from and to are these presets |
+| `42` | REPORT_ISF_CONFIG | `[instance][RMS window ms f32][slew ms f32][lookahead ms f32]` |
+| `43` | REPORT_ISF_PRESET | `[preset][threshold dB f32][pregain dB f32]` |
+| `44` | REPORT_ISF_BAND_PER_PRESET | as `0C`, gain and Q as real values |
+| `45` | REPORT_DYNBASS | `[bass level dB f32][zone f32]`, zone 1 = boost, 0 = neutral, -1 = protect |
+| `46` | REPORT_DYNEQ | `[level dB f32][share of the low EQ f32][share of the high EQ f32]` |
+| `47` | REPORT_COMPANDER | `[envelope, linear f32][gain dB f32]` |
+| `48` | REPORT_DRC | 4 x f32, gain in dB of the bands 0 to 3 |
+
+#### State and presets (module `F0`)
+
+| CMD | Name | Data |
+|---|---|---|
+| `08` | SAVE_PRESET | `[slot 0-4]` |
+| `09` | LOAD_PRESET | `[slot 0-4]`. Answer: the whole state as for `0A`, or ACK 1 |
+| `0A` | GET_ALL_STATE | none. Answer: all reports, then ACK 0 |
+| `4A` | CURRENT_PRESET_INDEX | only from the device, in the state dump: `[slot]` |
+| `4B` | REPORT_ENABLE_MASK | only from the device, in the state dump. Module `F0`: main blocks, u16. Module `10`: sub blocks, u8 |
+
+Bits of the main mask: 0 MM Gain, 1 Pre EQ, 2 Pre Gain, 3 Compander, 4 Exciter, 5 Dynamic Bass, 6 Dynamic EQ, 7 ISF 1, 8 ISF 2 (not used with a sub output), 9 EQ 1, 10 EQ 2, 11 Left/Right EQ, 12 DRC, 13 Post Gain, 14 Virtual Bass.
+Bits of the sub mask: 0 sub output, 1 Dynamic Bass, 2 EQ, 3 Dynamic EQ, 4 DRC, 5 Virtual Bass, 6 ISF 2.
+Added blocks have no bit. Their state is in the list of blocks (`5F`).
+
+#### Effect graph (module `F0`)
+
+| CMD | Name | Data |
+|---|---|---|
+| `5B` | SET_GRAPH | one part of a graph: `[index][number of parts][up to 60 bytes]`, in order from index 0, see [Graph format](#7-graph-format). No data = the factory graph. Every part gets an ACK. A refused graph changes nothing: ACK `[1][error][block ID or FF]` |
+| `5C` / `5D` | GET / REPORT_GRAPH | the graph in parts like those of `5B` |
+| `5E` / `5F` | GET / REPORT_BLOCKS | `[index][number of parts]` and up to 12 x `[block ID][type][flags][load u16]`. Flags: bit 0 = switched on, bit 1 = running. Load in 0.1 % of one core |
+| `60` / `61` | GET / REPORT_CORE_LOAD | `[core 0 u16][core 1 u16]`, time for one block in 0.1 % of the time there is. `FFFF` = this core does no audio |
+
+After a graph was accepted, the device reports it, the parameters of the blocks that are new in it and the list of blocks.
+
+`53` SET, `54` GET and `55` REPORT_CHAIN_ORDER are for older apps: the graph as a list of block IDs (module `F0` = main, `10` = sub for `53` and `54`). `55` is `[locked at the start][locked at the end][IDs]`, without IDs if the graph is not two plain chains.
+
+#### System (module `F0`)
+
+| CMD | Name | Data |
+|---|---|---|
+| `39` / `40` | GET / SEND_REPORT_CPU_USAGE | `[load u16, 0.1 %][free heap % u8][sample rate Hz u32, 0 = no clock]` |
+| `4C` / `4D` | GET / REPORT_BATTERY | `[present][state][charge % f32][voltage f32][current mA f32][used mAh f32][capacity mAh f32]`, state 0 = normal, 1 = warning, 2 = critical, 3 = charging |
+| `56` / `57` | LOG_CONTROL / LOG_DATA | `[log 0/1][CPU profile 0/1]`, ends by itself after 10 s, so repeat it. The answer is text; an empty `57` in the state dump = supported |
+| `58` / `59` / `5A` | SYS_SET / GET / REPORT | `[key u8][value f32]`, see [System settings](#6-system-settings). `58` is answered with an ACK and all settings |
+| `50` | BT_AT_SEND | bytes for the Bluetooth module, unchanged, without ACK. No data = ask for `52` |
+| `51` | BT_AT_RX | `[0][bytes from the Bluetooth module]` |
+| `52` | REPORT_BT_AT | `[1][baud rate u32]`, or `[0]` if the firmware was built without it |
+
+#### WiFi (module `F0`)
+
+Without WiFi (`ONLY_SERIAL`, or switched off since the start) the device answers with an error.
+
+| CMD | Name | Data |
+|---|---|---|
+| `10` | WIFI_SCAN | none. ACK `FF` = scanning, ask again. When it is done: one frame `[index][count][RSSI i8][encrypted][name]` per network (up to 20), then ACK 0 |
+| `11` | WIFI_SET_STA | `[length][name][length][password][IP u32, optional, 0 = DHCP]`. Once connected, the device saves the preset and restarts after 5 s |
+| `12` / `16` | WIFI_SET_AP / CLEAR_STA | none. Forget the network and open the access point |
+| `13` | WIFI_GET_STATUS | `[1 = in a network, 2 = access point][IP, 4 bytes][RSSI i8][length][name]`, two zero bytes without WiFi. Also sent when the state changes |
+| `14` | WIFI_GET_CONFIG | `[length][AP name][length][AP password][network stored 0/1][length][name][length][password]`. Can be longer than 64 bytes |
+| `15` | WIFI_SET_AP_CONFIG | `[length][name][length][password]`, password empty or at least 8 characters |
+
+Passwords are sent in clear text.
+
+### 4. Parameters of command 01
+
+Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
+
+| Type | Parameters |
+|---|---|
+| Gain | 0 gain dB, 1 mute, 2 mono, 3 invert (only added blocks). Sub Gain: 2 = invert |
+| Compander | 0 threshold dB, 1 ratio below x 100, 2 ratio above x 100, 3 attack ms, 4 release ms, 5 pregain (linear factor), 6 lookahead ms |
+| Exciter | 0 cutoff Hz, 1 dry %, 2 wet % |
+| Dynamic Bass | 0 cutoff Hz, 1 boost dB, 2 enhanced, 3 boost threshold dB, 4 neutral threshold dB, 5 clip threshold dB, 6 clip attack ms, 7 clip release ms, 8 lookahead ms |
+| Virtual Bass | 0 crossover Hz, 1 intensity %, 2 harmonic gain dB, 3 even mix %, 4 fundamental cut Hz (0 = off, otherwise 20-200) |
+| DRC, common | 0 mode (0 full, 1 two bands, 2 three bands), 1 crossover (0 Butterworth 1st order, 1 Linkwitz-Riley 2nd, 2 Linkwitz-Riley 4th, 3 Q-controlled 2nd) |
+| DRC, common, SET | 2 frequency 1 Hz, 3 frequency 2 Hz, 4 Q 1, 5 Q 2 |
+| DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
+| DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
+
+DRC bands: b = 0 in full mode; 1 low, 2 high with two bands; 1 low, 2 mid, 3 high with three.
+EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu and refuses `01`.
+Ranges and factory values: [Parameters](./parameter-tuning.md).
+
+### 5. Block IDs
+
+| ID | Block | ID | Block |
+|---|---|---|---|
+| `01` | Pre Gain | `0C` | ISF 2 |
+| `02` | Compander | `0D` | Pre EQ |
+| `03` | Exciter | `0E` | MM Gain |
+| `04` | Dynamic Bass | `0F` | Virtual Bass |
+| `05` | Dynamic EQ | `10` | Sub Gain |
+| `06` | EQ 1 | `11` | Sub Dynamic Bass |
+| `07` | EQ 2 | `12` | Sub EQ |
+| `08` | DRC | `13` | Sub Dynamic EQ |
+| `09` | Post Gain | `14` | Sub DRC |
+| `0A` | Left/Right EQ | `15` | Sub Virtual Bass |
+| `0B` | ISF 1 | `F0` | System |
+
+`16`-`1F` are reserved. `20`-`7F` are blocks added to the graph; the app picks the IDs. `80`-`FE` are ports, Mono blocks and mixers inside a graph.
+
+### 6. System settings
+
+| Key | Setting | Values |
+|---|---|---|
+| 1 | mute source | 0 off, 1 no clock, 2 input level |
+| 2 | mute level | -96 to 0 dBFS |
+| 3 | mute time | 100 to 600000 ms below the level |
+| 4 | both cores | 0 / 1 |
+| 5 | output guard | 0 / 1 |
+| 6 | WiFi | 0 / 1 |
+| 7 | mute after a rate change | 100 to 60000 ms |
+| `70` | restart | value ignored |
+| `71` | forget the stored settings, except WiFi | value ignored |
+| `80`-`85` | read only | muted now, input level dBFS, GPIO of the mute output (-1 = none), two cores available, master mode, WiFi available |
+
+Keys from `70` on are hexadecimal.
+
+### 7. Graph format
+
+```
+header   8 bytes   [2][number of nodes][number of wires][0][0][0][CRC-16 of all other bytes]
+node     5 bytes   [ID][kind][x][y][number]
+wire     5 bytes   [from ID][to ID][input, bit 7 = inverted][gain dB x 256 i16]
+```
+
+- The CRC-16 is that of `src/utils/crc16.h`.
+- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 6 Virtual Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC.
+- Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono. Mixers are still refused.
+- x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
+- Input, inversion and gain of a wire only matter for mixers.
+
+Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice, 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 sub path without a common Mono block, 11 too many parallel branches, 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
+
+### 8. HTTP
+
+The device serves the app at `http://esp32-dsp.local/` (port 80) and accepts:
+
+| Request | Body |
+|---|---|
+| `POST /api/wifi/sta` | `{"ssid": "...", "pass": "...", "ip": "optional"}` |
+| `POST /api/wifi/ap` | none |
 
 ---
 
 <a name="tiếng-việt"></a>
 
-## ⚡ Giao Thức Nhị Phân (Tiếng Việt)
+## Giao Thức Nhị Phân (Tiếng Việt)
 
-### 1. Định dạng Frame
-Mạch sử dụng giao thức nhị phân tối ưu để giảm độ trễ điều khiển.
+USB và WebSocket dùng chung một loại frame. Các bảng mã lệnh, tham số và ID ở phần tiếng Anh dùng chung cho cả hai ngôn ngữ; phần này giải thích cách dùng.
+
+### 1. Frame
 
 ```
-[Bắt đầu: 0xAA55][Lệnh: 1B][Module: 1B][Độ dài: 2B LE][Dữ liệu: N bytes][Checksum: 1B]
+[AA][55][CMD][MODULE][LEN_L][LEN_H][DATA ...][CRC]
 ```
 
-### 2. Mã lệnh quan trọng
-- **0x01 (SET_PARAM)**: Cấu hình tham số (Volume, Gain, Thresh...).
-- **0x05 (SET_EQ_BAND)**: Chỉnh EQ (Tần số, Độ lợi, Q).
-- **0x09 (GET_ALL_STATE)**: Lệnh đồng bộ toàn bộ App (Dùng Batching).
-- **0x20 - 0x24**: Các lệnh cấu hình WiFi.
-- **0x32**: Lệnh Heartbeat (Nhịp tim) duy trì kết nối.
+- `CMD`: mã lệnh, xem [bảng lệnh](#3-commands).
+- `MODULE`: ID của khối nhận lệnh ([bảng ID](#5-block-ids)), `F0` là hệ thống.
+- `LEN`: số byte dữ liệu, byte thấp trước. Thiết bị bỏ qua frame có hơn 64 byte dữ liệu.
+- `CRC`: XOR từ `CMD` đến byte dữ liệu cuối, không tính `AA 55`.
+- Mọi số đều little-endian, `f32` là số thực IEEE 754.
+- USB chạy 115200 baud. WebSocket ở `ws://<địa chỉ>/ws`, gói nhị phân: gói gửi đến thiết bị chứa đúng một frame, gói từ thiết bị có thể chứa nhiều frame nối tiếp.
 
-### 3. Đặc tính kỹ thuật
-- **Dữ liệu**: Sử dụng số nguyên cố định (Fixed-point) thay vì số thực để tối ưu CPU.
-- **Batching**: Gộp hàng trăm gói tin vào 1 gói WebSocket duy nhất để đồng bộ trong tích tắc.
-- **An toàn**: Mọi gói tin đều được kiểm tra CRC8 trước khi thực thi.
+Ví dụ:
 
----
-**Last Updated**: April 30, 2026
+```
+AA 55 0A F0 00 00 FA                      xin toàn bộ trạng thái
+AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -20.0 dB
+```
+
+### 2. Trả lời
+
+- `FE` là ACK, dữ liệu `[trạng thái]`: 0 = xong, khác 0 = bị từ chối. Một số lệnh gửi thêm dữ liệu phía sau.
+- `FF` là lỗi, dữ liệu `[mã]`: `03` dữ liệu không dùng được (WiFi), `04` tham số DRC không có, `10` WiFi không chạy.
+- Lệnh thay đổi hiệu ứng nằm trong hàng đợi của task Audio, áp dụng xong mới có ACK.
+- Khối không tồn tại, hoặc lệnh không hợp loại khối: ACK 1. Mã lệnh lạ thì không có trả lời.
+- Toàn bộ trạng thái kết thúc bằng ACK 0 của module `F0`. ACK của các lệnh trước đó đến trước, nên ACK đầu tiên chưa có nghĩa là đã nhận đủ.
+
+### 3. Những chỗ dễ nhầm
+
+- **Band EQ**: gửi đi thì gain là dB x 256, Q là Q x 1024; thiết bị báo về thì là giá trị thật.
+- **Ratio**: của Compander luôn là x 100. Của DRC gửi đi x 100, báo về giá trị thật.
+- **Tham số chung của DRC**: số 3 và 4 khi gửi và khi báo về khác nhau, xem [bảng tham số](#4-parameters-of-command-01).
+- **Left/Right EQ**: bit 7 của số band chọn kênh phải.
+- **Slot preset** trong lệnh là 0-4, app hiện 1-5.
+- **Log** (`56`) tự tắt sau 10 giây, muốn tiếp thì gửi lại.
+- **Mật khẩu WiFi** truyền không mã hoá.
+
+### 4. Gửi một sơ đồ hiệu ứng
+
+1. Ghép header, các node và các wire theo [định dạng](#7-graph-format), tính CRC-16.
+2. Chia thành phần tối đa 60 byte, gửi lần lượt bằng `5B`, chờ ACK của từng phần.
+3. Phần cuối có ACK 0 là sơ đồ được nhận. Sau đó thiết bị báo lại sơ đồ, tham số của các khối mới và danh sách khối.
+4. Bị từ chối thì ACK là `[1][mã lỗi][ID khối, FF = không có]`, sơ đồ đang chạy giữ nguyên.
+
+Gửi `5B` không kèm dữ liệu là về sơ đồ xuất xưởng.

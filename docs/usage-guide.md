@@ -1,4 +1,4 @@
-# Usage Guide - ESP32 DSP Core GUI
+# Usage Guide
 
 > **Languages**: [English](#english) | [Tiếng Việt](#tiếng-việt)
 
@@ -8,150 +8,144 @@
 
 ## Usage Guide (English)
 
-### GUI Overview
+The control app runs as a desktop app (USB or WiFi) or in a browser that opens the address of the device (WiFi). Both show the same pages. How to install it: [Getting Started](./getting-started.md).
 
-The ESP32 DSP Core control application (Electron-based) provides a user-friendly interface to:
-- Connect to and control ESP32 DSP board via UART
-- Enable/disable modules in real-time
-- Adjust parameters with live feedback
-- Design and visualize EQ curves
-- Save/load presets
+### 1. Connect
 
-### Main Window Layout
+**Connect via Serial (USB)** tries all ports until a device answers. **Manual Selection** lets you pick the port yourself.
 
-<img width="2443" height="1574" alt="{51F4B98E-F3B9-43BF-8073-599A7667CA8D}" src="https://github.com/user-attachments/assets/b9b29d46-0472-4ce6-9631-57951dc82543" />
+**Connect via WiFi (mDNS)** looks for `esp32-dsp.local`. If that name is not found, enter the IP address or let the app search the network with **Auto Scan Subnets**.
 
----
+The bar at the top shows the load of the DSP, the memory in use, the sample rate and the connection. At the bottom are the presets and a status line that says what was applied, saved or refused.
 
-### Step-by-Step Usage
+### 2. Schematic tab
 
-#### 1. **Connect to ESP32**
+![The Schematic tab](./images/schematic.png)
 
-```
-1. When started app will go to auto detect state
-   → Send packet all port with ESP32 DSP board vi USB-TTL until find right device
+The drawing is what the device runs: every block is one effect, the wires are the way of the signal. The picture comes from the firmware code running on a PC, so its load figures are not those of a board.
 
-OR
+**Change a setting.** Click a block. Its panel opens at the side, and every change is heard at once. The switch on a block turns the effect on and off. Pre EQ, Pre Gain and Post Gain are always on. The switch of Sub Gain turns the whole sub output on and off.
 
-1. Manually select port from dropdown menu
-2. Click "Connect" button
-3. Wait for goto main layout
-```
+**Change the drawing.** Blocks and wires are a draft until you press **Apply**. The sound then fades out, switches and fades in again. If the device does not accept a drawing, it goes on with the old one, and the app marks the block that is the reason.
 
-#### 2. **Enable/Disable Modules**
+| To | Do |
+|---|---|
+| add a block | drag it from **Add block** into the drawing. Dropped on a wire, it goes into the signal path. On a phone: tap it, then tap the wire or an empty place |
+| connect | drag from an output (orange) to an input (blue), or click one and then the other block |
+| swap input and output of a block | hold one of its pins for half a second |
+| remove a block or a wire | click it, then **Delete** or the Delete key |
+| move several blocks | draw a box around them with the left button, then drag one of them |
+| move the view, zoom | hold the right button and drag, turn the mouse wheel |
+| see everything again | click the percentage between − and + |
+| go back | **Undo**, **Redo** or Ctrl+Z, Ctrl+Y |
+| tidy up | **Arrange** |
+| start again | **Factory** draws the factory path. Blocks that stay in the drawing keep their settings |
 
-Click switch next to module name:
+New blocks start switched off, so that you can set them up first. Only the gain block starts switched on.
 
-<img width="2402" height="72" alt="{D8D60A6F-4EF0-4068-88DB-A84D0CD395DF}" src="https://github.com/user-attachments/assets/3da55d9b-db65-4d4b-9ab1-449db61441fb" />
+**The way to the sub** begins at a **Mono** block. It can leave the main path after any block. Put an EQ with a low pass into it, otherwise the sub gets the full range. The app warns if there is none.
 
-```
-☑ Module = ENABLED (active in pipeline)
-☐ Module = DISABLED (bypassed)
-```
+The numbers beside the zoom buttons are the load of the two cores. The load of a single block is shown on the block.
 
-**Note**: Disabled modules consume NO CPU
+### 3. EQ graph
 
-#### 3. **Adjust Parameters**
+![Panel of an EQ](./images/eq-panel.png)
 
-Each module has sliders/controls:
+| To | Do |
+|---|---|
+| add a band | double-click an empty place in the graph, or **Add band** |
+| set frequency and gain | drag the point |
+| set Q | turn the mouse wheel over the selected point |
+| set the gain to 0 dB | double-click the point |
+| type exact values, change the type | use the row of the band |
+| see more or less gain | choose the range above the dB scale, ±3 to ±48 dB |
+| make panel or graph larger | drag the bar at the edge |
 
-<img width="2414" height="279" alt="{6D8A3303-6181-4D38-9B5B-CE278662EEBF}" src="https://github.com/user-attachments/assets/6e24eaeb-b1f2-4df2-9aca-648559c4eca2" />
+The range only changes the view. A band can have up to ±24 dB in every range, and one outside the visible range is drawn as an arrow at the edge. The range and the sizes are remembered by the browser or app, not by the device.
 
-**How to Use**:
-- Click and drag slider
-- OR type value directly in text box
-- Changes send immediately to ESP32
+An EQ has 10 bands. The ISF block has one EQ for each of its presets and moves between them with the level of the music.
 
-#### 4. **Design EQ Curves**
+### 4. Presets
 
-Click "EQ Designer..." button for EQ1 or EQ2:
+There are 5 presets, stored in the device. A preset holds the drawing and the settings of all blocks.
 
-<img width="2401" height="861" alt="{CCEF9C50-2971-4149-ABC2-2D52FD16A150}" src="https://github.com/user-attachments/assets/1f6c3df9-34ad-4205-8bd3-2d1362d198b6" />
+- Click **1** to **5** to load a preset. Changes that are not saved are lost.
+- **SAVE** stores into the current preset. A right click on a number stores into that one.
+- After a restart the device loads the preset that was used last.
+- A new sample rate loads the preset again, so save before you switch the source to another rate.
+- A drawing that was not applied is not saved.
 
-**Per Band Parameters**:
-- **Frequency**: 20Hz - 20kHz
-- **Gain**: -24dB to +24dB
-- **Q (Q Factor)**: 0.1 - 10 (higher = narrower)
+MM Gain, mute, the settings of `sys` and the WiFi settings are not part of a preset.
 
-#### 5. **Save Presets**
+### 5. CLI tab
 
-```
-1. Adjust all modules and parameters
-2. Click "Save" button
-3. Preset saved to ESP32 NVS
-4. Next power-on: It will automatically load the preset that you used previously.
-```
+Everything can also be done with commands. `help` lists them, `help eq1` shows the parameters of a block and their ranges.
 
-**Preset Slots**: 8 available (0-7)
+| Command | Does |
+|---|---|
+| `get comp`, `get eq1.b3` | show values |
+| `set comp.threshold -20` | set one value |
+| `set eq1.b1 type=hp freq=40 q=0.7 on` | set several values |
+| `enable drc`, `disable drc` | switch an effect |
+| `save 1`, `load 1` | presets |
+| `graph` | show the drawing and the load of its blocks |
+| `graph add eq before drc`, then `graph apply` | add a block |
+| `graph connect eq1 mono` | take the signal of the sub after EQ 1 |
+| `sys` | show the system settings |
+| `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
+| `log on`, `prof on` | show the log and the CPU profile of the device |
 
-#### 6. **Load Presets**
+System settings are applied and stored at once:
 
-```
-1. Click 1->4 preset slot button
-2. All module states restored
-3. GUI sliders update automatically
-```
+| Setting | Meaning |
+|---|---|
+| `sys.mute_source` | when the mute output is used: `clock` (no input clock), `level` (no clock, or the input is quieter than `sys.mute_db`), `off` |
+| `sys.mute_db`, `sys.mute_ms` | level and time for `level` |
+| `sys.rate_mute_ms` | how long to stay muted after a new sample rate |
+| `sys.dualcore` | use both cores (ESP32-S3) |
+| `sys.guard` | output guard: mutes a block with invalid samples and measures the peak |
+| `sys.wifi` | WiFi, also `wifi on` and `wifi off` |
 
----
+`sys defaults` sets them back, except WiFi. `reboot` restarts the device.
 
-### Advanced Tips
+### 6. WiFi
 
-#### A. Real-Time Listening
+WiFi needs a firmware without `ONLY_SERIAL`. It is off until you turn it on with `wifi on`.
 
-Enable/disable modules while music plays:
-- Notice changes instantly
-- No audio interruption
-- Perfect for A/B testing
+1. The device opens the network `ESP32-DSP`, password `dsp12345`. Join it and open `http://192.168.4.1` or `http://esp32-dsp.local`.
+2. To use your own network, open the WiFi settings in the app, choose the network and enter its password. The device connects, saves the current preset and restarts after 5 seconds. Then it is at `http://esp32-dsp.local` in your network.
+3. If it does not reach that network within 10 seconds after the start, it opens `ESP32-DSP` again.
 
-#### B. CPU Monitoring
+Name and password of its own network can be changed on the same page. Anyone in the network can control the device, there is no login.
 
-Watch CPU usage % while adjusting:
-```
-CPU Usage: 45% (comfortable)
-CPU Usage: 92% (approaching limit)
-```
+### 7. Buttons, light and display
 
-If exceeds 95%:
-- Disable complex modules (DRC, multiple EQ)
-- Reduce filter order
-- Consider using fewer EQ bands
+These depend on the board, see [pin_config.h](../include/pin_config.h).
 
-#### C. Gain Staging
+**Power button** (ESP32-S3, builds without a display): hold it for 5 seconds to switch off. Without an input clock the device switches itself off after 30 minutes. Both need the power latch of the board.
 
-For clean audio:
-1. Set NoiseGate threshold just above noise floor
-2. Adjust Compander to prevent clipping
-3. Use SoftClipper only as safety limiter
-4. Master Volume should be 0dB (unity)
+**Status light** (ESP32-S3):
 
-#### D. Preset Organization
+| Light | Meaning |
+|---|---|
+| breathing red | no input clock |
+| breathing purple | no input clock, WiFi is off |
+| blue / green / cyan-blue | 44.1 / 48 / 96 kHz |
+| turning red | load above 85 % |
+| flashing red | almost no memory left |
 
-**Suggested naming** (in presets):
-- Slot 0: Default flat response
-- Slot 1: Bass boost (for bass music)
-- Slot 2: Bright (for vocals)
-- Slot 3: Treble cut (for harsh sources)
+**Display and encoder** (ESP32-S3, `USING_DISPLAY`): volume, bass, mid and treble, buttons for the Bluetooth module, brightness and WiFi, presets and the switches of the built-in blocks. The order of the blocks can only be changed in the app.
 
-#### E. WiFi Off Mode
+### 8. If something is wrong
 
-To minimize audio distortion (by preventing frame processing lag under high heap memory usage) and free up system resources:
-1. **Activate**: Double-press the power button (`POWER_PIN_OFF` / GPIO 40) rapidly. 
-   - The current DSP parameters (EQ, volume, etc.) will be **automatically saved** as the boot default (Preset Slot 0).
-   - The WiFi transceiver will turn **fully OFF**, and the status LED will breathe **Purple/Magenta**.
-2. **Deactivate**: Double-press the power button again. WiFi will resume and reconnect.
-3. **NVS Persistence**: The WiFi state is remembered in NVS. If you boot the device while WiFi is OFF, it will remain OFF on boot (showing breathing purple) without ever initializing WiFi, keeping the RF environment silent.
-
----
-
-### Common Issues
-
-| Issue | Solution |
-|-------|----------|
-| Sliders jump around | Check USB cable, try different port |
-| No sound after enable | Verify audio connections |
-| Preset won't load | Check slot number valid (0-7) |
-| GUI freezes | Disconnect, wait 5s, reconnect |
-| Parameters reset after power | Save preset to Slot 0 |
+| Problem | Try |
+|---|---|
+| no device found | another USB cable or port, **Manual Selection**. On the ESP32-S3 it is the USB port of the chip itself |
+| no sound | is the rate shown at the top? If not, there is no input clock. Otherwise look at Pre Gain, Post Gain and the source |
+| no sub | switch of Sub Gain, drawing applied, way to **OUT SUB** complete |
+| distorted when loud | lower Pre Gain or Post Gain. There is no limiter after Post Gain |
+| clicks or gaps | load of the cores near 100 %? Switch off or remove effects. The largest ones are shown by `graph` |
+| settings gone after a restart | press **SAVE** |
 
 ---
 
@@ -159,119 +153,131 @@ To minimize audio distortion (by preventing frame processing lag under high heap
 
 ## Hướng Dẫn Sử Dụng (Tiếng Việt)
 
-### Tổng Quan Giao Diện
+App điều khiển chạy dưới dạng ứng dụng trên máy tính (USB hoặc WiFi), hoặc trong trình duyệt mở địa chỉ của thiết bị (WiFi). Hai cách có giao diện giống nhau. Cách cài: [Bắt đầu](./getting-started.md#tiếng-việt).
 
-Ứng dụng điều khiển ESP32 DSP Core (dựa trên Electron) cung cấp giao diện thân thiện để:
-- Kết nối và điều khiển bo mạch ESP32 qua UART
-- Bật/tắt module thời gian thực
-- Điều chỉnh tham số với phản hồi trực tiếp
-- Thiết kế và trực quan hóa đường cong EQ
-- Lưu/tải preset
+### 1. Kết nối
 
-### Bố Cục Cửa Sổ Chính
+**Connect via Serial (USB)** thử lần lượt các cổng cho đến khi có thiết bị trả lời. **Manual Selection** để tự chọn cổng.
 
-<img width="2443" height="1574" alt="{51F4B98E-F3B9-43BF-8073-599A7667CA8D}" src="https://github.com/user-attachments/assets/b9b29d46-0472-4ce6-9631-57951dc82543" />
+**Connect via WiFi (mDNS)** tìm `esp32-dsp.local`. Không thấy thì nhập địa chỉ IP, hoặc để app dò trong mạng bằng **Auto Scan Subnets**.
 
-### Hướng Dẫn Từng Bước
+Thanh trên cùng cho biết tải của DSP, bộ nhớ đang dùng, tần số lấy mẫu và kết nối. Phía dưới là các preset và dòng trạng thái: việc gì đã áp dụng, đã lưu hay bị từ chối.
 
-#### 1. **Kết Nối với ESP32**
+### 2. Tab Schematic
 
-```
-1. Khi mở app lần đầu đầu sẽ auto scan tất cả port
-   App sẽ gửi sync packet cho từng port qua USB-TTL đến khi tìm được đúng thiết bị
+![Tab Schematic](./images/schematic.png)
 
-HOẶC
+Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là một hiệu ứng, dây là đường đi của tín hiệu. Ảnh chụp khi code firmware chạy trên máy tính, nên số tải trong ảnh không phải của board.
 
-1. Chọn cổng thủ công từ menu
-2. Nhấp nút "Kết Nối"
-3. Chờ thông báo "✓ Đã Kết Nối"
-```
+**Chỉnh thông số.** Bấm vào một khối, bảng chỉnh mở ra bên cạnh, thay đổi có tác dụng ngay. Công tắc trên khối để bật và tắt hiệu ứng. Pre EQ, Pre Gain và Post Gain luôn bật. Công tắc của Sub Gain bật và tắt cả ngõ ra sub.
 
-#### 2. **Bật/Tắt Module**
+**Sửa hình vẽ.** Khối và dây chỉ là bản nháp cho đến khi bấm **Apply**. Lúc đó tiếng nhỏ dần, chuyển sang sơ đồ mới rồi lớn dần trở lại. Nếu thiết bị không nhận sơ đồ, nó chạy tiếp sơ đồ cũ và app đánh dấu khối gây ra lỗi.
 
-Bật/Tắt công tắt bên cạnh tên module:
+| Muốn | Làm |
+|---|---|
+| thêm khối | kéo từ cột **Add block** vào hình. Thả lên một dây thì khối chen vào đường tín hiệu đó. Trên điện thoại: chạm vào khối, rồi chạm vào dây hoặc chỗ trống |
+| nối dây | kéo từ ngõ ra (cam) đến ngõ vào (xanh dương), hoặc bấm một đầu rồi bấm khối kia |
+| đổi chỗ ngõ vào và ngõ ra của khối | giữ một đầu nối nửa giây |
+| xoá khối hoặc dây | bấm chọn, rồi **Delete** hoặc phím Delete |
+| di chuyển nhiều khối | giữ chuột trái và kéo khung quanh chúng, rồi kéo một khối trong đó |
+| di chuyển khung nhìn, phóng to thu nhỏ | giữ chuột phải và kéo, lăn chuột |
+| xem lại toàn bộ | bấm vào số phần trăm giữa − và + |
+| quay lại bước trước | **Undo**, **Redo** hoặc Ctrl+Z, Ctrl+Y |
+| sắp xếp gọn | **Arrange** |
+| làm lại từ đầu | **Factory** vẽ sơ đồ xuất xưởng. Khối nào còn trong hình thì giữ nguyên thông số |
 
-<img width="2402" height="72" alt="{D8D60A6F-4EF0-4068-88DB-A84D0CD395DF}" src="https://github.com/user-attachments/assets/231b355e-f248-4841-9393-df6b14b7e791" />
+Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng khối Gain bật sẵn.
 
-```
-☑ Module = BẬT (hoạt động)
-☐ Module = TẮT (bỏ qua)
-```
+**Đường ra sub** bắt đầu từ khối **Mono**, có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
 
-#### 3. **Điều Chỉnh Tham Số**
+Hai con số cạnh nút zoom là tải của hai nhân. Tải của từng khối hiện trên khối đó.
 
-Sử dụng thanh trượt/điều khiển:
+### 3. Đồ thị EQ
 
-<img width="2414" height="279" alt="{6D8A3303-6181-4D38-9B5B-CE278662EEBF}" src="https://github.com/user-attachments/assets/6e24eaeb-b1f2-4df2-9aca-648559c4eca2" />
+![Bảng chỉnh của một EQ](./images/eq-panel.png)
 
-#### 4. **Thiết Kế Đường Cong EQ**
+| Muốn | Làm |
+|---|---|
+| thêm band | bấm đúp vào chỗ trống trên đồ thị, hoặc **Add band** |
+| chỉnh tần số và gain | kéo điểm của band |
+| chỉnh Q | lăn chuột trên điểm đang chọn |
+| đưa gain về 0 dB | bấm đúp vào điểm |
+| nhập số chính xác, đổi loại filter | dùng hàng của band đó |
+| xem dải gain rộng hơn hoặc hẹp hơn | chọn mức phía trên thang dB, từ ±3 đến ±48 dB |
+| làm bảng hoặc đồ thị lớn hơn | kéo thanh ở mép |
 
-<img width="2401" height="861" alt="{CCEF9C50-2971-4149-ABC2-2D52FD16A150}" src="https://github.com/user-attachments/assets/1f6c3df9-34ad-4205-8bd3-2d1362d198b6" />
+Mức này chỉ đổi cách hiển thị. Ở mức nào band cũng chỉnh được tối đa ±24 dB, band nằm ngoài phạm vi đang xem được vẽ thành mũi tên ở mép. Mức gain và các kích thước do trình duyệt hoặc app nhớ, không lưu trong thiết bị.
 
-#### 5. **Lưu Preset**
+Một EQ có 10 band. Khối ISF có một EQ cho mỗi preset của nó và chuyển giữa các preset theo độ lớn của nhạc.
 
-```
-1. Điều chỉnh tất cả module
-2. Nhấp "Save"
-3. Preset lưu vào NVS của ESP32
-4. Lần khởi động tiếp: sẽ tự động load preset được sử dụng trước khi tắt
-```
+### 4. Preset
 
-#### 6. **Tải Preset**
+Có 5 preset, lưu trong thiết bị. Mỗi preset gồm sơ đồ và thông số của mọi khối.
 
-```
-1. Nhấp preset slot từ 1->4
-2. Nó sẽ tự động khôi phục tất cả trạng thái module
-3. Thanh trượt GUI cập nhật tự động
-```
+- Bấm **1** đến **5** để nạp. Những thay đổi chưa lưu sẽ mất.
+- **SAVE** lưu vào preset đang dùng. Bấm chuột phải vào một số để lưu vào số đó.
+- Khởi động lại thì thiết bị nạp preset dùng lần cuối.
+- Khi tần số lấy mẫu đổi, preset được nạp lại, vì vậy hãy lưu trước khi chuyển nguồn sang tần số khác.
+- Hình vẽ chưa bấm Apply thì không được lưu.
 
----
+MM Gain, mute, các cài đặt `sys` và cài đặt WiFi không nằm trong preset.
 
-### Mẹo Nâng Cao
+### 5. Tab CLI
 
-#### A. Nghe Trực Tiếp Thời Gian Thực
+Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `help eq1` cho biết tham số của khối và phạm vi. Các lệnh thường dùng nằm trong [bảng ở phần tiếng Anh](#5-cli-tab).
 
-- Bật/tắt module trong khi nhạc chạy
-- Nhận thấy thay đổi ngay lập tức
-- Hoàn hảo cho so sánh A/B
+- `graph add`, `graph connect`... chỉ là bản nháp, phải có `graph apply`.
+- `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
+- `log on` hiện log của thiết bị, `prof on` hiện thêm số đo CPU.
 
-#### B. Giám Sát CPU
+Các cài đặt hệ thống có tác dụng và được lưu ngay:
 
-```
-Sử Dụng CPU: 45% (thoải mái)
-Sử Dụng CPU: 92% (gần đạt giới hạn)
-```
+| Cài đặt | Ý nghĩa |
+|---|---|
+| `sys.mute_source` | khi nào dùng ngõ mute: `clock` (mất clock ngõ vào), `level` (mất clock, hoặc tín hiệu nhỏ hơn `sys.mute_db`), `off` |
+| `sys.mute_db`, `sys.mute_ms` | mức và thời gian cho `level` |
+| `sys.rate_mute_ms` | giữ mute bao lâu sau khi đổi tần số lấy mẫu |
+| `sys.dualcore` | dùng cả hai nhân (ESP32-S3) |
+| `sys.guard` | bảo vệ ngõ ra: tắt tiếng block có mẫu không hợp lệ và đo đỉnh |
+| `sys.wifi` | WiFi, cũng có thể dùng `wifi on` và `wifi off` |
 
-Nếu vượt 95%:
-- Tắt module phức tạp (DRC, EQ đa)
-- Giảm thứ tự bộ lọc
-- Sử dụng ít dải EQ hơn
+`sys defaults` đưa về mặc định, trừ WiFi. `reboot` khởi động lại thiết bị.
 
-#### C. Điều Chỉnh Đạt
+### 6. WiFi
 
-Để âm thanh sạch:
-1. Đặt ngưỡng NoiseGate trên tiếng ồn nền
-2. Điều chỉnh Compander để tránh cắt ngắn
-3. Sử dụng SoftClipper chỉ như an toàn
-4. Master Volume nên là 0dB (unity)
+Cần firmware không có `ONLY_SERIAL`. WiFi tắt cho đến khi bật bằng `wifi on`.
 
-#### D. Chế độ Tắt WiFi (WiFi Off)
+1. Thiết bị phát mạng `ESP32-DSP`, mật khẩu `dsp12345`. Vào mạng đó rồi mở `http://192.168.4.1` hoặc `http://esp32-dsp.local`.
+2. Muốn dùng mạng nhà: mở cài đặt WiFi trong app, chọn mạng và nhập mật khẩu. Thiết bị kết nối, lưu preset hiện tại và khởi động lại sau 5 giây. Sau đó mở `http://esp32-dsp.local` trong mạng nhà.
+3. Nếu trong 10 giây sau khi khởi động không vào được mạng đó, thiết bị phát lại mạng `ESP32-DSP`.
 
-Để giảm thiểu hiện tượng méo âm thanh (do bộ nhớ heap tăng cao gây trễ xử lý khung nhạc) và giải phóng tài nguyên hệ thống:
-1. **Kích hoạt**: Nhấn đúp nhanh nút nguồn (`POWER_PIN_OFF` / GPIO 40).
-   - Hệ thống tự động **lưu cấu hình âm thanh** hiện tại làm mặc định khởi động (NVS Preset 0).
-   - Chip WiFi sẽ được **tắt hoàn toàn**, và đèn LED trạng thái chuyển sang **hiệu ứng thở màu Tím/Magenta**.
-2. **Khôi phục**: Nhấn đúp nhanh nút nguồn lần nữa. WiFi sẽ tự động bật lại và kết nối lại thiết bị.
-3. **Lưu trạng thái bền vững**: Trạng thái WiFi Off được ghi nhớ vào bộ nhớ NVS. Nếu bạn khởi động lại mạch khi đang ở chế độ Tắt WiFi, WiFi sẽ tiếp tục được khóa tắt ngay từ giây đầu tiên (LED thở tím) để đảm bảo môi trường hoạt động tốt nhất.
+Tên và mật khẩu của mạng do thiết bị phát đổi được ở cùng trang này. Ai ở trong mạng cũng điều khiển được thiết bị, không có đăng nhập.
 
----
+### 7. Nút, đèn và màn hình
 
-### Vấn Đề Phổ Biến
+Tuỳ board, xem [pin_config.h](../include/pin_config.h).
 
-| Vấn Đề | Giải Pháp |
-|--------|----------|
-| Thanh trượt nhảy | Kiểm tra cáp USB, thử cổng khác |
-| Không có âm thanh | Kiểm tra đầu nối audio |
-| Preset không tải | Kiểm tra số slot hợp lệ (0-7) |
-| GUI bị đóng băng | Ngắt kết nối, chờ 5s, kết nối lại |
-| Tham số đặt lại sau khởi động | Lưu preset vào Slot 0 |
+**Nút nguồn** (ESP32-S3, bản không có màn hình): giữ 5 giây để tắt. Không có clock ngõ vào thì sau 30 phút thiết bị tự tắt. Cả hai cần mạch chốt nguồn trên board.
+
+**Đèn trạng thái** (ESP32-S3):
+
+| Đèn | Ý nghĩa |
+|---|---|
+| đỏ, sáng dần tắt dần | không có clock ngõ vào |
+| tím, sáng dần tắt dần | không có clock ngõ vào, WiFi đang tắt |
+| xanh dương / xanh lá / xanh lơ | 44.1 / 48 / 96 kHz |
+| ngả sang đỏ | tải trên 85 % |
+| nháy đỏ | gần hết bộ nhớ |
+
+**Màn hình và núm xoay** (ESP32-S3, `USING_DISPLAY`): âm lượng, bass, mid, treble, các nút cho module Bluetooth, độ sáng và WiFi, preset và công tắc của các khối có sẵn. Thứ tự các khối chỉ đổi được trong app.
+
+### 8. Khi có vấn đề
+
+| Vấn đề | Thử |
+|---|---|
+| không tìm thấy thiết bị | đổi cáp hoặc cổng USB, dùng **Manual Selection**. Với ESP32-S3 phải cắm vào cổng USB của chính con chip |
+| không có tiếng | phía trên có hiện tần số không? Không có là mất clock ngõ vào. Nếu có thì xem Pre Gain, Post Gain và nguồn phát |
+| sub không có tiếng | công tắc của Sub Gain, đã bấm Apply chưa, đường đến **OUT SUB** có liền không |
+| méo khi mở lớn | giảm Pre Gain hoặc Post Gain. Sau Post Gain không có limiter |
+| tiếng lách tách hoặc bị ngắt | tải của nhân có gần 100 % không? Tắt hoặc bỏ bớt hiệu ứng, lệnh `graph` cho biết khối nào nặng nhất |
+| mất thông số sau khi khởi động lại | bấm **SAVE** |

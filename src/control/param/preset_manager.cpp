@@ -17,7 +17,9 @@
 
 #define PRESET_VERSION 1
 #define PRESET_HEAD    6
-#define PRESET_MAX     6000      // all slots of this size, and a copy while one is replaced, fit into the partition
+// All slots of this size, and a copy while one is replaced, fit into the partition of the 16 MB table. That of the 4 MB table
+// is one page smaller: there NVS may refuse to replace one of five full slots, which then keeps what it had.
+#define PRESET_MAX     6000
 
 typedef std::lock_guard<std::recursive_mutex> Hold;
 

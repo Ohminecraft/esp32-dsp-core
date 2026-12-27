@@ -7,7 +7,7 @@ Trạng thái: **đã duyệt**. Bản đầu duyệt ngày 26/12/2026; cùng ng
 | 1. Lõi | Xong, đã chạy trên board: không tốn thêm CPU, mọi bộ đếm lỗi đứng yên |
 | 2. Lưu và truyền | Xong, đã chạy trên board. Người dùng báo log không có vấn đề (tôi không xem log) |
 | 3a. Block tự do trong firmware và CLI | Code xong, host test và build cả hai chip đạt. **Chưa chạy trên board** |
-| 3b. Tab Schematic | Chưa |
+| 3b. Tab Schematic | Code xong: test trên máy tính đạt với Electron (cổng COM giả và WebSocket), UI nhúng và cỡ màn hình điện thoại; build cả hai chip đạt. **Chưa chạy trên board** |
 | 3c. Xuất/nạp file | Chưa |
 | 4. Nhánh song song | Chưa. Tới lúc đó Mixer vẫn bị từ chối, vì trộn hai nhánh khác lookahead khi chưa bù trễ sẽ bị comb |
 | 5. Hoàn thiện | Chưa |
@@ -36,10 +36,10 @@ Cách đi từ B sang C: các module có sẵn giữ nguyên ID cũ (`0x01` đ�
 
 ## 3. Giao diện (3b)
 
-Tab **Schematic** thay Main, Left Right và Sub Out. Tab BT Passthrough và CLI giữ nguyên. Bỏ hẳn phần kéo thứ tự chuỗi.
+Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo thứ tự chuỗi. Tab BT Passthrough cũng bỏ: lệnh AT gõ trong CLI bằng `atcmd <lệnh AT>`, dòng trả về hiện là `AT: ...`.
 
 ```
-[Apply] [Undo] [Redo] [Sắp lại] [Factory] [Xuất] [Nạp]     Core 0 34 %  Core 1 41 %   ● chưa Apply
+[Apply] ● chưa Apply  [Undo] [Redo] [Xoá]  [Sắp lại] [Factory] [Xuất] [Nạp]  [- 100 % +]   Core 0 34 %  Core 1 41 %
 ┌──────────────┬───────────────────────────────────────────────────────────────────────┐
 │ Thêm block   │ [IN]─[MM Gain]─[Pre EQ]─[Pre Gain]─┬──────────┐                       │
 │  EQ          │   🔒     🔒       🔒               [Compander]  [Mono]                │
@@ -51,13 +51,21 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Tab BT Passthrough và CLI 
 └──────────────┴───────────────────────────────────────────────────────────────────────┘
 ```
 
-- Kéo từ chân ra sang chân vào để nối. Trên điện thoại: chạm chân ra rồi chạm chân vào. Chọn dây hoặc block rồi Delete để xoá.
+- Chân vào (xanh dương) ở trên và bên trái, chân ra (cam) ở dưới và bên phải; không có dây thì chân thừa chỉ hiện khi cần. Rê chuột vào chân thì hiện IN hoặc OUT. Kéo từ chân ra vào block kia để nối. Trên điện thoại: chạm chân ra rồi chạm block kia.
+- Giữ một chân nửa giây thì nó đổi chỗ với chân đối diện: vào thành ra, ra thành vào. Đường tín hiệu không đổi, dây tự chọn chân gần. Chiều của block lưu theo sơ đồ và preset.
+- Giữ chuột phải để di chuyển bản vẽ, lăn chuột để phóng to thu nhỏ. Kéo chuột trái từ chỗ trống để quét chọn nhiều block, rồi kéo một block trong nhóm là cả nhóm đi theo.
+- Kéo thanh giữa bản vẽ và panel để đổi độ rộng panel, thanh dưới đồ thị để đổi chiều cao; nháy đúp là về cỡ gốc. Kích thước nhớ trong trình duyệt.
+- Đồ thị EQ có ô chọn thang gain từ ±3 đến ±48 dB, mặc định ±24 như trước, dùng chung cho mọi EQ và nhớ trong trình duyệt. Band vẫn chỉnh được tối đa ±24 dB; band nằm ngoài thang được vẽ thành mũi tên ở mép.
+- Thêm block: kéo từ danh sách vào hình, hoặc chạm tên rồi chạm chỗ đặt. Thả trúng một dây thì block chen vào dây đó. Kéo một block có sẵn lên dây khác cũng vậy: đó là cách đổi thứ tự, thay cho danh sách chuỗi cũ.
+- Chọn dây hoặc block rồi Delete để xoá.
 - Một chân ra nối được nhiều dây. Chân vào chỉ nhận một dây; muốn cộng tín hiệu thì dùng Mixer.
 - Chọn block thì mở panel chỉnh của block đó (đồ thị EQ, DRC, ISF, đồng hồ mức như bây giờ). Công tắc bật/tắt nằm ngay trên block.
 - Sửa dây và thêm/bớt block chỉ có hiệu lực khi bấm **Apply**. Chỉnh tham số có tác dụng ngay như cũ.
-- % CPU hiện trên từng block và cho cả hai lõi, đổi màu khi gần quá tải.
+- **Factory** cũng chỉ sửa hình vẽ, Undo được, bấm Apply mới có hiệu lực.
+- % CPU hiện trên từng block và cho cả hai lõi. Số của lõi đổi màu khi quá 75 % và 90 %.
+- Thiết bị từ chối thì báo lý do và tô đỏ đúng block gây lỗi. Mất kết nối rồi có lại thì bản nháp vẫn còn, nếu sơ đồ trên thiết bị không đổi.
 - Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ nào có low-pass, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono.
-- Vẽ bằng SVG và pointer events, không thêm thư viện, để chạy được cả trong UI nhúng.
+- Dây vẽ bằng SVG, block là phần tử HTML nằm trên, kéo thả bằng pointer events. Không thêm thư viện, để chạy được cả trong UI nhúng.
 
 ## 4. Firmware
 
@@ -99,8 +107,9 @@ Dùng chung code, giới hạn nhỏ hơn (22 module trong sơ đồ, 2 buffer).
 **Protocol** (không đổi lệnh cũ):
 
 - Byte MODULE của mọi lệnh tham số là ID của block, nên lệnh cũ dùng được ngay cho block mới.
-- `0x5B-0x5D` gửi, hỏi, báo sơ đồ. Từ 3a dùng định dạng số 2: node 5 byte `[id][loại][x][y][số trong tên]`, dây 5 byte như cũ. Firmware vẫn đọc định dạng số 1.
+- `0x5B-0x5D` gửi, hỏi, báo sơ đồ. Từ 3a dùng định dạng số 2: node 5 byte `[id][loại][x][y][số trong tên]`, dây 5 byte như cũ. Số trong tên tối đa 63; hai bit còn lại của byte đó cho app biết block quay chiều nào. Firmware vẫn đọc định dạng số 1.
 - `0x5E` hỏi, `0x5F` báo danh sách block: ID, loại, đang bật hay không, tải CPU.
+- `0x60` hỏi, `0x61` báo tải của từng lõi (từ 3b).
 - Toạ độ lưu trên thiết bị, 1 đơn vị là một ô lưới 20 px.
 
 **Preset**: một slot là một khối duy nhất gồm sơ đồ và tham số của từng block, có CRC, ghi vào key mới.
@@ -109,7 +118,7 @@ Dùng chung code, giới hạn nhỏ hơn (22 module trong sơ đồ, 2 buffer).
 - Slot do bản mới lưu thì v20 không đọc được.
 - Mỗi loại chỉ thêm field ở cuối, nên thêm tham số sau này không làm mất preset.
 
-**CLI**: block thêm vào có nhóm lệnh riêng (`get eq3`, `set eq3.b1.gain 3`, `enable drc2`). `graph add eq before drc`, `graph move eq3 before comp` (giữ nguyên cài đặt), `graph remove eq3`, `graph apply`. Gõ `graph` thì xem được cả % CPU từng block. Lệnh `chain` bỏ cùng lúc với giao diện kéo thứ tự ở 3b.
+**CLI**: block thêm vào có nhóm lệnh riêng (`get eq3`, `set eq3.b1.gain 3`, `enable drc2`). `graph add eq before drc`, `graph move eq3 before comp` (giữ nguyên cài đặt), `graph remove eq3`, `graph apply`. Gõ `graph` thì xem được cả % CPU từng block. Lệnh `chain` đã bỏ cùng giao diện kéo thứ tự ở 3b; firmware vẫn nhận `0x53-0x55` cho app cũ.
 
 **File (3c)**: JSON gồm sơ đồ và tham số từng block, cùng nội dung với một slot preset.
 

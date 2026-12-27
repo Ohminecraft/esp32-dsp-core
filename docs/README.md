@@ -6,62 +6,36 @@
 
 <a name="english"></a>
 
-## English Documentation
+## English
 
-Welcome to the comprehensive guide for ESP32 DSP Core. This documentation covers everything from basic usage to advanced development.
+| Document | What is in it |
+|---|---|
+| [Getting Started](./getting-started.md) | wiring, build, flashing a release, first test, troubleshooting |
+| [Usage Guide](./usage-guide.md) | the control app: connection, Schematic tab, EQ graphs, CLI tab, presets, WiFi |
+| [Parameters](./parameter-tuning.md) | every effect with ranges and factory values |
+| [Architecture](./architecture.md) | tasks and cores, effect graph, sample-rate changes, storage |
+| [Protocol](./protocol.md) | frames, commands, payloads and the graph format |
+| [Firmware Development](./firmware-development.md) | environments, build switches, logs, CPU profile, host tests |
+| [Adding Effects](./adding-effects.md) | steps for a new block type or a new parameter |
+| [Effect graph plan](./effect-graph-plan.md) | working notes on the effect graph: decisions and phases (Vietnamese) |
 
-### 📚 Guides
-
-1. **[Getting Started](./getting-started.md)** - Quick setup and first run
-2. **[Usage Guide](./usage-guide.md)** - How to use the GUI application and control DSP
-3. **[Parameter Tuning](./parameter-tuning.md)** - Detailed parameter reference for all 12 modules
-4. **[Adding Effects](./adding-effects.md)** - How to add new DSP modules to the pipeline
-5. **[UART Protocol](./protocol.md)** - Binary protocol specification for custom control
-6. **[Firmware Development](./firmware-development.md)** - Setting up development environment
-7. **[Architecture](./architecture.md)** - Deep dive into system architecture
-
-### 🎯 Quick Links
-
-- **Problem?** → Start with [Troubleshooting](./getting-started.md#troubleshooting)
-- **Want to code?** → Go to [Adding Effects](./adding-effects.md)
-- **Need details?** → Read [Parameter Tuning](./parameter-tuning.md)
-- **Protocol integration?** → Check [UART Protocol](./protocol.md)
-
-### 📋 File Structure
-
-```
-docs/
-├── README.md                    # This file
-├── getting-started.md          # Quick setup guide
-├── usage-guide.md              # GUI & application usage
-├── parameter-tuning.md         # All module parameters explained
-├── adding-effects.md           # Create new DSP modules
-├── protocol.md                 # UART binary protocol spec
-├── firmware-development.md     # Dev environment setup
-└── architecture.md             # System architecture details
-```
+The source is the authority. If a document and the code disagree, the code is right.
 
 ---
 
 <a name="tiếng-việt"></a>
 
-## Tài Liệu Tiếng Việt
+## Tiếng Việt
 
-Chào mừng đến hướng dẫn toàn diện cho ESP32 DSP Core. Tài liệu này bao gồm mọi thứ từ cơ bản đến phát triển nâng cao.
+| Tài liệu | Nội dung |
+|---|---|
+| [Bắt đầu](./getting-started.md#tiếng-việt) | nối dây, build, nạp bản release, thử lần đầu, xử lý sự cố |
+| [Hướng dẫn sử dụng](./usage-guide.md#tiếng-việt) | app điều khiển: kết nối, tab Schematic, đồ thị EQ, tab CLI, preset, WiFi |
+| [Tham số](./parameter-tuning.md#tiếng-việt) | từng hiệu ứng, phạm vi và giá trị xuất xưởng |
+| [Kiến trúc](./architecture.md#tiếng-việt) | các task và hai nhân, sơ đồ hiệu ứng, đổi tần số lấy mẫu, lưu trữ |
+| [Giao thức](./protocol.md#tiếng-việt) | frame, lệnh, dữ liệu và định dạng sơ đồ |
+| [Phát triển firmware](./firmware-development.md#tiếng-việt) | môi trường build, các tuỳ chọn, log, đo CPU, host test |
+| [Thêm hiệu ứng](./adding-effects.md#tiếng-việt) | các bước để thêm một loại khối hoặc một tham số |
+| [Kế hoạch sơ đồ hiệu ứng](./effect-graph-plan.md) | ghi chú khi làm sơ đồ hiệu ứng: quyết định và các giai đoạn |
 
-### 📚 Hướng Dẫn
-
-1. **[Bắt Đầu](./getting-started.md)** - Thiết lập nhanh và chạy lần đầu
-2. **[Hướng Dẫn Sử Dụng](./usage-guide.md)** - Cách sử dụng ứng dụng GUI và điều khiển DSP
-3. **[Chỉnh Tham Số](./parameter-tuning.md)** - Tham chiếu tham số chi tiết cho tất cả 12 module
-4. **[Thêm Hiệu Ứng](./adding-effects.md)** - Cách thêm module DSP mới vào pipeline
-5. **[Giao Thức UART](./protocol.md)** - Thông số giao thức nhị phân cho điều khiển tùy chỉnh
-6. **[Phát Triển Firmware](./firmware-development.md)** - Thiết lập môi trường phát triển
-7. **[Kiến Trúc](./architecture.md)** - Tìm hiểu sâu kiến trúc hệ thống
-
-### 🎯 Liên Kết Nhanh
-
-- **Có vấn đề?** → Bắt đầu với [Khắc Phục Sự Cố](./getting-started.md#troubleshooting)
-- **Muốn code?** → Đi tới [Thêm Hiệu Ứng](./adding-effects.md)
-- **Cần chi tiết?** → Đọc [Chỉnh Tham Số](./parameter-tuning.md)
-- **Tích hợp giao thức?** → Kiểm tra [Giao Thức UART](./protocol.md)
+Source code là chuẩn. Nếu tài liệu và code khác nhau thì code đúng.

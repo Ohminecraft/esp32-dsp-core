@@ -17,6 +17,7 @@
 #include "../display/battery_monitor.h"
 
 extern volatile uint16_t s_cpu_usage;
+extern volatile uint16_t s_coreLoad[2];      // see CMD_REPORT_CORE_LOAD
 extern volatile uint8_t  s_heapPct;
 extern volatile uint32_t s_fs;
 

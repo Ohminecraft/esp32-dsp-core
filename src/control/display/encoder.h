@@ -8,12 +8,12 @@
  *
  *   // In task loop:
  *   EncoderEvent ev;
- *   enc.poll(&ev);
+ *   enc.poll(&ev, wantDouble);
  *   if (ev != EncoderEvent::NONE) { ... }
  *
  * Button events:
- *   SW        — single click (confirmed after DCLICK_WINDOW_MS with no 2nd click)
- *   SW_DOUBLE — double click (2nd press within DCLICK_WINDOW_MS)
+ *   SW        — single click: on release, or with wantDouble DCLICK_WINDOW_MS later if there was no 2nd press
+ *   SW_DOUBLE — double click: 2nd press within DCLICK_WINDOW_MS after the release (only with wantDouble)
  *   SW_HOLD3  — held ≥ 3 s (fires once, on release or at threshold)
  *   SW_HOLD5  — held ≥ 5 s (fires once, supersedes SW_HOLD3)
  */
@@ -40,8 +40,10 @@ public:
     /**
      * Poll for a pending event (non-blocking).
      * Consumes one event per call.
+     *
+     * @param wantDouble  a double click has a meaning now: a single click then waits for a second one
      */
-    void poll(EncoderEvent* event);
+    void poll(EncoderEvent* event, bool wantDouble);
 
 private:
     uint8_t _sw;
@@ -51,6 +53,7 @@ private:
         IDLE,
         PRESSED,        // button is currently held down
         WAIT_DCLICK,    // released once, waiting to see if a 2nd press arrives
+        WAIT_RELEASE,   // 2nd press of a double click is still held
     };
 
     BtnState     _btnState       = BtnState::IDLE;
@@ -60,7 +63,7 @@ private:
 
     // Timing constants (ms)
     static constexpr uint32_t DEBOUNCE_MS      = 40;
-    static constexpr uint32_t DCLICK_WINDOW_MS = 40; // max gap between two clicks
+    static constexpr uint32_t DCLICK_WINDOW_MS = 200; // max gap between two clicks, must be well above DEBOUNCE_MS
     static constexpr uint32_t HOLD3_MS         = 3000;
     static constexpr uint32_t HOLD5_MS         = 5000;
 
