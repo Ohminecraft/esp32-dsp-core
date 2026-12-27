@@ -3,8 +3,9 @@
  * @brief Index Selectable Filter — volume-dependent EQ switching with smooth slew
  *
  * Behavior:
- *   - Measures input RMS level continuously (or uses user override)
- *   - Selects target preset index based on level vs threshold table
+ *   - Measures input RMS level continuously, the mean power of both channels (or uses user override)
+ *   - Selects target preset index based on level vs threshold table; downwards only when the level is
+ *     _hysteresisDb below the threshold, so that music near one does not move it to and fro
  *   - Smoothly crossfades between adjacent presets (no hard switching)
  *   - Two independent instances run in series in the DSP pipeline
  *
@@ -146,6 +147,8 @@ private:
     float   _slewIndex  = 0.0f;        // fractional, 0 .. numPresets-1
     float   _slewStep   = 0.0f;        // max index change per sample
     int32_t _slewMs     = ISF_DEFAULT_SLEW_MS;
+    int     _target     = 0;       // preset it moves to
+    float   _hysteresisDb = 3.0f;  // hidden (dsp_blocks.h)
 
     // ── Crossfade state (two parallel filter banks) ───────────────────────────
     // Layout: state[band][ch*2 + delay_tap], matches Biquad._state convention

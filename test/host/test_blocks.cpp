@@ -285,7 +285,7 @@ static const Hidden HIDDEN[] = {
     { BLOCK_DYNAMIC_BASS, 0, 90, 0, 200, "quiet zone, part of the boost" }, { BLOCK_DYNAMIC_BASS, 1, 9, 0, 24, "quiet zone, at most" }, { BLOCK_DYNAMIC_BASS, 2, 35, 0, 100, "punch" },
     { BLOCK_DYNAMIC_BASS, 3, 35, 20, 100, "frequency of the protection" }, { BLOCK_DYNAMIC_BASS, 4, 1, 0.3f, 1, "slope of the shelf" }, { BLOCK_DYNAMIC_BASS, 5, 20, 1, 500, "RMS time" },
     { BLOCK_DYNAMIC_BASS, 6, 40, 1, 2000, "release of the guard" }, { BLOCK_DYNAMIC_BASS, 7, 0, -24, 0, "ceiling" },
-    { BLOCK_DYNAMIC_EQ, 0, 20, 1, 500, "RMS time" },
+    { BLOCK_DYNAMIC_EQ, 0, 20, 1, 500, "RMS time" }, { BLOCK_ISF, 0, 3, 0, 12, "hysteresis" },
     { BLOCK_BASS_ENHANCER, 0, -90, -120, -40, "gate" }, { BLOCK_BASS_ENHANCER, 1, 40, 1, 2000, "fade after a pause" }, { BLOCK_BASS_ENHANCER, 2, 14, 0, 24, "largest raise" },
     { BLOCK_BASS_ENHANCER, 3, 0, -24, 12, "level of the harmonics" }, { BLOCK_BASS_ENHANCER, 4, 100, 10, 1000, "levelling, up" }, { BLOCK_BASS_ENHANCER, 5, 100, 10, 1000, "levelling, down" },
     { BLOCK_BASS_ENHANCER, 6, 40, 1, 2000, "release of the guard" }, { BLOCK_BASS_ENHANCER, 7, 0, -24, 0, "ceiling" },
@@ -303,6 +303,7 @@ static void hidden() {
             for (const Edit& e : edits(h.type)) e(*m);
             if (h.type == BLOCK_COMPANDER) { Compander& c = static_cast<Compander&>(*m); for (int k = 1; k < 5; k++) c.setKnee(k, false, 0, 0, 0); c.setMakeup(0); c.setKnee(0, true, -20, 0, 0); c.setRatioBelow(500); c.setRatioAbove(1000); c.setPregain(4096); }
             if (h.type == BLOCK_BASS_ENHANCER) { BassEnhancer& e = static_cast<BassEnhancer&>(*m); e.setStrength(100); e.setHighPass(60); }
+            if (h.type == BLOCK_ISF) { IndexSelectableFilter& f = static_cast<IndexSelectableFilter&>(*m); f.setRmsWindowMs(10); f.setSlewMs(10); f.setLookahead(0); }     // down past thresholds within the test
             for (const Hidden& o : HIDDEN) if (o.type == h.type) setHidden(*m, o.number, o.neutral);
             if (h.type == BLOCK_BASS_ENHANCER && h.number == 6) setHidden(*m, 7, -12);        // the guard has something to do
             m->enable();

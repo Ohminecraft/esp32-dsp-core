@@ -20,7 +20,7 @@
 #include "dsp_module.h"
 
 #define BLOCK_RECORD_HEADER 6
-#define BLOCK_RECORD_MAX    (BLOCK_RECORD_HEADER + 12 + ISF_MAX_PRESETS * (4 + 8 * MAX_EQ_BANDS))    // the ISF, the largest one
+#define BLOCK_RECORD_MAX    (BLOCK_RECORD_HEADER + 16 + ISF_MAX_PRESETS * (4 + 8 * MAX_EQ_BANDS))    // the ISF, the largest one
 
 // Internal RAM that has to stay free for tasks, WiFi and serial. A block that would go below it is refused.
 #define BLOCK_HEAP_RESERVE  (24 * 1024)

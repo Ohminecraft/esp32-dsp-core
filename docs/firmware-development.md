@@ -106,6 +106,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 |---|---|
 | `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks, mixers and their delays, mono and stereo sub |
 | `filter`, `compander`, `bassenh`, `dcblock` | curves and noise of both kinds of filters, the Compander, the Bass Enhancer and the DC Blocker against their formulas |
+| `isf` | the level the ISF reads, and that it does not go to and fro near a threshold |
 | `preset`, `slots` | presets, and those of older firmware |
 | `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
 | `cli`, `schematic`, `schem_file`, `ws` | the logic of the app against the firmware code, `schem_file` for Export and Import |

@@ -78,6 +78,7 @@ void IndexSelectableFilter::reset() {
     _rmsSq          = 0.0f;
     _currentLevelDb = -96.0f;
     _slewIndex      = 0.0f;
+    _target         = 0;
     _activeA        = 0;
     _activeB        = 0;
     _prevBlend      = 0.0f;
@@ -228,13 +229,13 @@ void IRAM_ATTR IndexSelectableFilter::process(
         levelDb = _overrideDb;
         _currentLevelDb = levelDb;
     } else {
-        // Frame-level energy: accumulate squared mono sum
+        // Frame-level energy: mean of the squares of both channels. Not of their sum: that is silent when they are opposite
         float frameSumSq = 0.0f;
         if (_numChannels > 1) {
             for (size_t i = 0; i < numSamples; i++) {
-                float mono = 0.5f * (samples[i * 2] + samples[i * 2 + 1]);
-                frameSumSq += mono * mono;
+                frameSumSq += samples[i * 2] * samples[i * 2] + samples[i * 2 + 1] * samples[i * 2 + 1];
             }
+            frameSumSq *= 0.5f;
         } else {
             for (size_t i = 0; i < numSamples; i++) {
                 frameSumSq += samples[i] * samples[i];
@@ -257,7 +258,12 @@ void IRAM_ATTR IndexSelectableFilter::process(
     }
 
     // ── 2. Slew index toward target ───────────────────────────────────────────
-    float targetIdx = (float)levelToTargetIndex(levelDb);
+    // Up at a threshold, down only _hysteresisDb below it. A level that is set by hand has none.
+    const int up   = levelToTargetIndex(levelDb);
+    const int down = _overrideDb > -9998.0f ? up : levelToTargetIndex(levelDb + _hysteresisDb);
+    if (_target < up)   _target = up;
+    if (_target > down) _target = down;
+    float targetIdx = (float)_target;
     float maxMove   = _slewStep * (float)numSamples;
     float diff      = targetIdx - _slewIndex;
 

@@ -157,7 +157,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
 | Mixer, input i | i gain -60 to 24 dB, `10` + i inverted, `20` + i on, i = 0 to 3. Only for an input with a wire |
 | Every type with filters | `40` how they are calculated: 0 biquad, 1 SVF. All types but Gain and Compander |
-| Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling. Dynamic EQ `50` rms. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling. Values outside the range are limited, a number that the type does not have is refused |
+| Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling. Dynamic EQ `50` rms. ISF `50` hysteresis. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling. Values outside the range are limited, a number that the type does not have is refused |
 | DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
 
 Parameter numbers from `10` on are hexadecimal.

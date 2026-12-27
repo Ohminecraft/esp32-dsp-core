@@ -95,7 +95,8 @@ Below the low threshold EQ Low works fully, at the normal threshold neither does
 | Threshold of a preset | `p1.threshold` | -96 to 0 dB | |
 | Pregain of a preset | `p1.pregain` | ±24 dB | 0 |
 
-- The preset with the highest threshold that the level reaches is used. Its bands are `isf1.p1.b1` and so on, as in an EQ.
+- The level is the mean power of both channels.
+- The preset with the highest threshold that the level reaches is used. The way back comes only 3 dB below that threshold (hidden parameter `hysteresis`), so that music near it does not go to and fro between two presets. Its bands are `isf1.p1.b1` and so on, as in an EQ.
 - **Override** sets a level by hand, to listen to one preset. It is not stored.
 - Factory values of ISF 1: the quieter the music, the more bass and presence.
 
@@ -246,7 +247,7 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 - `help bassenh1` lists them with range and factory value, `get bassenh1.adv` shows all of them, and `get bassenh1` those that are not at the factory value.
 - `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
 - `set bassenh1.adv factory` puts all of a block back, `set bassenh1.adv.gate factory` a single one.
-- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, ISF, DRC, Gain and Mixer have none.
+- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, DRC, DC Blocker, Gain and Mixer have none.
 
 | Block | `adv.` | Range | Factory | What it does |
 |---|---|---|---|---|
@@ -264,6 +265,7 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 | | `guard_release` | 1 to 2000 ms | 40 | how fast the boost comes back after it had to give way at the ceiling |
 | | `ceiling` | -24 to 0 dBFS | 0 | the boost gives way so that the sum stays below this level. Sound that is louder by itself is not limited |
 | Dynamic EQ | `rms` | 1 to 500 ms | 20 | time over which the level is measured |
+| ISF | `hysteresis` | 0 to 12 dB | 3 | the level must be this much below a threshold before the preset under it is used again |
 | Bass Enhancer | `gate` | -120 to -40 dBFS | -90 | bass that is on average below this is not raised |
 | | `start` | 1 to 2000 ms | 40 | how fast raising begins with the first note after silence |
 | | `max_raise` | 0 to 24 dB | 14 | the largest raise. With the factory corners the bass ends up about 2 dB above this number |
@@ -406,6 +408,10 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 **Dynamic EQ**
 
 - `rms`: thời gian đo mức tín hiệu.
+
+**ISF**
+
+- `hysteresis`: mức phải xuống thấp hơn ngưỡng bấy nhiêu dB thì mới quay về preset bên dưới. Nhờ vậy nhạc có mức nằm sát ngưỡng không chuyển qua lại liên tục. Đặt 0 để tắt.
 
 **Bass Enhancer**
 

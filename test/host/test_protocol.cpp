@@ -102,10 +102,15 @@ int main(int argc, char** argv) {
             const float a = r.step(0, 16, 1.0f / 16);
             for (float& x : buf) x = a * r.step(-1000, 1000, 0.001f);
             service(*pl);
+            // The ISF measures its level in another way than v20 (test_isf.cpp): it gets one
+            IndexSelectableFilter* const isf[] = { &pl->getIsf1(), &pl->getIsf2() };
+            const float asked[] = { isf[0]->_overrideDb, isf[1]->_overrideDb };
+            for (int k = 0; k < 2; k++) if (asked[k] < -9998) isf[k]->setOverrideDb(-60.0f + 7.0f * (float)abs(i / 25 % 14 - 7));
             pl->processFrame(buf, DSP_FRAME_SIZE);
 #ifdef USING_SUB_OUT
             pl->processSub(DSP_FRAME_SIZE);
 #endif
+            for (int k = 0; k < 2; k++) isf[k]->setOverrideDb(asked[k]);
             for (uint8_t id = 1; id <= 0x16; id++) if (!isVirtualBass(id)) show(CMD_GET_MODULE_METER, MODULE_ID_SYSTEM, { id });
             show(CMD_GET_ISF_STATE);
         }

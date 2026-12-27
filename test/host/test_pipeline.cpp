@@ -247,6 +247,8 @@ int main(int argc, char** argv) {
             const bool repeatable = !dual || fixedSplit;
             if (seed > 2 && cfg.chance(6) && repeatable) event(*p, cfg);
             if (seed % 5 == 0 && f == 100 && repeatable) { if (dual) s->flush(); p->init(fs, 2); }    // sample-rate change: order is kept
+            // The ISF measures its level in another way than v20 (test_isf.cpp): here it is set by hand, up and down
+            for (IndexSelectableFilter* i : { &p->getIsf1(), &p->getIsf2() }) i->setOverrideDb(-60.0f + 7.0f * (float)abs((f + seed) / 12 % 14 - 7));
             service(*p);
             const int  n   = cfg.chance(5) ? N / 2 : N;                                 // short read
             const bool nan = cfg.chance(2) && p->getOutputGuard() && repeatable;

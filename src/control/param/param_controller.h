@@ -133,6 +133,7 @@ private:
     void sendBlock(uint8_t id);
     void sendParam(uint8_t id, uint8_t param, float value);
     void sendFilterForm(const DspModule& m);
+    void sendHidden(DspModule& m);         // parameters that only the CLI shows
     void sendEq(uint8_t cmd, uint8_t id, const ParametricEQ& eq, uint8_t flag = 0);     // flag: added to the band index
     void sendIsfPresets(const IndexSelectableFilter& isf);
     void sendIsfState(const IndexSelectableFilter& isf);

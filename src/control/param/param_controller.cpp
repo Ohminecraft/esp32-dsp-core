@@ -470,6 +470,11 @@ void ParamController::sendParam(uint8_t id, uint8_t param, float value) {
     _uart->sendFrame(CMD_SET_PARAM, id, pkt, sizeof(pkt));
 }
 
+void ParamController::sendHidden(DspModule& m) {
+    float v;
+    for (int i = 0; getHidden(m, i, v); i++) sendParam(m.getModuleId(), (uint8_t)(PARAM_HIDDEN + i), v);
+}
+
 void ParamController::sendFilterForm(const DspModule& m) {
     if (m.hasFilters()) sendParam(m.getModuleId(), PARAM_FILTER_FORM, m.filterForm());
 }
@@ -643,8 +648,7 @@ void ParamController::sendBlock(uint8_t id) {
             sendIsfState(static_cast<const IndexSelectableFilter&>(*m));
             break;
     }
-    float v;
-    for (int i = 0; getHidden(*m, i, v); i++) sendParam(id, (uint8_t)(PARAM_HIDDEN + i), v);
+    sendHidden(*m);
     sendFilterForm(*m);
 }
 
@@ -711,9 +715,9 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     uint8_t pkt[20];
 
     // Built-in blocks, whether they are in the graph or not
-    const IndexSelectableFilter* isf[2] = { &_pipeline->getIsf1(), &_pipeline->getIsf2() };
+    IndexSelectableFilter* isf[2] = { &_pipeline->getIsf1(), &_pipeline->getIsf2() };
     for (const IndexSelectableFilter* f : isf) sendIsfPresets(*f);
-    for (const IndexSelectableFilter* f : isf) { sendIsfState(*f); sendFilterForm(*f); }
+    for (IndexSelectableFilter* f : isf) { sendIsfState(*f); sendHidden(*f); sendFilterForm(*f); }
     static const uint8_t BUILT_IN[] = {
         MODULE_ID_POST_GAIN, MODULE_ID_PRE_GAIN, MODULE_ID_COMPANDER, MODULE_ID_EXCITER, MODULE_ID_DYNAMIC_BASS,
         MODULE_ID_DRC, MODULE_ID_PRE_EQ, MODULE_ID_EQ_DSP_1, MODULE_ID_EQ_DSP_2, MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_DYNAMIC_EQ,

@@ -245,6 +245,7 @@ struct BlockParams {
         f.i32(s._rmsMs,       ISF_DEFAULT_RMS_MS,  [&](int32_t v) { s.setRmsWindowMs(v); });
         f.i32(s._slewMs,      ISF_DEFAULT_SLEW_MS, [&](int32_t v) { s.setSlewMs(v); });
         f.f32(s._lookaheadMs, 0.0f,                [&](float v)   { s.setLookahead(v); });
+        f.hidden(s._hysteresisDb, 0, 12, 3);
     }
     template <class F> static void preset(F& f, ISFPreset& p) {
         f.i16(p.thresholdDb, -96 * 256, [&](int16_t v) { p.thresholdDb = v; });

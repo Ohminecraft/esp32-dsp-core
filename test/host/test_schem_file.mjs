@@ -274,7 +274,7 @@ text = await c.write();
     check(Object.keys(s('comp')).join() === 'attack,k1,k2,k3,k4,k5,adv' && s('comp').attack === 7 && s('exciter') === undefined && !('pregain' in s('eq1')) && !('rms' in s('isf1')), 'parameters that are not in the file are not made up', [s('comp'), s('eq1')]);
     check(Object.keys(s('eq1')).length === 10 && JSON.stringify([s('eq1').b1, s('eq1').b2]) === '[{"enabled":0,"type":0,"freq":1000,"gain":0,"q":0.70703125},{"enabled":1,"type":0,"freq":50,"gain":0,"q":0.70703125}]', 'a band that is not in the file is an untouched one', s('eq1'));
     check(JSON.stringify([s('comp').k1, s('comp').k2, s('comp').k3]) === '[{"gain":0,"width":0},{"enabled":0,"level":-40,"gain":0,"width":0},{"enabled":1,"level":-50,"gain":0,"width":0}]', 'nor a point of the curve of a Compander', s('comp'));
-    check(Object.keys(s('isf1')).join() === 'p1,p2' && s('isf1').p2.threshold === -96 && s('isf1').p1.b1.enabled === 1 && Object.keys(s('isf1').p2).length === 12, 'an ISF has the presets of the file', s('isf1'));
+    check(Object.keys(s('isf1')).join() === 'p1,p2,adv' && s('isf1').p2.threshold === -96 && s('isf1').p1.b1.enabled === 1 && Object.keys(s('isf1').p2).length === 12, 'an ISF has the presets of the file', s('isf1'));
 
     // Names and IDs
     const added = edited(base, g => { ['eq', 'drc', 'mono', 'eq'].forEach(t => graphCore.add(g, t)); });

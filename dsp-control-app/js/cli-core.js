@@ -128,6 +128,7 @@ const COMP_HIDDEN = hidden({
     max_gain: [num(0, 36, 'dB'), 36], max_cut: [num(0, 96, 'dB'), 96],          // limits of the curve
     glide: [num(1, 1000, 'ms'), 20]                                             // of a change while it plays
 });
+const ISF_HIDDEN = hidden({ hysteresis: [num(0, 12, 'dB'), 3] });
 const EXCITER_HIDDEN = hidden({ bass_freq: [num(50, 300, 'Hz'), 250], drive: [num(10, 400, '%'), 90] });
 const DYNBASS_HIDDEN = hidden({
     quiet_ratio: [num(0, 200, '%'), 90], quiet_max: [num(0, 24, 'dB'), 9],      // more boost in the quiet zone: part of the boost, and at most
@@ -165,8 +166,8 @@ const GROUPS = {
     exciter:   { kind: 'flat', mod: MODULE.EXCITER, params: EXCITER_PARAMS, adv: EXCITER_HIDDEN, filters: true, title: 'Exciter' },
     dynbass:   { kind: 'flat', mod: MODULE.DYNAMIC_BASS, params: DYNBASS_PARAMS, adv: DYNBASS_HIDDEN, filters: true, title: 'Dynamic Bass' },
     dyneq:     { kind: 'dyneq', mod: MODULE.DYNAMIC_EQ, adv: DYNEQ_HIDDEN, title: 'Dynamic EQ' },
-    isf1:      { kind: 'isf', mod: MODULE.ISF_1, title: 'ISF 1' },
-    isf2:      { kind: 'isf', mod: MODULE.ISF_2, title: 'ISF 2' },
+    isf1:      { kind: 'isf', mod: MODULE.ISF_1, adv: ISF_HIDDEN, title: 'ISF 1' },
+    isf2:      { kind: 'isf', mod: MODULE.ISF_2, adv: ISF_HIDDEN, title: 'ISF 2' },
     eq1:       { kind: 'eq', mod: MODULE.EQ_DSP_1, title: 'Parametric EQ 1' },
     eq2:       { kind: 'eq', mod: MODULE.EQ_DSP_2, title: 'Parametric EQ 2' },
     lreq:      { kind: 'lr', mod: MODULE.LEFTRIGHT_EQ, title: 'Left/Right EQ' },
@@ -181,7 +182,7 @@ const GROUPS = {
     'sub.eq':      { kind: 'eq', mod: MODULE.SUB_EQ, sub: true, title: 'Sub EQ' },
     'sub.dyneq':   { kind: 'dyneq', mod: MODULE.SUB_DYNAMIC_EQ, sub: true, adv: DYNEQ_HIDDEN, title: 'Sub Dynamic EQ' },
     'sub.drc':     { kind: 'drc', mod: MODULE.SUB_DRC, sub: true, title: 'Sub DRC' },
-    'sub.isf':     { kind: 'isf', mod: MODULE.ISF_2, sub: true, title: 'Sub ISF (ISF 2)' },
+    'sub.isf':     { kind: 'isf', mod: MODULE.ISF_2, sub: true, adv: ISF_HIDDEN, title: 'Sub ISF (ISF 2)' },
 
     sys:       { kind: 'sys', title: 'System settings' }
 };
@@ -195,7 +196,7 @@ const TYPE_GROUPS = {
     [TYPE.EXCITER]:      { kind: 'flat', params: EXCITER_PARAMS, adv: EXCITER_HIDDEN, filters: true, title: 'Exciter' },
     [TYPE.DYNAMIC_BASS]: { kind: 'flat', params: DYNBASS_PARAMS, adv: DYNBASS_HIDDEN, filters: true, title: 'Dynamic Bass' },
     [TYPE.DYNAMIC_EQ]:   { kind: 'dyneq', adv: DYNEQ_HIDDEN, title: 'Dynamic EQ' },
-    [TYPE.ISF]:          { kind: 'isf', title: 'ISF' },
+    [TYPE.ISF]:          { kind: 'isf', adv: ISF_HIDDEN, title: 'ISF' },
     [TYPE.LEFTRIGHT_EQ]: { kind: 'lr', title: 'Left/Right EQ' },
     [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' },
     [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, adv: BASSENH_HIDDEN, filters: true, title: 'Bass Enhancer' },

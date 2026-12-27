@@ -112,7 +112,7 @@ static void forms() {
 // ── Parameters that only the CLI shows: PARAM_HIDDEN and the ones after it ──
 static void hidden() {
     static const struct { uint8_t type; std::vector<float> usual; } HAVE[] = {
-        { BLOCK_COMPANDER, { 36, 96, 20 } }, { BLOCK_EXCITER, { 250, 90 } }, { BLOCK_DYNAMIC_BASS, { 90, 9, 35, 35, 1, 20, 40, 0 } }, { BLOCK_DYNAMIC_EQ, { 20 } } };
+        { BLOCK_COMPANDER, { 36, 96, 20 } }, { BLOCK_EXCITER, { 250, 90 } }, { BLOCK_DYNAMIC_BASS, { 90, 9, 35, 35, 1, 20, 40, 0 } }, { BLOCK_DYNAMIC_EQ, { 20 } }, { BLOCK_ISF, { 3 } } };
     int told = 0, set = 0, refused = 0;
     for (const Twin& t : TWINS) for (uint8_t id : { t.builtin, added(t) }) {
         std::vector<float> usual; for (const auto& h : HAVE) if (h.type == t.type) usual = h.usual;

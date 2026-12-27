@@ -139,7 +139,7 @@ check(cli.complete('get comp.k2.').join() === 'comp.k2.enabled,comp.k2.level,com
 
 // Hidden parameters
 {
-    const ADV = { comp2: 3, exciter2: 2, dynbass2: 8, dyneq2: 1, bassenh1: 8 }, wrong = [];
+    const ADV = { comp2: 3, exciter2: 2, dynbass2: 8, dyneq2: 1, isf3: 1, bassenh1: 8 }, wrong = [];
     await run('graph factory'); await run(...Object.keys(ADV).map(name => `graph add ${name} before drc`), 'graph apply');            // new blocks
     for (const [name, n] of Object.entries(ADV)) {
         const list = (await run(`help ${name}`)).map(l => l.match(/^(\S+\.adv\.\S+) {3}(-?[\d.]+)\.\.(-?[\d.]+)( .+)? {3}\(factory (.+)\)$/)).filter(Boolean);
