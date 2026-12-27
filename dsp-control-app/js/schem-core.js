@@ -229,13 +229,17 @@ function distance(way, x, y) {
 
 // ─── Draft ───────────────────────────────────────────────────────────────────
 
-/** The drawing on the page: the graph of the device (base) and the edits that are not applied yet. */
+/** The drawing on the page: the graph of the device (base), the edits that are not applied yet, and what came with a file:
+ *  { settings: { block ID: { ... } }, notes }. Settings wait for Apply like the drawing, and go with their block. */
 function createDraft(steps = 100) {
-    let base = null, list = [], now = 0;
+    let base = null, list = [], now = 0;                // list: { graph, file }
+    const push = (graph, file) => { list = [...list.slice(0, now + 1), { graph, file }].slice(-steps); now = list.length - 1; };
+    const only = (file, g) => file && { ...file, settings: Object.fromEntries(Object.entries(file.settings).filter(([id]) => g.nodes.some(n => n.id === Number(id)))) };
     const draft = {
-        get graph()   { return list[now] ?? null; },
+        get graph()   { return list[now]?.graph ?? null; },
+        get file()    { return list[now]?.file ?? null; },
         get base()    { return base; },
-        get changed() { return !!base && !same(base, draft.graph); },
+        get changed() { return !!base && (!same(base, draft.graph) || Object.keys(draft.file?.settings ?? {}).length > 0); },
         get canUndo() { return now > 0; },
         get canRedo() { return now < list.length - 1; },
         undo() { if (draft.canUndo) now--; },
@@ -243,18 +247,21 @@ function createDraft(steps = 100) {
         /** fn changes the graph it is given. It throws: nothing has happened. Returns what fn returns. */
         edit(fn) {
             const g = clone(draft.graph), r = fn(g);
-            if (same(g, draft.graph)) return r;
-            list = [...list.slice(0, now + 1), g].slice(-steps);
-            now = list.length - 1;
+            if (!same(g, draft.graph)) push(g, only(draft.file, g));
             return r;
         },
-        /** The device reported its graph. true: edits were given up, it is neither the drawing nor what that started from. */
-        load(g) {
+        /** Another drawing, from a file. */
+        open(g, file) { push(g, file); },
+        /** The device has the drawing and the settings. */
+        applied() { list[now] = { graph: draft.graph, file: null }; },
+        /** The device reported its graph. true: edits were given up, it is neither the drawing nor what that started from.
+         *  keep: they are not, the drawing is on its way to the device. */
+        load(g, keep = false) {
             const was = base;
             if (same(g, was)) return false;
-            const lost = draft.changed && !same(g, draft.graph);
+            const other = !same(g, draft.graph), lost = !keep && draft.changed && other;
             base = g;
-            if (!same(g, draft.graph)) { list = [g]; now = 0; }
+            if (other && !keep) { list = [{ graph: g, file: null }]; now = 0; }
             return lost;
         },
         clear() { base = null; list = []; now = 0; }

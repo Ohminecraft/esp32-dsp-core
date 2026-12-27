@@ -10,6 +10,9 @@
  * output change places. Blocks: drag them; dropped on a wire they go into it. New ones come from the list on the left, dragged or
  * tapped and then placed. A box drawn on an empty place selects several, which are moved together.
  * The right button moves the drawing about, the wheel zooms.
+ *
+ * Files (schem-file.js): Export writes the drawing with the settings that the device has. An imported one is an edit like others: the
+ * device gets it with Apply, until then its blocks cannot be switched or set.
  */
 
 import {
@@ -18,7 +21,11 @@ import {
 import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
 import { blockModel } from './block-model.js';
+import { blockSettings } from './block-settings.js';
+import { schemFile } from './schem-file.js';
+import { graphTransfer } from './graph-transfer.js';
 import { blockPanels } from './block-panels.js';
+import { downloadText } from './download.js';
 import { stretch } from './stretch.js';
 import { registerOutTab, getActiveOutTab } from './out-tabs.js';
 
@@ -34,7 +41,6 @@ const HOLD_MS = 500;                                    // a pin that is held so
 const IN_SIGHT = 80;                                    // so much of the drawing stays in the view when it is moved about
 const PANEL_MIN = [360, 180], DRAWING_MIN = [200, 80];  // width, height
 const ON_WIRE = 22;                                     // a block that is dropped so close to a wire goes into it
-const REPLY_MS = 3000;
 const SVG = 'http://www.w3.org/2000/svg';
 
 let api = null;                                         // see init()
@@ -42,12 +48,14 @@ const device = blockModel.createDevice();
 const draft = schemCore.createDraft();
 const ui = {};                                          // open tabs of the panels, by block ID
 const overrides = {};                                   // ISF override by block ID, shared with the CLI
+const transfer = graphTransfer.create({ send: (frame) => api.sendFrame(frame), device, overrides });
 const debounce = {};
 
 let selected = null;                                    // { blocks: [ID] } | { wire: ID of the block it leads to }
 let mode = null;                                        // { place: type } | { from: ID } | { to: ID }: waiting for a tap
 let drag = null;                                        // see onDown()
-let applying = null;                                    // { graph, frames, next, timer }
+let applying = null;                                    // { graph, settings }: on its way to the device; settings: those of a file
+let exporting = false;
 let refused = null;                                     // { text, block }
 let synced = false;                                     // a complete state dump has come in
 let zoom = 1, zoomByHand = false;
@@ -89,8 +97,9 @@ const isEffect = (n) => n.kind < KIND.IN;
 const hasInput  = (n) => n.kind !== KIND.IN;
 const hasOutput = (n) => n.kind !== KIND.OUT && n.kind !== KIND.OUT_SUB;
 const onDevice  = (n) => !!device.model.graph?.nodes.some(b => b.id === n.id && b.kind === n.kind);
+const fromFile  = (id) => draft.file?.settings[id];     // settings that the device does not have yet
 const shown     = () => getActiveOutTab() === 'schem';
-const subOff    = () => device.model.blocks[MODULE.SUB_GAIN]?.on === 0;
+const subOff    = () => (fromFile(MODULE.SUB_GAIN)?.enable ?? device.model.blocks[MODULE.SUB_GAIN]?.on) === 0;
 const isSelected = (id) => !!selected?.blocks?.includes(id);
 const finePointer = matchMedia('(pointer: fine)');      // a mouse; a finger scrolls the drawing as it is
 const send = (key, frame) => { clearTimeout(debounce[key]); debounce[key] = setTimeout(() => api.sendFrame(frame), 16); };
@@ -100,7 +109,7 @@ const send = (key, frame) => { clearTimeout(debounce[key]); debounce[key] = setT
 /** Every frame of the device. true: only this tab and the CLI are interested in it. */
 function onFrame(frame) {
     const event = device.onFrame(frame);
-    if (frame.cmd === CMD.ACK_RESPONSE && frame.moduleId === MODULE.SYSTEM && applying) onReply(frame.data);
+    transfer.onFrame(frame, event);
     if (event === 'state' || event === 'graph') onGraph(event === 'state');
     else if (event === 'blocks') onBlocks();
     else if (frame.cmd === CMD.REPORT_CORE_LOAD) showCores();
@@ -115,14 +124,14 @@ function onGraph(isDump) {
     const g = device.model.graph;
     if (isDump) {
         synced = true;
-        api.status('State synchronized successfully!', 'ok');
+        if (!applying && !exporting) api.status('State synchronized successfully!', 'ok');
         for (const id of ALWAYS_ON) {                   // a preset of the display left it off
             const b = device.model.blocks[id];
             if (b && !b.on && id !== MODULE.MMPARAMGAIN) { b.on = 1; api.sendFrame(buildEnableModule(id)); }
         }
     }
     if (!g) { draft.clear(); selected = null; draw(); showPanel(); return; }
-    if (draft.load(g)) api.status('The graph on the device has changed. Your changes were not applied and are gone', 'error');
+    if (draft.load(g, !!applying)) api.status('The graph on the device has changed. Your changes were not applied and are gone', 'error');
     for (const id in ui) if (!g.nodes.some(n => n.id === Number(id))) delete ui[id];
     refused = null;
     panelStale = !isDump;                               // the settings of new blocks follow, then the list of blocks
@@ -144,8 +153,8 @@ function onBlocks() {
 
 /** Connected or not. The drawing stays: when the same graph comes back, a short interruption costs no edits. */
 function connection() {
-    clearTimeout(applying?.timer);
-    mode = applying = null;
+    transfer.cancel('The connection was lost');
+    mode = null;
     synced = false;
     if (drag) stopDrag();
     draw();
@@ -155,32 +164,52 @@ function connection() {
 
 function apply() {
     if (!draft.changed || applying) return;
-    applying = { graph: graph(), frames: graphCore.buildFrames(graph()), next: 0 };
+    const settings = draft.file?.settings;
+    applying = { graph: graph(), settings: settings && Object.keys(settings).length ? settings : undefined };
     refused = null;
-    sendNext();
-    showBar();
-}
-
-function sendNext() {                                   // one at a time: a refused one ends the transfer
-    applying.timer = setTimeout(() => finish('No answer from the device'), REPLY_MS);
-    api.sendFrame(applying.frames[applying.next++]);
-}
-
-function onReply(d) {
-    clearTimeout(applying.timer);
-    if (d[0] !== 0) finish(graphCore.errorText(applying.graph, d, schemCore.titleOf), d[2]);
-    else if (applying.next < applying.frames.length) sendNext();
-    else finish();
+    if (drag) stopDrag();
+    draw();
+    transfer.apply(applying.graph, applying.settings).then(() => finish(), (e) => finish(e.message, e.block));
 }
 
 function finish(error, block) {
-    clearTimeout(applying.timer);
+    const { graph: sent, settings } = applying, what = settings ? 'file' : 'graph';
     applying = null;
     refused = error ? { text: `Not applied. ${error}`, block } : null;
-    if (error) api.status('The device did not take the graph', 'error');
-    else api.status('Graph applied. Save keeps it in the preset', 'ok');
+    if (!error && graph() === sent) draft.applied();
+    if (error && api.connected()) api.status(`The device did not take the ${what}`, 'error');
+    else if (!error) api.status(`${settings ? 'File' : 'Graph'} applied. Save keeps it in the preset`, 'ok');
     if (block !== undefined && nodeOf(block)) reveal(block);
     draw();
+    showPanel();
+}
+
+// ─── Files ───────────────────────────────────────────────────────────────────
+
+/** The drawing as it is shown, with the settings that the device has now. */
+async function exportFile() {
+    exporting = true;
+    showBar();
+    try {
+        await transfer.read();
+        const text = schemFile.write(graph(), blockSettings.ofGraph(device.model, graph(), draft.file?.settings));
+        api.status(`Exported: ${downloadText('dsp-schematic', 'json', text)}`, 'ok');
+    } catch (e) {
+        if (api.connected()) api.status(`Not exported. ${e.message}`, 'error');
+    }
+    exporting = false;
+    showBar();
+}
+
+async function importFile(file) {
+    try {
+        const { graph: g, settings, notes } = schemFile.read(await file.slice(0, schemFile.MAX_SIZE + 1).text(), draft.base);
+        draft.open(g, { settings, notes });
+    } catch (e) { api.status(`${file.name}: ${e.message}`, 'error'); return; }
+    selected = mode = refused = null;
+    afterEdit();
+    dom.view.scrollTo(pad.x, pad.y);
+    api.status(`${file.name}: opened, not applied yet`, 'info');
 }
 
 // ─── Edits ───────────────────────────────────────────────────────────────────
@@ -289,7 +318,7 @@ function draw() {
     dom.svg.textContent = '';
     dom.blocks = new Map();
     dom.wires = new Map();
-    dom.root.inert = !api.connected();
+    dom.root.inert = !api.connected() || !!applying?.settings;
     dom.empty.style.display = g && api.connected() ? 'none' : '';
     dom.empty.firstChild.textContent = !api.connected() ? 'Not connected' : synced ? 'This firmware has no effect graph. Update the firmware' : 'Loading the graph…';
     if (g) {
@@ -299,10 +328,10 @@ function draw() {
             dom.wires.set(w.dst, { group, hit: shape(group, 'path', { class: 'sc-wire-hit' }), line: shape(group, 'path', { class: 'sc-wire-line' }) });
         }
         for (const n of g.nodes) dom.blocks.set(n.id, drawBlock(n, lane[n.id]));
+        showStates();                                   // before the first layout: a switch that is on does not slide there
         placeAll();
         if (focus !== undefined) dom.blocks.get(Number(focus))?.focus({ preventScroll: true });
     }
-    showStates();
     showSelection();
     showNotes();
     showBar();
@@ -415,14 +444,14 @@ function showStates() {
     if (!graph()) return;
     const off = subOff();
     for (const n of graph().nodes) {
-        const b = dom.blocks.get(n.id), s = device.model.blocks[n.id], real = isEffect(n) && onDevice(n);
-        const locked = off && b.classList.contains('sc-lane-sub') && n.id !== MODULE.SUB_GAIN;
-        b.classList.toggle('sc-new', isEffect(n) && !real);
-        b.classList.toggle('sc-off', real && !s?.on);
+        const b = dom.blocks.get(n.id), s = device.model.blocks[n.id], there = isEffect(n) && onDevice(n), file = fromFile(n.id);
+        const on = !!(file?.enable ?? (there && s?.on)), locked = off && b.classList.contains('sc-lane-sub') && n.id !== MODULE.SUB_GAIN;
+        b.classList.toggle('sc-new', isEffect(n) && (!there || !!file));
+        b.classList.toggle('sc-off', (there || !!file) && !on);
         b.classList.toggle('sc-locked', locked);
         const sw = b.querySelector('.acc-toggle'), load = b.querySelector('.sc-load');
-        if (sw) { sw.checked = real && !!s?.on; sw.disabled = !real || locked; }
-        if (load) load.textContent = !real ? 'new' : s?.runs ? `${s.load.toFixed(1)} %` : '';
+        if (sw) { sw.checked = on; sw.disabled = !there || !!file || locked; }
+        if (load) load.textContent = file ? 'from file' : !there ? 'new' : s?.runs ? `${s.load.toFixed(1)} %` : '';
     }
     if (panel?.load) { const s = device.model.blocks[panel.id]; panel.load.textContent = panel.live && s?.runs ? `${s.load.toFixed(1)} %` : ''; }
 }
@@ -462,6 +491,7 @@ function showBar() {
     dom.redo.disabled = !draft.canRedo;
     dom.remove.disabled = !canRemove();
     dom.arrange.disabled = dom.factory.disabled = !g;
+    dom.exp.disabled = dom.imp.disabled = !g || !!applying || exporting;
     const sub = !!g?.nodes.some(n => n.kind === KIND.OUT_SUB);
     dom.palette.querySelectorAll('button').forEach(b => { b.disabled = !g; if (b.dataset.type === 'mono') b.style.display = g && !sub ? 'none' : ''; });
 }
@@ -473,7 +503,10 @@ function showNotes() {
     if (mode?.from !== undefined) note('sc-hint', `Tap the block that gets the signal of ${titleOf(mode.from)}`);
     if (mode?.to !== undefined) note('sc-hint', `Tap the block that feeds ${titleOf(mode.to)}`);
     if (refused) note('sc-error', refused.text);
-    if (graph()) schemCore.warnings(graph(), (id) => blockPanels.hasLowPass(device.model, id)).forEach(t => note('sc-warning', t));
+    if (draft.file?.notes.length) note('sc-warning sc-list', draft.file.notes.join('\n'));
+    if (!graph()) return;
+    const settings = blockSettings.ofGraph(device.model, graph(), draft.file?.settings);
+    schemCore.warnings(graph(), (id) => blockSettings.hasLowPass(settings[id])).forEach(t => note('sc-warning', t));
 }
 
 // ─── Panel ───────────────────────────────────────────────────────────────────
@@ -481,7 +514,7 @@ function showNotes() {
 /** The panel of the selected block. again: also if it is that of the same block. */
 function showPanel(again = false) {
     const n = selected?.blocks?.length === 1 ? nodeOf(selected.blocks[0]) : undefined;
-    const id = n && isEffect(n) ? n.id : undefined, live = n && onDevice(n);
+    const id = n && isEffect(n) ? n.id : undefined, live = n && onDevice(n) && !fromFile(n.id);
     if (!again && panel?.id === id && panel?.live === live) return;
     const top = again && panel?.id === id ? dom.panel.scrollTop : 0;
     panel?.destroy?.();
@@ -697,7 +730,7 @@ function onClick(e) {
 }
 
 function onKey(e) {
-    if (!shown() || !graph() || !document.getElementById('scan-overlay').classList.contains('hidden')) return;
+    if (!shown() || !graph() || dom.root.inert || !document.getElementById('scan-overlay').classList.contains('hidden')) return;
     const typing = e.target.closest?.('input:not([type="checkbox"]), textarea, select');
     const k = e.key.toLowerCase();
     if (k === 'escape') { if (drag) onCancel({ pointerId: drag.pointer }); else if (mode) setMode(null); else select(null); return; }
@@ -731,6 +764,14 @@ function init(io) {
     el(bar, 'span', 'sc-gap');
     dom.arrange = button(bar, 'btn btn-outline btn-sm', 'Arrange', () => edit(schemCore.arrange));
     dom.factory = button(bar, 'btn btn-outline btn-sm', 'Factory', () => edit(g => Object.assign(g, schemCore.factory(g.nodes.some(n => n.kind === KIND.OUT_SUB)))));
+    el(bar, 'span', 'sc-gap');
+    dom.exp = button(bar, 'btn btn-outline btn-sm', 'Export', exportFile);
+    dom.imp = button(bar, 'btn btn-outline btn-sm', 'Import', () => dom.file.click());
+    dom.file = el(bar, 'input');
+    dom.file.type = 'file';
+    dom.file.accept = '.json,application/json';
+    dom.file.hidden = true;
+    dom.file.addEventListener('change', () => { const f = dom.file.files[0]; dom.file.value = ''; if (f && draft.base && !applying) importFile(f); });
     const z = el(bar, 'span', 'sc-zoom');
     dom.cores = el(bar, 'span', 'sc-cores');
     dom.notes = el(root, 'div', 'sc-notes');
@@ -768,7 +809,7 @@ function init(io) {
     registerOutTab('schem', 'Schematic', root, () => { if (graph() && !drag) placeAll(); });
     draw();
 
-    setInterval(() => { if (panel?.poll && shown() && api.connected() && device.model.blocks[panel.id]?.runs) api.sendFrame(panel.poll); }, 100);
+    setInterval(() => { if (panel?.poll && !applying && shown() && api.connected() && device.model.blocks[panel.id]?.runs) api.sendFrame(panel.poll); }, 100);
     setInterval(() => {
         if (!shown() || !api.connected() || !device.model.graph || applying) return;
         api.sendFrame(buildFrame(CMD.GET_BLOCKS, MODULE.SYSTEM));
@@ -776,5 +817,6 @@ function init(io) {
     }, 1000);
 }
 
-return { init, onFrame, connection, overrides, pending: () => draft.changed };
+/** busy(): a file goes to the device, a preset that is saved now would have half of it. */
+return { init, onFrame, connection, overrides, pending: () => draft.changed, busy: () => !!applying?.settings };
 })();

@@ -194,6 +194,30 @@ check(d.load(m().graph) === false && !d.changed, 'draft: the device went the sam
 d.edit(g => graphCore.remove(g, 'comp'));
 const other = edited(factory, g => graphCore.remove(g, 'isf1')); sendGraph(other); await settle();
 check(d.load(m().graph) === true && !d.changed && !d.canUndo && at(d.graph, 'comp'), 'draft: given up for another graph, and says so');
+d.edit(g => graphCore.remove(g, 'comp'));
+check(d.load(factory, true) === false && d.changed && d.canUndo && !at(d.graph, 'comp') && graphCore.same(d.base, factory), 'draft: kept while it is on its way to the device, whatever that reports');
+
+// ── A drawing from a file: the settings of its blocks wait with it ──
+{
+    const d = schemCore.createDraft(), graph = edited(factory, g => { graphCore.add(g, 'eq', 'drc'); });
+    const file = { settings: { [MODULE.COMPANDER]: { attack: 1 }, 32: { pregain: 2 } }, notes: ['a'] }, ids = () => Object.keys(d.file?.settings ?? {}).join();
+    d.load(factory);
+    check(d.file === null, 'file: none');
+    d.open(factory, file);
+    check(d.changed && d.canUndo && ids() === '2,32' && d.file.notes[0] === 'a', 'file: settings alone are something to apply', [d.changed, ids()]);
+    d.undo(); check(!d.changed && d.file === null, 'file: undo');
+    d.open(graph, file); d.edit(g => graphCore.move(g, 'eq1', 'comp'));
+    check(ids() === '2,32' && d.changed, 'file: an edit keeps the settings');
+    d.edit(g => graphCore.remove(g, 'comp')); check(ids() === '32' && d.file.notes[0] === 'a', 'file: those of a block that is taken out are gone', ids());
+    d.undo(); check(ids() === '2,32' && file.settings[2].attack === 1, 'file: and back');
+    d.undo();
+    check(d.load(edited(graph, () => {})) === false && d.changed && ids() === '2,32', 'file: the device has the graph, the settings still wait');
+    check(d.load(d.base) === false && ids() === '2,32', 'file: they survive a state dump');
+    d.applied(); check(!d.changed && d.file === null && d.canUndo && graphCore.same(d.graph, graph), 'file: applied');
+    d.undo(); check(d.changed && d.file === null, 'file: undo after that brings back the drawing');
+    d.redo(); d.open(graph, file); check(d.load(factory) === true && d.file === null && !d.changed, 'file: given up for another graph, and says so');
+    d.open(factory, { settings: {}, notes: [] }); check(!d.changed, 'file: one without settings is a drawing like any other');
+}
 
 // ── A block that is gone is forgotten with the next dump ──
 sendGraph(edited(m().graph, g => graphCore.add(g, 'comp', 'drc'))); await settle();

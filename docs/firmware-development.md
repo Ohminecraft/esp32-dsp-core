@@ -106,7 +106,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks |
 | `preset`, `slots` | presets, and those of older firmware |
 | `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
-| `cli`, `schematic`, `ws` | the logic of the app against the firmware code |
+| `cli`, `schematic`, `schem_file`, `ws` | the logic of the app against the firmware code, `schem_file` for Export and Import |
 | `pipeline` | output equal to that of firmware `REF`, bit by bit |
 | `audio_io`, `system`, `prof`, `encoder` | I2S setup and fades, mute, CPU profile, button of the encoder |
 

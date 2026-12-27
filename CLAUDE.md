@@ -2,7 +2,7 @@
 
 Real-time stereo audio DSP firmware for ESP32-S3 (PlatformIO, Arduino framework on pioarduino, ESP-IDF APIs used directly) plus an Electron/browser control app. Owner: Nagumo.
 
-State described here: firmware v20 and app v16, plus the effect graph of branch `feature/effect-graph` up to phase 3b (2026-12-27). The source is the authority: if this file and the code disagree, trust the code, say so, and fix this file.
+State described here: firmware v20 and app v16, plus the effect graph of branch `feature/effect-graph` up to phase 3c (2026-12-27). The source is the authority: if this file and the code disagree, trust the code, say so, and fix this file.
 
 ## How to work here
 
@@ -84,10 +84,10 @@ src/control/display/  src/control/wifi/
 src/utils/audio_cmd_queue.h         Core 0 -> audio task command queue
 src/utils/crc16.h                   checksum of stored data
 unused/                             old experiments, not built
-test/host/run.sh                    host tests: graph compiler, blocks, graph switching, presets, commands from several tasks, CLI and the logic of the Schematic tab against the firmware code (need node), CPU profile, mute logic, I2S clock setup and output fades, button of the encoder, WebSocket connection of the app; pipeline, protocol and old preset slots identical with v20. ONLY="cli swap" runs some of them, REF=<commit> compares with another version
+test/host/run.sh                    host tests: graph compiler, blocks, graph switching, presets, commands from several tasks, CLI, the logic of the Schematic tab and its files against the firmware code (need node), CPU profile, mute logic, I2S clock setup and output fades, button of the encoder, WebSocket connection of the app; pipeline, protocol and old preset slots identical with v20. ONLY="cli swap" runs some of them, REF=<commit> compares with another version
 ```
 
-App (`dsp-control-app/js/`): `app.js` (connection, WiFi, battery, presets), `protocol.js` (frames, IDs), `store.js` (connection state), `out-tabs.js` (tab bar), `schematic.js` (Schematic tab), `schem-core.js` (its decisions without a page: drawing, warnings, draft), `block-panels.js` (settings panel by block type), `stretch.js` (bars that make the panel and its graphs larger), `block-model.js` (what the device reported, by block ID; also used by the CLI), `graph-core.js` (effect graph: names, transfer format, edits), `cli-core.js` (CLI language), `debug-log.js` (CLI tab UI and log), `eq-graph.js`, `eq-designer.js`, `drc-graph.js`.
+App (`dsp-control-app/js/`): `app.js` (connection, WiFi, battery, presets), `protocol.js` (frames, IDs), `store.js` (connection state), `out-tabs.js` (tab bar), `schematic.js` (Schematic tab), `schem-core.js` (its decisions without a page: drawing, warnings, draft), `block-panels.js` (settings panel by block type), `stretch.js` (bars that make the panel and its graphs larger), `download.js` (a text as a file for the user), `block-model.js` (what the device reported, by block ID; also used by the CLI), `graph-core.js` (effect graph: names, transfer format, edits), `block-settings.js` (settings of a block as one object, and the frames that change them), `schem-file.js` (a drawing with its settings as text), `graph-transfer.js` (sends both until the device has them), `cli-core.js` (CLI language, tables of all parameters), `debug-log.js` (CLI tab UI and log), `eq-graph.js`, `eq-designer.js`, `drc-graph.js`.
 
 ## Tasks
 
@@ -210,6 +210,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 - In the drawing: right button moves the view, wheel zooms, left button on an empty place draws a box that selects blocks, which are then moved together. Pins: blue = input, orange = output, the name shows on hover. A pin that is held for half a second changes places with the one across; the signal path stays, wires pick the nearest pins by themselves (`route()`). A finger scrolls and draws no box.
 - Which way a block is turned is part of the draft and of the preset: bits 6 and 7 of the number byte of a node, which only the app reads. So block numbers (`eq3`) go up to 63.
 - The sizes of the panel and its graphs, and the gain range of the EQ graphs (3 to 48 dB up and down, one for all, default 24), belong to the browser (`localStorage`), not to the device. The limits of a band do not depend on the range; a band outside it is drawn as an arrow at the edge.
+- Export and Import (`schem-file.js`): JSON with the names and units of the CLI, no IDs, the same content as a preset. An imported file is a draft with settings: its blocks are locked until Apply, Undo drops it. `graph-transfer.js` mutes both outputs, sends what differs, reads the state again and repeats until nothing differs; meanwhile presets and the CLI wait (`schematic.busy()`). Undo after Apply brings back the drawing, not the settings.
 - Pre EQ, Pre Gain and Post Gain show no switch and stay on. Sub Gain keeps its switch, which turns the sub output on/off. While it is off, the blocks that only the sub needs are locked.
 - Panels are built by block type, never by ID: built-in and added blocks share them. They read and write the model of `block-model.js` and are built again after every state dump.
 - A complete state dump replaces the model, so nothing stays of a block or preset that it does not mention.
@@ -219,7 +220,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 
 `help [group]`, `get [group|path]`, `set <path> <value>`, `set <group|band> k=v ...`, `enable|disable <module>`, `save|load 1-5`, `graph [connect|cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> | apply | revert | factory]`, `atcmd <AT command>`, `sys [defaults]`, `wifi on|off [force]`, `reboot`, `log on|off`, `prof on|off`, `clear`.
 
-- Every effect parameter must have a `set` command: when you add a parameter, add it to `cli-core.js`. Built-in and added blocks of one type share its table (`GROUPS`, `TYPE_GROUPS`); `test_cli_graph.mjs` sets everything that `help <group>` lists.
+- Every effect parameter must have a `set` command: when you add a parameter, add it to `cli-core.js`. Built-in and added blocks of one type share its table (`GROUPS`, `TYPE_GROUPS`); `test_cli_graph.mjs` sets everything that `help <group>` lists. The same tables say what a file holds: a value that the firmware keeps in steps needs `grid` (steps per unit) there.
 - `graph` edits are a draft in the CLI until `graph apply`; the device alone decides whether a graph is allowed. Sub source: `graph connect <block> mono`.
 - `graph add eq` takes a built-in EQ that is not in the graph, else a new block with the next name: `eq3`, `comp2`, `isf3`, `lreq2`, `gain1`... It starts switched off (`gain` on) and has a group of its own: `get eq3`, `set eq3.b1 type=hp freq=40 on`, `enable eq3`. `graph` also lists what each running block needs of one core.
 - `atcmd AT+VER` sends the text as typed plus CR LF to the Bluetooth module (needs `USING_AT_COMMAND_FOR_BT`). Every line the module sends, also unasked, is shown as `AT: <line>`.
@@ -234,8 +235,8 @@ A new effect is a block type that the user adds to the graph; it needs no module
 2. `BlockType` in `dsp_graph.h`: append; `#include` in `dsp_pipeline.h`. The app has the same list in `graph-core.js` (`TYPE`, `TYPES`; names with small letters only).
 3. `dsp_blocks.cpp`: `createBlock()`, `withType()`, and the parameters in `BlockParams` (`head()`, `item()`), which is all that presets need. Other factory values than the neutral ones: `resetBlock()`.
 4. `param_controller.cpp`: set with length and range checks, report in `sendBlock()`, meter in `sendMeter()` if any.
-5. App: `cli-core.js` (`TYPE_GROUPS`), `block-model.js` if it reports in a new way, `block-panels.js` (`PLAIN` or a panel of its own), `schematic.js` (`PALETTE`) and `schem-core.js` (`TITLES`).
-6. Tests: `test_blocks.cpp` goes through every type, but needs its setters in `edits()` and its class in `builtin()`; add the new one to `TYPES` in `test_cli_graph.mjs`.
+5. App: `cli-core.js` (`TYPE_GROUPS`), `block-model.js` and `block-settings.js` if it has more than plain parameters, `block-panels.js` (`PLAIN` or a panel of its own), `schematic.js` (`PALETTE`) and `schem-core.js` (`TITLES`).
+6. Tests: `test_blocks.cpp` goes through every type, but needs its setters in `edits()` and its class in `builtin()`; add the new one to `TYPES` in `test_cli_graph.mjs`. `test_schem_file.mjs` finds it by itself; more than plain parameters need an entry in its `scramble()`.
 7. Check: 44.1/48/96 kHz, sub on/off, dual core on/off, NaN/Inf, silence, full scale, clicks on enable/disable, preset round trip, mono compatibility for stereo effects. Compare loudness-matched.
 
 A parameter of an existing effect: points 3 (append), 4 and 5. A new built-in block (it needs a module ID in `config.h`, an instance in `dsp_pipeline.*`, both chain layouts and a free mask bit) only if it must exist in every graph.
@@ -262,15 +263,15 @@ For research proposals give: purpose, overlap with existing modules, signal flow
 
 - Original complaint: after long playback the sound becomes distorted, then noisy, then recovers by itself. Root cause not confirmed on hardware.
 - v18 still clicked in the heavy case and faintly in the light case. v19 splits the sub chain too and adds TX-miss counters. v20 in a light case ran 90 s with every counter at 0; the user reported no problem in the heavy case (sub and Virtual Bass on, 90 s, 2026-12-26), without a log. If counters stay flat and it still clicks, compare with `dualcore off`.
-- Both environments build without errors (2026-12-27): `esp32s3` RAM 41.8%, flash 21.6%; `esp32` RAM 35.0%, flash 33.9% of its 4 MB table. The Arduino core appends `-Os` after `build_flags`, so `-O2` there has no effect (checked on v20; `esp32` still builds as `-Os`); `src/` on `esp32s3` now gets a real `-O2 -fno-unroll-loops` through `build_src_flags`. Run on the board once (2026-12-26, 90 s, sub and Virtual Bass off, see the table above). The heavy case (sub on) with `-O2` is not measured yet.
+- Both environments build without errors (2026-12-27): `esp32s3` RAM 41.8%, flash 21.7%; `esp32` RAM 35.0%, flash 34.2% of its 4 MB table. The Arduino core appends `-Os` after `build_flags`, so `-O2` there has no effect (checked on v20; `esp32` still builds as `-Os`); `src/` on `esp32s3` now gets a real `-O2 -fno-unroll-loops` through `build_src_flags`. Run on the board once (2026-12-26, 90 s, sub and Virtual Bass off, see the table above). The heavy case (sub on) with `-O2` is not measured yet.
 - No limiter after Post Gain, so high gain clips at the DAC.
 - Changing sample rate reloads the preset and drops unsaved edits, an unsaved graph included.
-- Phases 3a (added blocks, new preset format) and 3b (Schematic tab, load of the cores, `atcmd` in the CLI) have not run on the board yet. Host tests, and for 3b a browser and Electron on the firmware code of the host tests. The same holds for the fixes of 2026-12-27 to WiFi, the encoder and the preset save before a restart; WiFi and TFT are switched off in the user's build.
+- Phases 3a (added blocks, new preset format), 3b (Schematic tab, load of the cores, `atcmd` in the CLI) and 3c (Export and Import, app only) work on the board by the user's account (2026-12-27), without a log. The fixes of 2026-12-27 to WiFi, the encoder and the preset save before a restart have only run in host tests; WiFi and TFT are switched off in the user's build.
 - DRC crossover type `q` (Q-controlled) still has a notch at the crossover.
 
 ## Roadmap (user's ideas, not started)
 
 - Master mode on/off at run time, with sample-rate selection **in master mode only** (decided: no DSP sample-rate setting in slave mode).
 - CLI settings for battery, display, frame size, DMA count, and main mono/stereo (mono disables L/R EQ and sets I2S std to mono). `config.h` values stay as defaults.
-- ADAU-style drawing of the effect graph instead of fixed reorderable modules. In progress on branch `feature/effect-graph`, plan and decisions in `docs/effect-graph-plan.md`. Phase 1 (engine) ran on the board on 2026-12-26 without a counter moving, phase 2 (commands, fade, CLI `graph`) on the same day with a clean log by the user's account (log not seen here); nothing is connected to the sub output yet. Phase 3a: added blocks, IDs, new presets, CLI. Phase 3b: the Schematic tab replaces Main, Left Right, Sub Out and the chain editor, the CLI the tab for AT commands. Next 3c: export and load a file; 4: mixers.
+- ADAU-style drawing of the effect graph instead of fixed reorderable modules. In progress on branch `feature/effect-graph`, plan and decisions in `docs/effect-graph-plan.md`. Phase 1 (engine) ran on the board on 2026-12-26 without a counter moving, phase 2 (commands, fade, CLI `graph`) on the same day with a clean log by the user's account (log not seen here); nothing is connected to the sub output yet. Phase 3a: added blocks, IDs, new presets, CLI. Phase 3b: the Schematic tab replaces Main, Left Right, Sub Out and the chain editor, the CLI the tab for AT commands. Phase 3c: Export and Import of a drawing with all settings. Next 4: mixers.
 - Port to pure ESP-IDF for ESP32-S31 with A2DP, LE Audio and AirPlay.

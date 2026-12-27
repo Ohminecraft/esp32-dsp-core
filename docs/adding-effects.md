@@ -156,7 +156,11 @@ All in `dsp-control-app/js/`. The name of the block (`width`) may only have smal
 | `schematic.js`, `PALETTE` | `['width', 'Stereo Width']` |
 | `schem-core.js`, `TITLES` | `width: 'Stereo Width'` |
 
-Every parameter needs an entry in `cli-core.js`, so that it can be set with a command. Raise the number after `?v=` in `index.html`.
+Every parameter needs an entry in `cli-core.js`, so that it can be set with a command. The same table says what goes into a file made with **Export**. If the firmware keeps a value in steps, for example as dB × 256, add the steps per unit to its entry: `grid: 256`. Without it, a file may not match what the device reports, and applying it ends with an error.
+
+An effect with bands or modes of its own also needs an entry in `TREES`, `of()` and `items()` of `block-settings.js`. Plain parameters do not.
+
+Raise the number after `?v=` in `index.html`.
 
 ### 6. Tests
 
@@ -173,18 +177,18 @@ Every parameter needs an entry in `cli-core.js`, so that it can be set with a co
 - `test/host/test_cli_graph.mjs`: `width: 'width1'` in `TYPES`.
 
 ```bash
-ONLY="blocks cli schematic" bash test/host/run.sh
+ONLY="blocks cli schematic schem_file" bash test/host/run.sh
 pio run -e esp32s3
 pio run -e esp32
 ```
 
-These tests check that the block can be created and deleted, that every parameter is stored and that every command works. Listen to it on the board as well: 44.1, 48 and 96 kHz, with one and with two cores, silence and full scale, switching on and off, saving and loading a preset. The load is shown on the block and by `prof on`. Compare at the same loudness, louder always sounds better.
+These tests check that the block can be created and deleted, that every parameter is stored, that every command works and that a file brings all settings back. Listen to it on the board as well: 44.1, 48 and 96 kHz, with one and with two cores, silence and full scale, switching on and off, saving and loading a preset. The load is shown on the block and by `prof on`. Compare at the same loudness, louder always sounds better.
 
 ### A new parameter for an existing effect
 
 - `BlockParams`: at the end of `head()` or `item()`, with the value at which the effect sounds as it did before. Never move or remove an entry: older presets are read by position.
 - `param_controller.cpp`: the next free number in `handleSetParam()` and `sendBlock()`.
-- `cli-core.js` and `block-panels.js`, as above.
+- `cli-core.js`, with `grid` if the firmware keeps the value in steps, and `block-panels.js`, as above.
 - `test_blocks.cpp`: a line in `edits()`.
 
 ---
@@ -223,7 +227,11 @@ Trong `param_controller.cpp`: `sendBlock()` báo giá trị cho app, `handleSetP
 
 ### 5. [App](#5-the-app)
 
-Bảng ở phần tiếng Anh liệt kê từng file. Tên khối chỉ gồm chữ thường vì app sẽ thêm số vào sau: `width1`. Tham số nào cũng phải có trong `cli-core.js`. Nhớ tăng số sau `?v=` trong `index.html`.
+Bảng ở phần tiếng Anh liệt kê từng file. Tên khối chỉ gồm chữ thường vì app sẽ thêm số vào sau: `width1`. Tham số nào cũng phải có trong `cli-core.js`, bảng đó cũng quyết định những gì được ghi vào file khi **Export**. Nếu firmware lưu giá trị theo bậc, ví dụ dB × 256, thì thêm số bậc của một đơn vị: `grid: 256`. Thiếu nó thì file có thể không khớp với giá trị thiết bị báo về, và khi Apply sẽ báo lỗi.
+
+Hiệu ứng có band hoặc mode riêng thì cần thêm mục trong `TREES`, `of()` và `items()` của `block-settings.js`. Tham số thường thì không cần.
+
+Nhớ tăng số sau `?v=` trong `index.html`.
 
 ### 6. [Test](#6-tests)
 
@@ -233,4 +241,4 @@ Thêm hai dòng vào `test_blocks.cpp`, một mục vào `test_cli_graph.mjs`, r
 
 - `BlockParams`: thêm vào **cuối** `head()` hoặc `item()`, với giá trị khiến hiệu ứng nghe như trước đây. Không đổi chỗ, không bỏ mục nào, vì preset cũ được đọc theo vị trí.
 - `param_controller.cpp`: số tiếp theo chưa dùng trong `handleSetParam()` và `sendBlock()`.
-- `cli-core.js`, `block-panels.js` và một dòng trong `edits()` của `test_blocks.cpp`.
+- `cli-core.js` (kèm `grid` nếu firmware lưu theo bậc), `block-panels.js` và một dòng trong `edits()` của `test_blocks.cpp`.

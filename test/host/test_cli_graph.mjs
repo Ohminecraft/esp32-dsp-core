@@ -80,8 +80,8 @@ o = await run('graph move eq3 before comp', 'graph apply', 'get eq3'); check(has
 o = await run('graph remove eq3', 'graph add eq before comp', 'graph apply', 'get eq3'); check(has(o, 'pre_gain > eq3 > comp', 'disabled', 'all 10 bands off'), 'removed and a new one added: factory values', o);
 o = await run('graph remove eq2', 'graph add eq before comp', 'graph add eq before comp', 'graph add drc9 before sub', 'graph apply');
 check(has(o, 'eq3 > eq2 > eq4 > comp', 'sub.drc > drc9 > [sub]', 'ok'), 'an unused built-in block first; a number of your own', o);
-o = await run('graph add drc9', 'graph add eq0', 'graph add foo', 'graph add gain7 behind drc', 'graph move eq3 comp', 'graph move in before drc', 'graph move eq3 before eq3');
-check(o.length >= 7 && !has(o, 'draft') && !has(o, 'internal error'), 'wrong lines are refused', o);
+o = await run('graph add drc9', 'graph add eq0', 'graph add foo', 'graph add constructor', 'graph add gain7 behind drc', 'graph move eq3 comp', 'graph move in before drc', 'graph move eq3 before eq3');
+check(o.length >= 8 && has(o, 'unknown block "constructor"') && !has(o, 'draft') && !has(o, 'internal error'), 'wrong lines are refused', o);
 
 // Preset with added blocks
 o = await run('set drc9 mode=2band fc1=300', 'set drc9.high.threshold -21', 'save 2', 'graph factory', 'get drc9'); check(has(o, 'preset 2 saved', 'unknown group "drc9"'), 'saved with added blocks', o);

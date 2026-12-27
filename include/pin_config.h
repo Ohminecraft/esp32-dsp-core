@@ -52,7 +52,7 @@
 #define I2S_IN_OUT_DATA_OUT_PIN    5      // DOUT
 #define I2S_IN_OUT_DATA_IN_PIN     7      // DIN
 
-// I2S Output Subwoffer (WIP)
+// I2S Output Subwoffer
 #define I2S_SUB_BCK_PIN            I2S_IN_OUT_BCK_PIN      // BCK same as in/out full 
 #define I2S_SUB_WS_PIN             I2S_IN_OUT_WS_PIN       // WS same as in/out full
 #define I2S_SUB_DATA_OUT_PIN       15                      // DOUT
@@ -86,7 +86,7 @@
 #define I2S_IN_OUT_MCLK_PIN 0
 #endif
 
-// I2S Output Subwoffer (WIP)
+// I2S Output Subwoffer
 #define I2S_SUB_BCK_PIN            I2S_IN_OUT_BCK_PIN      // BCK same as in/out full 
 #define I2S_SUB_WS_PIN             I2S_IN_OUT_WS_PIN       // WS same as in/out full
 #define I2S_SUB_DATA_OUT_PIN       -1                      // DOUT

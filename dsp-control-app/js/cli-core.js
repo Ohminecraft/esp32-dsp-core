@@ -35,7 +35,10 @@ const AT_FRAME = 64, AT_LINE = 1024;        // bytes in one frame to the Bluetoo
 const AT_IDLE_MS = 150, AT_REPLY_MS = 2000;
 
 // ─── Parameter specs ─────────────────────────────────────────────────────────
-// num(min,max,unit) | int(min,max,unit) | flag() | pick([...names])
+// num(min,max,unit) | int(min,max,unit) | flag() | pick([...names]).  More about a parameter:
+//   id      in SET_PARAM                         scale   it is sent multiplied by this, as a whole number
+//   grid    steps per unit that the device keeps; without it a num is a float there
+//   lowest  smallest value besides 0
 
 const num  = (min, max, unit = '', extra = {}) => ({ kind: 'num', min, max, unit, ...extra });
 const int  = (min, max, unit = '', extra = {}) => ({ kind: 'int', min, max, unit, ...extra });
@@ -43,7 +46,7 @@ const flag = (extra = {}) => ({ kind: 'flag', ...extra });
 const pick = (names, extra = {}) => ({ kind: 'pick', names, ...extra });
 
 const GAIN_PARAMS = {
-    gain: { ...num(-96, 24, 'dB'), id: 0 }, mute: { ...flag(), id: 1 }, mono: { ...flag(), id: 2 }
+    gain: { ...num(-96, 24, 'dB', { grid: 256 }), id: 0 }, mute: { ...flag(), id: 1 }, mono: { ...flag(), id: 2 }
 };
 const COMP_PARAMS = {
     threshold:   { ...num(-60, 0, 'dB'), id: 0 },
@@ -51,7 +54,7 @@ const COMP_PARAMS = {
     ratio_above: { ...num(1, 10, ':1'), id: 2, scale: 100 },
     attack:      { ...int(1, 2000, 'ms'), id: 3 },
     release:     { ...int(1, 2000, 'ms'), id: 4 },
-    pregain:     { ...num(0.01, 7.99, 'x linear'), id: 5 },
+    pregain:     { ...num(0.01, 7.99, 'x linear', { grid: 4096 }), id: 5 },
     lookahead:   { ...num(0, 10, 'ms'), id: 6 }
 };
 const EXCITER_PARAMS = {
@@ -59,11 +62,11 @@ const EXCITER_PARAMS = {
 };
 const DYNBASS_PARAMS = {
     cutoff:       { ...int(30, 300, 'Hz'), id: 0 },
-    boost:        { ...num(0, 24, 'dB'), id: 1 },
+    boost:        { ...num(0, 24, 'dB', { grid: 100 }), id: 1 },
     enhanced:     { ...flag(), id: 2 },
-    boost_thr:    { ...num(-60, 0, 'dB'), id: 3 },
-    neutral_thr:  { ...num(-60, 0, 'dB'), id: 4 },
-    clip_thr:     { ...num(-60, 0, 'dB'), id: 5 },
+    boost_thr:    { ...num(-60, 0, 'dB', { grid: 100 }), id: 3 },
+    neutral_thr:  { ...num(-60, 0, 'dB', { grid: 100 }), id: 4 },
+    clip_thr:     { ...num(-60, 0, 'dB', { grid: 100 }), id: 5 },
     clip_attack:  { ...int(1, 2000, 'ms'), id: 6 },
     clip_release: { ...int(1, 2000, 'ms'), id: 7 },
     lookahead:    { ...num(0, 10, 'ms'), id: 8 }
@@ -71,19 +74,19 @@ const DYNBASS_PARAMS = {
 const VBASS_PARAMS = {
     xover:     { ...int(40, 250, 'Hz'), id: 0 },
     intensity: { ...int(0, 100, '%'), id: 1 },
-    gain:      { ...num(-12, 12, 'dB'), id: 2 },
+    gain:      { ...num(-12, 12, 'dB', { grid: 100 }), id: 2 },
     even_mix:  { ...int(0, 100, '%'), id: 3 },
-    fund_cut:  { ...int(0, 200, 'Hz', { hint: '0 = off, else 20..200' }), id: 4 }
+    fund_cut:  { ...int(0, 200, 'Hz', { hint: '0 = off, else 20..200', lowest: 20 }), id: 4 }
 };
 const DYNEQ_PARAMS = {
-    low_thr:    num(-60, 0, 'dB'), normal_thr: num(-60, 0, 'dB'), high_thr: num(-60, 0, 'dB'),
+    low_thr:    num(-60, 0, 'dB', { grid: 100 }), normal_thr: num(-60, 0, 'dB', { grid: 100 }), high_thr: num(-60, 0, 'dB', { grid: 100 }),
     attack:     int(1, 2000, 'ms'), release: int(1, 2000, 'ms'), lookahead: num(0, 10, 'ms')
 };
-const DRC_PARAMS = {
-    mode:  pick(['full', '2band', '3band']),
-    xover: pick(['bw1', 'lr2', 'lr4', 'q']),
-    fc1:   int(20, 20000, 'Hz'), fc2: int(20, 20000, 'Hz'),
-    q_lp:  num(0.1, 10, ''), q_hp: num(0.1, 10, '')
+const DRC_PARAMS = {                            // the reports have other IDs, see block-model.js
+    mode:  { ...pick(['full', '2band', '3band']), id: 0 },
+    xover: { ...pick(['bw1', 'lr2', 'lr4', 'q']), id: 1 },
+    fc1:   { ...int(20, 20000, 'Hz'), id: 2 }, fc2: { ...int(20, 20000, 'Hz'), id: 3 },
+    q_lp:  { ...num(0.1, 10, '', { grid: 1024 }), id: 4 }, q_hp: { ...num(0.1, 10, '', { grid: 1024 }), id: 5 }
 };
 const DRC_BAND_PARAMS = {
     threshold: { ...num(-90, 0, 'dB'), id: 0 },
@@ -94,15 +97,15 @@ const DRC_BAND_PARAMS = {
     lookahead: { ...num(0, 10, 'ms'), id: 5 }
 };
 const EQ_BAND_PARAMS = {
-    enabled: flag(), type: pick(EQ_TYPE_NAMES), freq: int(20, 20000, 'Hz'), gain: num(-24, 24, 'dB'), q: num(0.1, 20, '')
+    enabled: flag(), type: pick(EQ_TYPE_NAMES), freq: int(20, 20000, 'Hz'), gain: num(-24, 24, 'dB', { grid: 256 }), q: num(0.1, 20, '', { grid: 1024 })
 };
-const EQ_PREGAIN = num(-24, 24, 'dB');
+const EQ_PREGAIN = num(-24, 24, 'dB', { grid: 256 });
 const ISF_PARAMS = {
     presets:   int(1, NUM_PRESETS, ''),
     rms:       int(10, 30000, 'ms'), slew: int(10, 30000, 'ms'), lookahead: num(0, 10, 'ms'),
     override:  num(-96, 0, 'dB', { auto: true })
 };
-const ISF_PRESET_PARAMS = { threshold: num(-96, 0, 'dB'), pregain: num(-24, 24, 'dB') };
+const ISF_PRESET_PARAMS = { threshold: num(-96, 0, 'dB', { grid: 256 }), pregain: num(-24, 24, 'dB', { grid: 256 }) };
 
 const SYS_PARAMS = {
     mute_source: { ...pick(['off', 'clock', 'level']), key: SYS.MUTE_SOURCE },
@@ -136,7 +139,7 @@ const GROUPS = {
     post_gain: { kind: 'flat', mod: MODULE.POST_GAIN, params: GAIN_PARAMS, locked: true, title: 'Post Gain (left/right)' },
 
     'sub':         { kind: 'flat', mod: MODULE.SUB_GAIN, sub: true, title: 'Sub output (enable = on/off)',
-                     params: { gain: { ...num(-96, 24, 'dB'), id: 0 }, mute: { ...flag(), id: 1 }, invert: { ...flag(), id: 2 } } },
+                     params: { gain: GAIN_PARAMS.gain, mute: { ...flag(), id: 1 }, invert: { ...flag(), id: 2 } } },
     'sub.dynbass': { kind: 'flat', mod: MODULE.SUB_DYNAMIC_BASS, sub: true, params: DYNBASS_PARAMS, title: 'Sub Dynamic Bass' },
     'sub.vbass':   { kind: 'flat', mod: MODULE.SUB_VIRTUAL_BASS, sub: true, params: VBASS_PARAMS, title: 'Sub Virtual Bass' },
     'sub.eq':      { kind: 'eq', mod: MODULE.SUB_EQ, sub: true, title: 'Sub EQ' },
@@ -642,7 +645,7 @@ function createCli(io, opts = {}) {
                 const spec = g.params[key];
                 if (!spec || rest.length !== 1) fail(`unknown parameter ${path} (help ${name})`);
                 const v = parseValue(spec, value, path);
-                if (key === 'fund_cut' && v > 0 && v < 20) fail(`${path}: 0 (off) or 20..200 Hz`);
+                if (v > 0 && v < spec.lowest) fail(`${path}: 0 (off) or ${spec.lowest}..${spec.max} ${spec.unit}`);
                 const wire = spec.scale ? Math.round(v * spec.scale) : v;
                 (model.flat[g.mod] ||= {})[spec.id] = wire;
                 job(`p#${g.mod}#${spec.id}`, () => buildSetParam(g.mod, spec.id, wire));
@@ -670,9 +673,7 @@ function createCli(io, opts = {}) {
                     if (!spec || rest.length !== 1) fail(`unknown parameter ${path} (help ${name})`);
                     const v = parseValue(spec, value, path);
                     glob[key] = v;
-                    // SET ids differ from the report ids
-                    const paramId = { mode: 0, xover: 1, fc1: 2, fc2: 3, q_lp: 4, q_hp: 5 }[key];
-                    job(`p#${g.mod}#${paramId}`, () => buildSetParam(g.mod, paramId, v));
+                    job(`p#${g.mod}#${spec.id}`, () => buildSetParam(g.mod, spec.id, v));
                     changed.push([path, spec, v]);
                 }
             } else if (g.kind === 'isf') {
@@ -1123,7 +1124,9 @@ function createCli(io, opts = {}) {
     return { onFrame, exec, complete };
 }
 
-return { createCli };
+return { createCli, tables: { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS,
+                              NUM_BANDS, NUM_PRESETS, DUMP_FRAMES, flag } };
 })();
 
 export const createCli = cliModule.createCli;
+export const cliTables = cliModule.tables;      // the one list of all parameters: a file with a drawing uses it too, block-settings.js

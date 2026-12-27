@@ -14,6 +14,7 @@
 
 import { CMD, buildLogControl, buildLoadPreset, buildSavePreset } from './protocol.js';
 import { registerOutTab, setOutTabPresent } from './out-tabs.js';
+import { downloadText } from './download.js';
 import { createCli } from './cli-core.js';
 import { store } from './store.js';
 
@@ -37,6 +38,7 @@ const dbg = {
 };
 
 let dbgSendFn = async () => {};
+let dbgBusy = () => false;
 let dbgCli = null;
 let dbgRoot = null, dbgLogEl = null, dbgBadge = null, dbgCaptureBox = null, dbgProfileBox = null, dbgInput = null;
 
@@ -47,9 +49,11 @@ let dbgRoot = null, dbgLogEl = null, dbgBadge = null, dbgCaptureBox = null, dbgP
  * @param api.requestSync()      ask for a state dump, which redraws the app's controls
  * @param api.loadPreset(i)      same as clicking the preset button
  * @param api.isfOverrides       { module ID: dB }, shared with the panels of the ISFs
+ * @param api.busy()             the Schematic tab sends a file: no commands meanwhile
  */
 export function initDebugLog(api) {
     dbgSendFn = api.sendFrame;
+    dbgBusy = api.busy;
     dbgCli = createCli({
         send: (frame) => dbgSendFn(frame),
         print: dbgPrint,
@@ -195,6 +199,7 @@ function dbgHistoryLoad() {
 function dbgSubmit() {
     const line = dbgInput.value.trim();
     if (!line) return;
+    if (dbgBusy()) { dbgPrint('wait until the file in the Schematic tab is applied', 'cli-err'); return; }
     dbgInput.value = '';
     if (dbg.history[dbg.history.length - 1] !== line) {
         dbg.history.push(line);
@@ -254,13 +259,6 @@ function dbgCheck(label, checked, set) {
     return { label: l, box: c };
 }
 
-function dbgDownload(name, text) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-    const a = dbgEl('a'); a.href = url; a.download = name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function dbgBuildUi() {
     dbgRoot = dbgEl('div', 'dbg-panel');
     dbgRoot.id = 'dbg-panel';
@@ -287,10 +285,7 @@ function dbgBuildUi() {
         catch (e) { copyBtn.textContent = 'Copy failed'; }
         setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
     });
-    mk('Save', () => {
-        const d = new Date();
-        dbgDownload(`dsp-log-${d.getFullYear()}${dbgPad(d.getMonth() + 1, 2)}${dbgPad(d.getDate(), 2)}-${dbgPad(d.getHours(), 2)}${dbgPad(d.getMinutes(), 2)}${dbgPad(d.getSeconds(), 2)}.txt`, dbgAsText());
-    });
+    mk('Save', () => downloadText('dsp-log', 'txt', dbgAsText()));
     dbgRoot.appendChild(head);
 
     dbgLogEl = dbgEl('div', 'dbg-log');

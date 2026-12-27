@@ -20,9 +20,9 @@ const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63;
 const ADDED = 0x20, PORT = 0x80, MONO_ID = 0x83;        // first ID of added blocks, of ports, of the Mono blocks
 const COLUMN = 10, ROW = 4;                             // spacing of blocks in the drawing
 
-// Built-in blocks: name -> ID
+// Built-in blocks: name -> ID. The names that are looked up here are typed or come from a file: nothing inherited (constructor) is one
 const BUILT_IN = {
-    menu_gain: MODULE.MMPARAMGAIN, pre_eq: MODULE.PRE_EQ, pre_gain: MODULE.PRE_GAIN, comp: MODULE.COMPANDER,
+    __proto__: null, menu_gain: MODULE.MMPARAMGAIN, pre_eq: MODULE.PRE_EQ, pre_gain: MODULE.PRE_GAIN, comp: MODULE.COMPANDER,
     exciter: MODULE.EXCITER, dynbass: MODULE.DYNAMIC_BASS, vbass: MODULE.VIRTUAL_BASS, dyneq: MODULE.DYNAMIC_EQ,
     isf1: MODULE.ISF_1, isf2: MODULE.ISF_2, eq1: MODULE.EQ_DSP_1, eq2: MODULE.EQ_DSP_2, lreq: MODULE.LEFTRIGHT_EQ,
     drc: MODULE.DRC, post_gain: MODULE.POST_GAIN,
@@ -31,12 +31,12 @@ const BUILT_IN = {
 };
 // Added blocks are called by type and number, eq3 or drc2: name -> [type, number of the first one]
 const TYPES = {
-    gain: [TYPE.VOLUME, 1], eq: [TYPE.EQ, 3], comp: [TYPE.COMPANDER, 2], exciter: [TYPE.EXCITER, 2], dynbass: [TYPE.DYNAMIC_BASS, 2],
+    __proto__: null, gain: [TYPE.VOLUME, 1], eq: [TYPE.EQ, 3], comp: [TYPE.COMPANDER, 2], exciter: [TYPE.EXCITER, 2], dynbass: [TYPE.DYNAMIC_BASS, 2],
     vbass: [TYPE.VIRTUAL_BASS, 2], dyneq: [TYPE.DYNAMIC_EQ, 2], isf: [TYPE.ISF, 3], lreq: [TYPE.LEFTRIGHT_EQ, 2], drc: [TYPE.DRC, 2],
     mono: [KIND.MONO, 2]
 };
-const PORTS = { in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB, mix: KIND.MIXER };
-const ALIASES = { 'sub.isf': 'isf2', input: 'in', output: 'out' };
+const PORTS = { __proto__: null, in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB, mix: KIND.MIXER };
+const ALIASES = { __proto__: null, 'sub.isf': 'isf2', input: 'in', output: 'out' };
 // Blocks that keep their place; they cannot be taken out
 const FIXED = new Set([KIND.IN, KIND.OUT, KIND.OUT_SUB, MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.POST_GAIN, MODULE.SUB_GAIN]);
 
@@ -206,17 +206,42 @@ function newBlock(g, name, device) {
     // A built-in block: by its name, or a free one of the type (never one of the sub's)
     const spare = BUILT_IN[own] !== undefined ? own : what.num ? undefined
                 : Object.keys(BUILT_IN).find(k => k.replace(/\d$/, '') === own && !has(BUILT_IN[k]));
-    if (spare && !has(BUILT_IN[spare])) return { id: BUILT_IN[spare], kind: TYPES[typeName(spare)]?.[0] ?? TYPE.VOLUME, num: 0 };
+    if (spare && !has(BUILT_IN[spare])) return builtIn(spare);
     if (what.kind === undefined || (what.num && find(g, own))) refuse(`${name} is in the graph already`);
+    return numbered(g.nodes, what, device);
+}
 
-    const mono = what.kind === KIND.MONO;
-    const taken = (num) => g.nodes.some(n => n.kind === what.kind && n.id >= ADDED && n.num === num);
-    let id = mono ? MONO_ID : ADDED;
-    while (has(id) || (!mono && device?.nodes.some(n => n.id === id))) id++;
+const builtIn = (name) => ({ id: BUILT_IN[name], kind: TYPES[typeName(name)]?.[0] ?? TYPE.VOLUME, num: 0 });
+
+/** An added block next to `nodes`: a free ID, also on the `device`, and its number or the next free one. */
+function numbered(nodes, { kind, first, num }, device) {
+    const mono = kind === KIND.MONO, taken = (k) => nodes.some(n => n.kind === kind && n.id >= ADDED && n.num === k);
+    let id = mono ? MONO_ID : ADDED, next = num ?? (mono && !taken(0) ? 0 : first);
+    while (nodes.some(n => n.id === id) || (!mono && device?.nodes.some(n => n.id === id))) id++;
     if (!mono && id >= PORT) refuse('too many blocks');
-    let num = what.num ?? (mono && !taken(0) ? 0 : what.first);
-    if (!what.num) while (taken(num)) num++;
-    return { id, kind: what.kind, num };
+    if (!num) while (taken(next)) next++;
+    return { id, kind, num: next };
+}
+
+/** The blocks that the names in a file stand for, in their order: Map name -> { id, kind, num }. An added block that `device` has
+ *  under the same name is that one, with the settings it has there; not if `isNew(name)`. */
+function named(names, device, isNew) {
+    const out = new Map(names.map(name => [name, null])), all = () => [...out.values()].filter(Boolean);
+    const put = (name, n) => { if (all().some(b => b.id === n.id)) refuse(`${name} is there twice`); out.set(name, n); };
+    const added = [];
+    for (const name of names) {
+        const own = ALIASES[name] || name, port = PORTS[own], there = find(device, own);
+        // a block whose number was missing or taken has its ID in the name, eq3_x25: it gets a number
+        const what = meaningOf(own) ?? meaningOf(own.replace(/\d*_x[0-9a-f]+$/, ''));
+        if (!what) refuse(`unknown block "${name}"`);
+        if (port === KIND.MIXER) refuse('this firmware has no mixers');
+        if (port !== undefined) put(name, { id: port, kind: port, num: 0 });
+        else if (BUILT_IN[own] !== undefined) put(name, builtIn(own));
+        else if (there?.kind === what.kind && (there.kind === KIND.MONO || !isNew(name))) put(name, { id: there.id, kind: there.kind, num: there.num });
+        else added.push([name, what]);
+    }
+    for (const [name, what] of added.sort((a, b) => !a[1].num - !b[1].num)) put(name, numbered(all(), what, device));
+    return out;
 }
 
 /** Into the wire that leads to `before`, or next to the others without a wire. */
@@ -301,6 +326,6 @@ const blockNames = (g) => g.nodes.map(n => nameOf(g, n.id));
 const addNames = (g) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(k => !TYPES[k] && !g.nodes.some(n => n.id === BUILT_IN[k]))]
     .filter(k => hasSub(g) || !ofSub(k));
 
-return { KIND, TYPE, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
-         connect, cut, add, move, remove, describe, blockNames, addNames };
+return { KIND, TYPE, MAX_NODES, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
+         connect, cut, add, move, remove, named, describe, blockNames, addNames };
 })();

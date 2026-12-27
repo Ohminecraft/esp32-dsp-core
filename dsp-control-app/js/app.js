@@ -1099,7 +1099,14 @@ function renderWifiList() {
 }
 
 
+/** A file is on its way to the device: a preset would be saved with half of it, or replace half of it. */
+function presetsWait() {
+    if (schematic.busy()) showStatus('Wait until the file is applied', 'error');
+    return schematic.busy();
+}
+
 function buildPresetLoad(idx) {
+    if (presetsWait()) return;
     store.setActivePreset(idx);
     presetJob = { what: 'loaded', idx };
     sendFrame(buildLoadPreset(idx));
@@ -1108,6 +1115,7 @@ function buildPresetLoad(idx) {
 
 function buildPresetSave(event, idx) {
     event.preventDefault();
+    if (presetsWait()) return;
     store.setActivePreset(idx);
     savePreset(idx);
 }
@@ -1413,7 +1421,8 @@ document.addEventListener('DOMContentLoaded', () => {
         sendFrame,
         loadPreset: (idx) => buildPresetLoad(idx),
         requestSync: () => sendFrame(buildGetAllState()),       // the Schematic tab follows every state dump
-        isfOverrides: schematic.overrides
+        isfOverrides: schematic.overrides,
+        busy: () => schematic.busy()
     });
     updateStatusUI();
 
@@ -1424,7 +1433,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     document.getElementById('btn-save-preset').addEventListener('click', () => {
-        savePreset(store.system.activePreset);
+        if (!presetsWait()) savePreset(store.system.activePreset);
     });
 
     store.on('preset:active-changed', (idx) => {

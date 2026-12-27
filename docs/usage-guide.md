@@ -40,6 +40,7 @@ The drawing is what the device runs: every block is one effect, the wires are th
 | go back | **Undo**, **Redo** or Ctrl+Z, Ctrl+Y |
 | tidy up | **Arrange** |
 | start again | **Factory** draws the factory path. Blocks that stay in the drawing keep their settings |
+| save the drawing as a file, open one | **Export**, **Import**, see [Files](#files) |
 
 New blocks start switched off, so that you can set them up first. Only the gain block starts switched on.
 
@@ -76,6 +77,16 @@ There are 5 presets, stored in the device. A preset holds the drawing and the se
 - A drawing that was not applied is not saved.
 
 MM Gain, mute, the settings of `sys` and the WiFi settings are not part of a preset.
+
+#### Files
+
+**Export** in the Schematic tab saves the drawing and the settings of all blocks as a file on your computer, the same content as a preset. **Import** opens such a file.
+
+- An opened file is a draft. Its blocks are marked `from file` and cannot be set until you press **Apply**. **Undo** brings the old drawing back.
+- Both outputs are silent while a file is applied. Then **SAVE** stores it in a preset.
+- Undo after Apply brings back the old drawing, but not the old settings. If you want to keep those, export them first.
+- A file from a device with a sub output does not fit one without, and the other way round.
+- The file is text (JSON) and can be edited. Values outside their range are limited, and the app lists what it changed or left out.
 
 ### 5. CLI tab
 
@@ -146,6 +157,7 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 | distorted when loud | lower Pre Gain or Post Gain. There is no limiter after Post Gain |
 | clicks or gaps | load of the cores near 100 %? Switch off or remove effects. The largest ones are shown by `graph` |
 | settings gone after a restart | press **SAVE** |
+| no sound after a file was interrupted | connect again, the app switches the outputs back on. If it was closed meanwhile, switch off **Mute** in Post Gain and Sub Gain |
 
 ---
 
@@ -185,6 +197,7 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 | quay lại bước trước | **Undo**, **Redo** hoặc Ctrl+Z, Ctrl+Y |
 | sắp xếp gọn | **Arrange** |
 | làm lại từ đầu | **Factory** vẽ sơ đồ xuất xưởng. Khối nào còn trong hình thì giữ nguyên thông số |
+| lưu hình vẽ thành file, mở file | **Export**, **Import**, xem [File](#file) |
 
 Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng khối Gain bật sẵn.
 
@@ -221,6 +234,16 @@ Có 5 preset, lưu trong thiết bị. Mỗi preset gồm sơ đồ và thông s
 - Hình vẽ chưa bấm Apply thì không được lưu.
 
 MM Gain, mute, các cài đặt `sys` và cài đặt WiFi không nằm trong preset.
+
+#### File
+
+**Export** trong tab Schematic lưu sơ đồ và thông số của mọi khối thành một file trên máy, nội dung giống một preset. **Import** mở file đó.
+
+- File vừa mở chỉ là bản nháp. Các khối có nhãn `from file` và chưa chỉnh được cho đến khi bấm **Apply**. **Undo** trả lại hình cũ.
+- Hai ngõ ra im lặng trong lúc áp dụng file. Xong thì bấm **SAVE** để lưu vào preset.
+- Undo sau khi đã Apply chỉ trả lại hình cũ, không trả lại thông số cũ. Muốn giữ thông số cũ thì Export trước.
+- File của thiết bị có ngõ ra sub không dùng được cho thiết bị không có, và ngược lại.
+- File là văn bản (JSON) nên sửa tay được. Giá trị ngoài phạm vi sẽ bị giới hạn lại, và app liệt kê những gì đã đổi hoặc bỏ qua.
 
 ### 5. Tab CLI
 
@@ -281,3 +304,4 @@ Tuỳ board, xem [pin_config.h](../include/pin_config.h).
 | méo khi mở lớn | giảm Pre Gain hoặc Post Gain. Sau Post Gain không có limiter |
 | tiếng lách tách hoặc bị ngắt | tải của nhân có gần 100 % không? Tắt hoặc bỏ bớt hiệu ứng, lệnh `graph` cho biết khối nào nặng nhất |
 | mất thông số sau khi khởi động lại | bấm **SAVE** |
+| mất tiếng sau khi việc áp dụng file bị ngắt giữa chừng | kết nối lại, app sẽ bật ngõ ra trở lại. Nếu lúc đó app đã bị đóng thì tắt **Mute** trong Post Gain và Sub Gain |

@@ -548,8 +548,5 @@ function build(body, ctx) {
     };
 }
 
-/** Is it an EQ that cuts the highs: switched on, with a low-pass band that is on? */
-const hasLowPass = (model, id) => !!model.blocks[id]?.on && !!model.eq[`${id}:m`]?.bands.some(b => b && b.enabled && (b.type === 3 || b.type === 7));
-
-return { build, hasLowPass };
+return { build };
 })();

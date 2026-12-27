@@ -6,9 +6,9 @@ Trạng thái: **đã duyệt**. Bản đầu duyệt ngày 26/12/2026; cùng ng
 |---|---|
 | 1. Lõi | Xong, đã chạy trên board: không tốn thêm CPU, mọi bộ đếm lỗi đứng yên |
 | 2. Lưu và truyền | Xong, đã chạy trên board. Người dùng báo log không có vấn đề (tôi không xem log) |
-| 3a. Block tự do trong firmware và CLI | Code xong, host test và build cả hai chip đạt. **Chưa chạy trên board** |
-| 3b. Tab Schematic | Code xong: test trên máy tính đạt với Electron (cổng COM giả và WebSocket), UI nhúng và cỡ màn hình điện thoại; build cả hai chip đạt. **Chưa chạy trên board** |
-| 3c. Xuất/nạp file | Chưa |
+| 3a. Block tự do trong firmware và CLI | Xong. Host test và build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
+| 3b. Tab Schematic | Xong. Test trên máy tính đạt với Electron (cổng COM giả và WebSocket), UI nhúng và cỡ màn hình điện thoại; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
+| 3c. Xuất/nạp file | Xong, firmware không đổi. Host test, Electron, UI nhúng và cỡ màn hình điện thoại đều đạt; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 4. Nhánh song song | Chưa. Tới lúc đó Mixer vẫn bị từ chối, vì trộn hai nhánh khác lookahead khi chưa bù trễ sẽ bị comb |
 | 5. Hoàn thiện | Chưa |
 
@@ -62,6 +62,7 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 - Chọn block thì mở panel chỉnh của block đó (đồ thị EQ, DRC, ISF, đồng hồ mức như bây giờ). Công tắc bật/tắt nằm ngay trên block.
 - Sửa dây và thêm/bớt block chỉ có hiệu lực khi bấm **Apply**. Chỉnh tham số có tác dụng ngay như cũ.
 - **Factory** cũng chỉ sửa hình vẽ, Undo được, bấm Apply mới có hiệu lực.
+- **Export** ghi hình vẽ kèm tham số của mọi block ra file. **Import** mở file thành bản nháp: block có nhãn `from file` và chưa chỉnh được, Undo trả lại hình cũ, bấm Apply mới có hiệu lực.
 - % CPU hiện trên từng block và cho cả hai lõi. Số của lõi đổi màu khi quá 75 % và 90 %.
 - Thiết bị từ chối thì báo lý do và tô đỏ đúng block gây lỗi. Mất kết nối rồi có lại thì bản nháp vẫn còn, nếu sơ đồ trên thiết bị không đổi.
 - Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ nào có low-pass, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono.
@@ -120,7 +121,12 @@ Dùng chung code, giới hạn nhỏ hơn (22 module trong sơ đồ, 2 buffer).
 
 **CLI**: block thêm vào có nhóm lệnh riêng (`get eq3`, `set eq3.b1.gain 3`, `enable drc2`). `graph add eq before drc`, `graph move eq3 before comp` (giữ nguyên cài đặt), `graph remove eq3`, `graph apply`. Gõ `graph` thì xem được cả % CPU từng block. Lệnh `chain` đã bỏ cùng giao diện kéo thứ tự ở 3b; firmware vẫn nhận `0x53-0x55` cho app cũ.
 
-**File (3c)**: JSON gồm sơ đồ và tham số từng block, cùng nội dung với một slot preset.
+**File (3c)**: JSON gồm sơ đồ và tham số từng block, cùng nội dung với một slot preset. Block và tham số mang tên và đơn vị của CLI, không có ID, nên đọc và sửa tay được. Firmware không có lệnh mới:
+
+- Khi Apply, app đọc trạng thái của thiết bị, gửi sơ đồ nếu khác, gửi những tham số khác, rồi đọc lại và so tiếp cho tới khi trùng. Frame bị mất thì vòng sau gửi lại.
+- Hai ngõ ra mute trong lúc gửi, vì nửa bộ tham số có thể rất to, hoặc sub chưa có low-pass.
+- Giá trị ngoài phạm vi bị giới hạn lại, app liệt kê những gì đã đổi. File hỏng, file của bản app mới hơn, file có sub cho thiết bị không có sub (và ngược lại) thì bị từ chối.
+- Tham số không có trong file thì giữ như trên thiết bị; band không có trong file là band chưa dùng.
 
 **TFT**: chỉ sửa các block có sẵn, không sửa block thêm vào.
 

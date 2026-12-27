@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Host tests of the firmware: effect graph (compiler, blocks, switching), presets, commands, CLI, Schematic tab, pipeline, mute
-# logic, I2S clock setup, output fades, encoder button and the WebSocket connection of the app. Needs g++ with C++20, node for
-# the CLI, the tab and the connection, and the packages of the app (npm install) for the last one; run from anywhere.
+# Host tests of the firmware: effect graph (compiler, blocks, switching), presets, commands, CLI, Schematic tab and its files,
+# pipeline, mute logic, I2S clock setup, output fades, encoder button and the WebSocket connection of the app. Needs g++ with
+# C++20, node for the CLI, the tab and the connection, and the packages of the app (npm install) for the last one; run from anywhere.
 #   test/host/run.sh [seeds]
 #   REF=<commit>            compare with this version instead of firmware v20
 #   ONLY="swap control"     only these tests
@@ -88,7 +88,7 @@ for v in sub nosub; do
     }
 done
 # shellcheck disable=SC2046
-{ wanted cli || wanted schematic; } && job link new_sub device cli_device.cpp $(control new_sub) $(effects new_sub)
+{ wanted cli || wanted schematic || wanted schem_file; } && job link new_sub device cli_device.cpp $(control new_sub) $(effects new_sub)
 wait
 [ -f "$B/failed" ] && { echo "FAIL  build"; exit 1; }
 
@@ -129,7 +129,7 @@ for v in sub nosub; do
     if wanted graph_cmd; then for p in commands websocket control rate; do start graph_cmd_${v}_$p "$B/graph_cmd_$v.exe" $p; done; fi
     wanted preset && start preset_$v "$B/preset_$v.exe" "$B/slots_$v.txt"
 done
-for t in cli_graph schematic; do
+for t in cli_graph schematic schem_file; do
     wanted "${t%_graph}" || continue
     if command -v node > /dev/null; then start "${t%_graph}" node --no-warnings "test_$t.mjs" "$B/device.exe"; else echo "SKIP  $t: node not found"; fi
 done
