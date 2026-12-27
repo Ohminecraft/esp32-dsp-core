@@ -391,7 +391,8 @@ send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
         [[[-20, 0, 6]], 1, 2, [0, 0, 0, 0, 0, -0.375, -1.5, -5, -10]],
         [[[-12, -6, 20], [-50, 8, 24], [-26, 3, 10]], 0.5, 20, [-27, -12, 2.3889, 5.7248, 3.2211, -0.8571, -2.8296, -8.1742, -17.4]],
         [[[-70, -20, 12], [-55, 0, 24], [-20, 4, 8], [-6, -3, 24]], 0.1, 4, [-96, -31.5, -1.6025, 1.1429, 3.0857, 3.3857, 2.4616, -1.0804, -7.5089]]
-    ].map(([points, below, above, gains]) => Math.max(...levels.map((l, i) => Math.abs(compGraph.gain({ points: points.map(([level, gain, width]) => ({ level, gain, width })), below, above }, l) - gains[i]))));
+    ].map(([points, below, above, gains]) => Math.max(...[[-96, 36], [-10, 2]].flatMap(limits => levels.map((l, i) =>
+        Math.abs(compGraph.gain({ points: points.map(([level, gain, width]) => ({ level, gain, width })), below, above, limits }, l) - Math.max(limits[0], Math.min(limits[1], gains[i])))))));
     check(Math.max(...off) < 1e-3, 'compander: the curve of the firmware', off);
     check(['4:1', '1:2', '1:1', '∞:1', '1:10', '20:1', '2.5:1'].join() === [0.25, 2, 1, 0.01, 10, 0.05, 0.4].map(compGraph.ratioText).join() && compGraph.ratioText(-1) === '∞:1', 'compander: ratios as text', [0.25, 2, 1, 0.01, 10, 0.05, 0.4].map(compGraph.ratioText));
 }

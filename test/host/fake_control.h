@@ -124,7 +124,7 @@ static void print(const Frames& frames) {
         if (f.cmd == CMD_REPORT_ENABLE_MASK) f.data.back() &= f.module == MODULE_ID_SYSTEM ? (uint8_t)~0x40 : (uint8_t)~0x20;
         if (f.cmd == CMD_REPORT_CHAIN_ORDER) for (size_t i = f.data.size(); i-- > 2;) if (isVirtualBass(f.data[i])) f.data.erase(f.data.begin() + i);
         if (f.cmd >= 0x5B && f.cmd <= 0x5F) continue;        // effect graph and list of blocks: v20 has neither
-        if (f.cmd == CMD_SET_PARAM && f.data[0] == 0x40) continue;       // form of the filters: neither
+        if (f.cmd == CMD_SET_PARAM && f.data[0] >= 0x40) continue;       // form of the filters, hidden parameters: neither
         if (f.cmd == CMD_SET_PARAM && f.module == MODULE_ID_COMPANDER && f.data[0] >= 0x10) continue;      // its curve and the rest of the new ones
 #ifdef USING_SUB_OUT
         if (f.cmd == CMD_REPORT_ISF && f.data[0] == 1 && !pl->getSubGain().isEnabled()) continue;    // stands still: v20 keeps its last reading

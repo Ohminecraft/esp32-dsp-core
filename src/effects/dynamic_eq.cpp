@@ -100,8 +100,8 @@ void DynamicEQ::recalcCoeffs() {
     _attackCoeff  = calc_envelope_coeff_frame(_sampleRate, DSP_FRAME_SIZE, _attackMs);
     _releaseCoeff = calc_envelope_coeff_frame(_sampleRate, DSP_FRAME_SIZE, _releaseMs);
 
-    // Per-sample RMS IIR (20 ms window) — same as original binary
-    _rmsCoeff = calc_envelope_coeff(_sampleRate, 20);
+    // Per-sample RMS IIR (20 ms window, as in the original binary, unless it was changed)
+    _rmsCoeff = calc_envelope_coeff_f((float)_sampleRate, _rmsMs);
 }
 
 // ---------------------------------------------------------------------------

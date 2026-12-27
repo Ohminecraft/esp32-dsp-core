@@ -7,6 +7,7 @@
  * keeps its own copy of what the device REPORTED (real units), and after a change it reads the state again.
  *
  *   get [<group|path>]                 set <path> <value>          set <group> key=value key=value ...
+ *   <group>.adv.<name>: hidden parameters, which no panel shows    set <group>.adv factory
  *   enable|disable <module>            save <1-5>   load <1-5>
  *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> |
  *          name <block> [<text>] | apply | revert | factory]
@@ -14,7 +15,7 @@
  */
 
 import {
-    CMD, MODULE, PARAM_FILTER_FORM, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds,
+    CMD, MODULE, PARAM_FILTER_FORM, PARAM_HIDDEN, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds,
     buildSetIsfPreset, buildSetIsfBandParams, buildSetIsfConfig,
     buildEnableModule, buildDisableModule, buildBtAtSend, buildBtAtProbe, floatToLE, leToFloat
 } from './protocol.js';
@@ -38,6 +39,7 @@ const AT_IDLE_MS = 150, AT_REPLY_MS = 2000;
 // num(min,max,unit) | int(min,max,unit) | flag() | pick([...names]).  More about a parameter:
 //   id      in SET_PARAM                         scale   it is sent multiplied by this, as a whole number
 //   grid    steps per unit that the device keeps; without it a num is a float there
+//   usual   factory value, only of hidden parameters
 
 const num  = (min, max, unit = '', extra = {}) => ({ kind: 'num', min, max, unit, ...extra });
 const int  = (min, max, unit = '', extra = {}) => ({ kind: 'int', min, max, unit, ...extra });
@@ -119,6 +121,26 @@ const ISF_PARAMS = {
 const MIX_PARAMS = { enabled: { ...flag(), id: 0x20 }, gain: { ...num(-60, 24, 'dB', { grid: 256 }), id: 0 }, invert: { ...flag(), id: 0x10 } };
 const MIX_INPUTS = Object.fromEntries(Array.from({ length: graphCore.MIX_INPUTS }, (_, i) => [`in${i + 1}`, MIX_PARAMS]));
 const FILTER_PARAM = { ...pick(['biquad', 'svf']), id: PARAM_FILTER_FORM };          // <group>.filter, see hasFilters()
+
+// Hidden parameters, by the number that dsp_blocks.cpp gives them. Only for the CLI: no panel shows them
+const hidden = (list) => Object.fromEntries(Object.entries(list).map(([k, [spec, usual]], i) => [k, { ...spec, id: PARAM_HIDDEN + i, usual }]));
+const COMP_HIDDEN = hidden({
+    max_gain: [num(0, 36, 'dB'), 36], max_cut: [num(0, 96, 'dB'), 96],          // limits of the curve
+    glide: [num(1, 1000, 'ms'), 20]                                             // of a change while it plays
+});
+const EXCITER_HIDDEN = hidden({ bass_freq: [num(50, 300, 'Hz'), 250], drive: [num(10, 400, '%'), 90] });
+const DYNBASS_HIDDEN = hidden({
+    quiet_ratio: [num(0, 200, '%'), 90], quiet_max: [num(0, 24, 'dB'), 9],      // more boost in the quiet zone: part of the boost, and at most
+    punch: [num(0, 100, '%'), 35], protect_freq: [num(20, 100, 'Hz'), 35], slope: [num(0.3, 1), 1],
+    rms: [num(1, 500, 'ms'), 20], guard_release: [num(1, 2000, 'ms'), 40], ceiling: [num(-24, 0, 'dBFS'), 0]
+});
+const DYNEQ_HIDDEN = hidden({ rms: [num(1, 500, 'ms'), 20] });
+const BASSENH_HIDDEN = hidden({
+    gate: [num(-120, -40, 'dBFS'), -90], start: [num(1, 2000, 'ms'), 40],
+    max_raise: [num(0, 24, 'dB'), 14], harm_gain: [num(-24, 12, 'dB'), 0],
+    rise: [num(10, 1000, '%'), 100], fall: [num(10, 1000, '%'), 100],           // speed of the levelling for the harmonics
+    guard_release: [num(1, 2000, 'ms'), 40], ceiling: [num(-24, 0, 'dBFS'), 0]
+});
 const ISF_PRESET_PARAMS = { threshold: num(-96, 0, 'dB', { grid: 256 }), pregain: num(-24, 24, 'dB', { grid: 256 }) };
 
 const SYS_PARAMS = {
@@ -134,15 +156,15 @@ const SYS_PARAMS = {
 // ─── Groups ──────────────────────────────────────────────────────────────────
 // kind: flat (SET_PARAM; a table in its table is a part with parameters of its own, <group>.k2.gain) | eq | lr (two EQs) | dyneq | drc |
 // isf | mix (a mixer) | sys.  mod = module that receives the frames.
-// filters: a flat one that has some; all the other kinds do.
+// filters: a flat one that has some; all the other kinds do.  adv: hidden parameters.
 
 const GROUPS = {
     pre_gain:  { kind: 'flat', mod: MODULE.PRE_GAIN, params: GAIN_PARAMS, locked: true, title: 'Pre Gain' },
     pre_eq:    { kind: 'eq', mod: MODULE.PRE_EQ, bands: 3, locked: true, title: 'Pre EQ (tone)' },
-    comp:      { kind: 'flat', mod: MODULE.COMPANDER, params: COMP_PARAMS, title: 'Compander' },
-    exciter:   { kind: 'flat', mod: MODULE.EXCITER, params: EXCITER_PARAMS, filters: true, title: 'Exciter' },
-    dynbass:   { kind: 'flat', mod: MODULE.DYNAMIC_BASS, params: DYNBASS_PARAMS, filters: true, title: 'Dynamic Bass' },
-    dyneq:     { kind: 'dyneq', mod: MODULE.DYNAMIC_EQ, title: 'Dynamic EQ' },
+    comp:      { kind: 'flat', mod: MODULE.COMPANDER, params: COMP_PARAMS, adv: COMP_HIDDEN, title: 'Compander' },
+    exciter:   { kind: 'flat', mod: MODULE.EXCITER, params: EXCITER_PARAMS, adv: EXCITER_HIDDEN, filters: true, title: 'Exciter' },
+    dynbass:   { kind: 'flat', mod: MODULE.DYNAMIC_BASS, params: DYNBASS_PARAMS, adv: DYNBASS_HIDDEN, filters: true, title: 'Dynamic Bass' },
+    dyneq:     { kind: 'dyneq', mod: MODULE.DYNAMIC_EQ, adv: DYNEQ_HIDDEN, title: 'Dynamic EQ' },
     isf1:      { kind: 'isf', mod: MODULE.ISF_1, title: 'ISF 1' },
     isf2:      { kind: 'isf', mod: MODULE.ISF_2, title: 'ISF 2' },
     eq1:       { kind: 'eq', mod: MODULE.EQ_DSP_1, title: 'Parametric EQ 1' },
@@ -155,9 +177,9 @@ const GROUPS = {
 
     'sub':         { kind: 'flat', mod: MODULE.SUB_GAIN, sub: true, title: 'Sub output (enable = on/off)',
                      params: { gain: GAIN_PARAMS.gain, mute: { ...flag(), id: 1 }, invert: { ...flag(), id: 2 } } },
-    'sub.dynbass': { kind: 'flat', mod: MODULE.SUB_DYNAMIC_BASS, sub: true, params: DYNBASS_PARAMS, filters: true, title: 'Sub Dynamic Bass' },
+    'sub.dynbass': { kind: 'flat', mod: MODULE.SUB_DYNAMIC_BASS, sub: true, params: DYNBASS_PARAMS, adv: DYNBASS_HIDDEN, filters: true, title: 'Sub Dynamic Bass' },
     'sub.eq':      { kind: 'eq', mod: MODULE.SUB_EQ, sub: true, title: 'Sub EQ' },
-    'sub.dyneq':   { kind: 'dyneq', mod: MODULE.SUB_DYNAMIC_EQ, sub: true, title: 'Sub Dynamic EQ' },
+    'sub.dyneq':   { kind: 'dyneq', mod: MODULE.SUB_DYNAMIC_EQ, sub: true, adv: DYNEQ_HIDDEN, title: 'Sub Dynamic EQ' },
     'sub.drc':     { kind: 'drc', mod: MODULE.SUB_DRC, sub: true, title: 'Sub DRC' },
     'sub.isf':     { kind: 'isf', mod: MODULE.ISF_2, sub: true, title: 'Sub ISF (ISF 2)' },
 
@@ -169,19 +191,22 @@ const TYPE = graphCore.TYPE;
 const TYPE_GROUPS = {
     [TYPE.VOLUME]:       { kind: 'flat', params: { ...GAIN_PARAMS, invert: { ...flag(), id: 3 } }, title: 'Gain' },
     [TYPE.EQ]:           { kind: 'eq', title: 'Parametric EQ' },
-    [TYPE.COMPANDER]:    { kind: 'flat', params: COMP_PARAMS, title: 'Compander' },
-    [TYPE.EXCITER]:      { kind: 'flat', params: EXCITER_PARAMS, filters: true, title: 'Exciter' },
-    [TYPE.DYNAMIC_BASS]: { kind: 'flat', params: DYNBASS_PARAMS, filters: true, title: 'Dynamic Bass' },
-    [TYPE.DYNAMIC_EQ]:   { kind: 'dyneq', title: 'Dynamic EQ' },
+    [TYPE.COMPANDER]:    { kind: 'flat', params: COMP_PARAMS, adv: COMP_HIDDEN, title: 'Compander' },
+    [TYPE.EXCITER]:      { kind: 'flat', params: EXCITER_PARAMS, adv: EXCITER_HIDDEN, filters: true, title: 'Exciter' },
+    [TYPE.DYNAMIC_BASS]: { kind: 'flat', params: DYNBASS_PARAMS, adv: DYNBASS_HIDDEN, filters: true, title: 'Dynamic Bass' },
+    [TYPE.DYNAMIC_EQ]:   { kind: 'dyneq', adv: DYNEQ_HIDDEN, title: 'Dynamic EQ' },
     [TYPE.ISF]:          { kind: 'isf', title: 'ISF' },
     [TYPE.LEFTRIGHT_EQ]: { kind: 'lr', title: 'Left/Right EQ' },
     [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' },
-    [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, filters: true, title: 'Bass Enhancer' }
+    [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, adv: BASSENH_HIDDEN, filters: true, title: 'Bass Enhancer' }
 };
 
 const isSpec = (s) => typeof s?.kind === 'string';
 /** What is behind a path in a group of kind flat: a parameter, a part of the block or nothing. */
 const flatSpec = (g, rest) => rest.reduce((at, k) => at && !isSpec(at) && Object.hasOwn(at, k) ? at[k] : undefined, g.params);
+
+/** Is a path in a group about its hidden parameters? */
+const isHidden = (g, rest) => rest[0] === 'adv' && !!g.adv;
 
 const hasFilters = (g) => g.kind !== 'sys' && g.kind !== 'mix' && (g.kind !== 'flat' || !!g.filters);
 
@@ -391,6 +416,17 @@ function createCli(io, opts = {}) {
         return print(`${path}  ` + Object.entries(own).map(([k, s]) => { const v = flatValue(g, s); return `${k}=${v === undefined ? '?' : fmtNum(v)}`; }).join(' '));
     }
 
+    /** The hidden parameters that a path like dynbass.adv or dynbass.adv.rms names, as [name, parameter]. */
+    function hiddenOf(g, rest, path) {
+        const list = Object.entries(g.adv).filter(([k]) => rest.length === 1 || rest.length === 2 && k === rest[1]);
+        if (!list.length) fail(`unknown parameter ${path}`);
+        if (list.some(([, spec]) => flatValue(g, spec) === undefined)) fail(`this firmware has no ${path} (update the firmware)`);
+        return list;
+    }
+    const isUsual = (g, spec) => Math.fround(spec.usual) === flatValue(g, spec);
+    const factoryText = (spec) => `   (factory ${formatValue(spec, spec.usual)})`;
+    const showHidden = (g, name, list) => list.forEach(([k, spec]) => print(`${name}.adv.${k} = ${formatValue(spec, flatValue(g, spec))}${isUsual(g, spec) ? '' : factoryText(spec)}`));
+
     /** The wire on an input of a mixer, in2. */
     const mixWire = (g, input) => graphCore.inputsOf(model.graph, g.mod).find(w => `in${w.pin + 1}` === input);
     const mixValue = (w, key) => key === 'enabled' ? Number(!w.off) : w[key];
@@ -467,6 +503,7 @@ function createCli(io, opts = {}) {
             const count = isfOf(g).presetsCount || 0;
             for (let p = 0; p < count; p++) showIsfPreset(g, name, p);
         }
+        if (g.adv) showHidden(g, name, Object.entries(g.adv).filter(([, spec]) => flatValue(g, spec) !== undefined && !isUsual(g, spec)));
     }
 
     function showDrcBand(g, name, bn, mode) {
@@ -543,6 +580,7 @@ function createCli(io, opts = {}) {
             }
             if (rest.length === 1 && key === 'enable') { print(`${name}.enable = ${enabledOf(g) ? 'on' : 'off'}`); continue; }
             if (rest.length === 1 && key === 'filter' && hasFilters(g)) { print(`${name}.filter = ${formatValue(FILTER_PARAM, filterOf(g))}`); continue; }
+            if (isHidden(g, rest)) { showHidden(g, name, hiddenOf(g, rest, path)); continue; }
             const eq = eqOf(name, g, rest);
             if (eq) {
                 const bands = g.bands || NUM_BANDS, bm = eq.rest[0]?.match(/^b(\d+)$/);
@@ -564,12 +602,12 @@ function createCli(io, opts = {}) {
             } else if (g.kind === 'drc') {
                 const v = model.drcG[g.mod] || {};
                 if (['full', 'low', 'mid', 'high'].includes(rest[0])) showDrcBand(g, name, rest[0], v.mode ?? 0);
-                else if (DRC_PARAMS[key]) print(`${name}.${key} = ${formatValue(DRC_PARAMS[key], v[key])}`);
+                else if (rest.length === 1 && DRC_PARAMS[key]) print(`${name}.${key} = ${formatValue(DRC_PARAMS[key], v[key])}`);
                 else fail(`unknown parameter ${path}`);
             } else if (g.kind === 'isf') {
                 const pm = rest[0].match(/^p(\d+)$/);
                 if (pm && Number(pm[1]) >= 1 && Number(pm[1]) <= NUM_PRESETS) getIsfPreset(g, name, Number(pm[1]) - 1, rest.slice(1), path);
-                else if (ISF_PARAMS[key]) print(`${name}.${key} = ${formatValue(ISF_PARAMS[key], isfValue(g, key))}`);
+                else if (rest.length === 1 && ISF_PARAMS[key]) print(`${name}.${key} = ${formatValue(ISF_PARAMS[key], isfValue(g, key))}`);
                 else fail(`unknown parameter ${path}`);
             }
         }
@@ -696,6 +734,17 @@ function createCli(io, opts = {}) {
                 const id = FILTER_PARAM.id, v = model.flat[g.mod][id] = parseValue(FILTER_PARAM, value, path);
                 job(`p#${g.mod}#${id}`, () => buildSetParam(g.mod, id, model.flat[g.mod][id]));
                 changed.push([path, FILTER_PARAM, v]);
+                continue;
+            }
+
+            if (isHidden(g, rest)) {
+                const back = /^factory$/i.test(value);
+                if (rest.length === 1 && !back) fail(`unknown parameter ${path} (help ${name})`);
+                for (const [k, spec] of hiddenOf(g, rest, path)) {
+                    const at = `${name}.adv.${k}`, v = model.flat[g.mod][spec.id] = back ? spec.usual : parseValue(spec, value, at);
+                    job(`p#${g.mod}#${spec.id}`, () => buildSetParam(g.mod, spec.id, model.flat[g.mod][spec.id]));
+                    changed.push([at, spec, v]);
+                }
                 continue;
             }
 
@@ -902,6 +951,7 @@ function createCli(io, opts = {}) {
         if (g.kind === 'sys') return model.sys[SYS_PARAMS[rest[0]].key];
         if (rest.length === 1 && key === 'enable') return enabledOf(g);
         if (rest.length === 1 && key === 'filter') return filterOf(g);
+        if (isHidden(g, rest)) return flatValue(g, g.adv[key]);
         if (g.kind === 'flat') return flatValue(g, flatSpec(g, rest));
         if (g.kind === 'mix') return mixValue(mixWire(g, rest[0]) ?? {}, rest[1]);
         const at = eqOf(name, g, rest);
@@ -1040,6 +1090,7 @@ function createCli(io, opts = {}) {
         'get <group|path>                  show values        e.g. get comp    get eq1.b3    get sys',
         'set <path> <value>                e.g. set comp.threshold -20',
         'set <group|band> k=v k=v ...      e.g. set eq1.b1 type=hp freq=40 q=0.7 on',
+        'set <block>.adv k=v ...           hidden parameters, in no panel    e.g. get bassenh1.adv    set bassenh1.adv.gate -100    set bassenh1.adv factory',
         'enable <module> / disable <module>',
         'save <1-5> / load <1-5>           device presets (changes are not saved until you save)',
         'graph                             show the effect graph, and what its blocks need',
@@ -1098,6 +1149,7 @@ function createCli(io, opts = {}) {
             print('mute_source level: mute when the input stays below mute_db for mute_ms (in master mode "clock" means level too)', 'cli-dim');
             print('wifi off force: needed when you are connected over WiFi yourself', 'cli-dim');
         }
+        if (g.adv) Object.entries(g.adv).forEach(([k, s]) => print(`${name}.adv.${k}   ${describe(s)}${factoryText(s)}`));
     }
 
     function slotArg(args) {
@@ -1212,6 +1264,7 @@ function createCli(io, opts = {}) {
                 else add(SYS_PARAMS);
                 if (!g.locked && g.kind !== 'sys') list.push(`${name}.enable`);
                 if (hasFilters(g)) list.push(`${name}.filter`);
+                if (g.adv) { list.push(`${name}.adv`); add(g.adv, `${name}.adv`); }
             }
         }
         return list.filter(c => c.startsWith(last));

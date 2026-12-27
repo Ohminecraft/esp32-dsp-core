@@ -156,12 +156,13 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
 | Mixer, input i | i gain -60 to 24 dB, `10` + i inverted, `20` + i on, i = 0 to 3. Only for an input with a wire |
 | Every type with filters | `40` how they are calculated: 0 biquad, 1 SVF. All types but Gain and Compander |
+| Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling. Dynamic EQ `50` rms. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling. Values outside the range are limited, a number that the type does not have is refused |
 | DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
 
 Parameter numbers from `10` on are hexadecimal.
 The values of a mixer belong to the wires of the graph: they are not reported on their own, but with the graph (`5D`).
 DRC bands: b = 0 in full mode; 1 low, 2 high with two bands; 1 low, 2 mid, 3 high with three.
-Apart from `40`, EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu and refuses `01`.
+Apart from `40` and the hidden parameters, EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu and refuses `01`.
 Ranges and factory values: [Parameters](./parameter-tuning.md).
 
 ### 5. Block IDs
@@ -268,7 +269,7 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 
 ### 3. Những chỗ dễ nhầm
 
-- **Số của tham số** từ `10` trở lên trong bảng là số hex. Của Compander: `10`-`14` là detector, thời gian trung bình, attack/release của gain và make-up gain, `20` trở đi là năm điểm của đường cong. Tham số `40` chọn cách tính filter (0 biquad, 1 SVF) cho mọi khối có filter.
+- **Số của tham số** từ `10` trở lên trong bảng là số hex. Của Compander: `10`-`14` là detector, thời gian trung bình, attack/release của gain và make-up gain, `20` trở đi là năm điểm của đường cong. Tham số `40` chọn cách tính filter (0 biquad, 1 SVF) cho mọi khối có filter. Từ `50` trở đi là các [thông số ẩn](./parameter-tuning.md#thông-số-ẩn), mỗi loại khối một danh sách riêng.
 - **Mixer**: gain, cực tính và bật/tắt của từng ngõ vào thuộc về dây trong sơ đồ. Lệnh `01` đổi được ngay khi đang phát, còn giá trị hiện tại thì đọc trong sơ đồ (`5D`), không có báo cáo riêng.
 - **Band EQ**: gửi đi thì gain là dB x 256, Q là Q x 1024; thiết bị báo về thì là giá trị thật.
 - **Ratio**: của Compander luôn là x 100. Của DRC gửi đi x 100, báo về giá trị thật.

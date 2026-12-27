@@ -7,9 +7,9 @@
  *     "wires": [ { "from": "in", "to": "menu_gain" }, { "from": "eq3", "to": "mix1", "input": 2, "enabled": true, "gain": -6, "invert": false }, ... ] }
  *
  * Only a wire to a mixer has more than its ends; what is missing there is the next free input, -6 dB, not inverted, on.
- * Blocks have the names of the CLI and no ID: read() finds one that is free. What a block can have is in block-settings.js. Bands that
- * and points of a curve (k1 to k5) that are not in the file are untouched ones; any other parameter that is missing stays as the device has it. A block without settings was
- * never on a device, or has none. "name" is what the user calls a block, if anything. Version 1 is from before the sub output had two
+ * Blocks have the names of the CLI and no ID: read() finds one that is free. What a block can have is in block-settings.js. Bands, points
+ * of a curve (k1 to k5) and hidden parameters (adv) that are not in the file are untouched ones; any other parameter that is missing stays
+ * as the device has it. A block without settings was never on a device, or has none. "name" is what the user calls a block, if anything. Version 1 is from before the sub output had two
  * channels, see graphCore.addSubMono(). A Virtual Bass, which there was until December 2026, is left out and the gap closed.
  */
 
@@ -29,9 +29,9 @@ const NEW_PRESET = { threshold: -96, pregain: 0 };      // of an ISF
 
 const isMixer = (n) => n?.kind === KIND.MIXER;
 const isGone = (name) => /^(sub\.)?vbass\d*(_x[0-9a-f]+)?$/.test(name);
-const isBand = (key) => /^[bk]\d+$/.test(key), isPreset = (key) => /^p\d+$/.test(key);
+const isPart = (key) => /^([bk]\d+|adv)$/.test(key), isPreset = (key) => /^p\d+$/.test(key);          // a part that is left out while it is untouched
 const EMPTY = { ...blockModel.emptyKnee(), ...blockModel.emptyBand() };
-const untouched = (tree) => Object.fromEntries(Object.entries(tree).map(([k, spec]) => [k, kept(spec, EMPTY[k])]));       // of a band or a point
+const untouched = (tree) => Object.fromEntries(Object.entries(tree).map(([k, spec]) => [k, kept(spec, spec.usual ?? EMPTY[k])]));
 
 // ─── Writing ─────────────────────────────────────────────────────────────────
 
@@ -48,7 +48,7 @@ function toFile(tree, settings) {
     const out = {};
     for (const [k, spec] of Object.entries(tree)) {
         const v = settings[k];
-        if (v === undefined || isBand(k) && Object.entries(untouched(spec)).every(([f, u]) => v[f] === u)) continue;
+        if (v === undefined || isPart(k) && Object.entries(untouched(spec)).every(([f, u]) => v[f] === u)) continue;
         if (!isParameter(spec)) out[k] = toFile(spec, v);
         else out[k] = spec.kind === 'flag' ? !!v : spec.kind === 'pick' ? spec.names[v] : short(spec, v);
     }
@@ -114,7 +114,7 @@ function fromFile(tree, v, path, notes) {
     for (const [k, spec] of Object.entries(tree)) {
         const at = `${path}.${k}`, there = Object.hasOwn(v, k);
         if (isPreset(k) && Number(k.slice(1)) <= presets && !there) fail(`${at} is missing`);
-        if (isBand(k)) out[k] = { ...untouched(spec), ...(there ? fromFile(spec, v[k], at, notes) : {}) };
+        if (isPart(k)) out[k] = { ...untouched(spec), ...(there ? fromFile(spec, v[k], at, notes) : {}) };
         else if (there) out[k] = isParameter(spec) ? parameter(spec, v[k], at, notes) : { ...(isPreset(k) ? NEW_PRESET : {}), ...fromFile(spec, v[k], at, notes) };
     }
     const thresholds = [out.low_thr, out.normal_thr, out.high_thr].filter(t => t !== undefined);

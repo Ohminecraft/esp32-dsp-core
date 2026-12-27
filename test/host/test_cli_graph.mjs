@@ -137,6 +137,29 @@ o = await run('set comp.k6 on', 'set comp.k2 5', 'set comp.k1 on', 'set comp.k2.
 check(o.length === 9 && o.every(l => /unknown parameter|is outside 0\.01/.test(l)), 'compander: wrong lines are refused', o);
 check(cli.complete('get comp.k2.').join() === 'comp.k2.enabled,comp.k2.level,comp.k2.gain,comp.k2.width' && cli.complete('set comp.k').includes('comp.k5'), 'compander: completion', cli.complete('get comp.k2.'));
 
+// Hidden parameters
+{
+    const ADV = { comp2: 3, exciter2: 2, dynbass2: 8, dyneq2: 1, bassenh1: 8 }, wrong = [];
+    await run('graph factory'); await run(...Object.keys(ADV).map(name => `graph add ${name} before drc`), 'graph apply');            // new blocks
+    for (const [name, n] of Object.entries(ADV)) {
+        const list = (await run(`help ${name}`)).map(l => l.match(/^(\S+\.adv\.\S+) {3}(-?[\d.]+)\.\.(-?[\d.]+)( .+)? {3}\(factory (.+)\)$/)).filter(Boolean);
+        o = await run(`get ${name}.adv`);
+        if (list.length !== n || o.length !== n || !list.every(([, path, , , , usual]) => o.includes(`${path} = ${usual}`))) wrong.push(name, ...o);
+        for (const [, path, min, max] of list) for (const v of [min, max]) { o = await run(`set ${path} ${v}`); if (o.length !== 1 || !o[0].startsWith(`ok  ${path} = ${v}`)) wrong.push(...o); }
+        o = await run(`set ${name}.adv factory`, `get ${name}`); if (o.filter(l => l.startsWith(`ok  ${name}.adv.`)).length !== n || o.filter(l => l.includes('.adv.')).length !== n) wrong.push(...o);
+    }
+    check(!wrong.length, 'hidden: every one has the range and the factory value that the device has, and goes back to it', wrong);
+}
+o = await run('set bassenh1.adv gate=-100 ceiling=-6', 'set dyneq2.adv.rms 100', 'set sub.dynbass.adv.punch 50', 'get bassenh1', 'get bassenh1.adv.gate', 'get dyneq2');
+check(has(o, 'ok  bassenh1.adv.gate = -100 dBFS', 'ok  dyneq2.adv.rms = 100 ms', 'ok  sub.dynbass.adv.punch = 50 %', 'dyneq2.adv.rms = 100 ms   (factory 20 ms)') && o.includes('bassenh1.adv.gate = -100 dBFS   (factory -90 dBFS)')
+      && o.filter(l => l.startsWith('bassenh1.adv.')).length === 3, 'hidden: set and shown; with the block only those that are not the factory value', o);
+o = await run('set bassenh1.adv.gate factory', 'set bassenh1.adv.ceiling=factory', 'set dyneq2.adv factory', 'set sub.dynbass.adv factory', 'get bassenh1.adv.gate'); check(has(o, 'ok  bassenh1.adv.gate = -90 dBFS', 'ok  bassenh1.adv.ceiling = 0 dBFS', 'ok  dyneq2.adv.rms = 20 ms') && o.at(-1) === 'bassenh1.adv.gate = -90 dBFS', 'hidden: one alone goes back, too', o);
+o = await run('set dynbass.adv.foo 1', 'set dynbass.adv 5', 'set eq2.adv factory', 'set drc.adv.rms 3', 'get drc.adv', 'get isf1.adv.rms', 'get eq2.adv', 'set comp.adv.max_cut 97', 'get dynbass.adv.constructor', 'set dynbass.adv.rms.x 3', 'get dynbass.adv.rms.x', 'set dynbass.adv.rms 0', 'set dynbass.rms 3', 'set mix1.adv factory', 'set comp.threshold factory', 'set dynbass.adv on');
+check(o.length === 16 && o.every(l => /unknown (parameter|group)|is outside|is not a number|^eq2\.adv: band must be/.test(l)), 'hidden: wrong lines are refused', o);
+o = await run('help bassenh1', 'help eq2', 'help'); check(has(o, 'bassenh1.adv.gate   -120..-40 dBFS   (factory -90 dBFS)', 'set bassenh1.adv') && !has(o, 'eq2.adv'), 'hidden: help', o);
+check(cli.complete('set bassenh1.adv.g').join() === 'bassenh1.adv.gate,bassenh1.adv.guard_release' && cli.complete('get dyneq.adv').join() === 'dyneq.adv,dyneq.adv.rms', 'hidden: completion', [cli.complete('set bassenh1.adv.g').join(), cli.complete('get dyneq.adv').join()]);
+o = await run('set dynbass.adv rms=55 slope=0.5', 'save 4', 'graph factory', 'set dynbass.adv factory', 'load 4', 'get dynbass'); check(has(o, 'dynbass.adv.rms = 55 ms   (factory', 'dynbass.adv.slope = 0.5   (factory 1)'), 'hidden: come back with the preset', o);
+
 // Names
 await run('graph factory');
 o = await run('graph name sub.eq "Loa siêu  trầm"', 'graph name drc Chống vỡ Loa'); check(has(o, 'names: sub.eq = Loa siêu trầm', 'names: drc = Chống vỡ Loa, sub.eq = Loa siêu trầm', 'draft'), 'name: shown with the graph', o);
@@ -217,6 +240,11 @@ dead.close();
 const noSvf = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] === 0x40) });
 o = await noSvf.run('get eq1', 'set eq1.filter svf'); check(has(o, 'Parametric EQ 1', 'this firmware has no eq1.filter') && !o.some(l => /filter = /.test(l)), 'filter: older firmware has none', o);
 noSvf.close();
+
+const noAdv = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] >= 0x50) });
+o = await noAdv.run('get dynbass', 'get dynbass.adv', 'get dynbass.adv.rms', 'set dynbass.adv.rms 30', 'set dynbass.adv factory');
+check(has(o, 'dynbass.cutoff = ') && o.filter(l => l.includes('adv')).length === 4 && o.slice(-4).every(l => l.startsWith('this firmware has no dynbass.adv')), 'hidden: older firmware has none', o);
+noAdv.close();
 
 const old = connect({ filter: (f) => f.cmd !== CMD.REPORT_GRAPH });
 o = await old.run('graph', 'get eq1'); check(has(o, 'no effect graph', 'Parametric EQ 1'), 'older firmware: graph refused, the rest works', o);

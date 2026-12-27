@@ -9,6 +9,9 @@
  * of the item, so records stay readable in both directions: what the reader does not know is skipped, what the record does
  * not have gets a neutral value, never a leftover of the settings before.
  *
+ * Hidden parameters are those that only the CLI shows, as <block>.adv: they are part of the record like all the others, and also have
+ * a number, in the order in which head() lists them. Over the wire they are the parameters from PARAM_HIDDEN on.
+ *
  * Nothing here is for the audio path: applyBlock() designs filters, createBlock() allocates.
  */
 #ifndef DSP_BLOCKS_H
@@ -35,5 +38,10 @@ size_t packBlock(DspModule& m, uint8_t* out, size_t cap);
 void   applyBlock(DspModule& m, const uint8_t* rec, size_t len);
 /** Factory values, including whether the block is on. */
 void   resetBlock(DspModule& m);
+
+/** Hidden parameter `number` of a block, from 0. false: it has none with this number. */
+bool   getHidden(DspModule& m, int number, float& value);
+/** The same way, limited to its range. Only on the audio task, between blocks. */
+bool   setHidden(DspModule& m, int number, float value);
 
 #endif // DSP_BLOCKS_H

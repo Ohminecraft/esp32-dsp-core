@@ -15,6 +15,7 @@
 #include "../log_stream.h"
 #include "../sys_cmd.h"
 #include "../system_control.h"
+#include "../../effects/dsp_blocks.h"
 #include "../../utils/debug_log.h"
 #include <string.h>
 
@@ -527,7 +528,7 @@ void ParamController::sendIsfPresets(const IndexSelectableFilter& isf) {
 
 void ParamController::sendBlock(uint8_t id) {
     Hold lock(_pipeline->graphLock());
-    const DspModule* m = _pipeline->getModuleById(id);
+    DspModule* m = _pipeline->getModuleById(id);
     if (!m) return;
     switch (m->getBlockType()) {
         case BLOCK_VOLUME: {
@@ -639,6 +640,8 @@ void ParamController::sendBlock(uint8_t id) {
             sendIsfState(static_cast<const IndexSelectableFilter&>(*m));
             break;
     }
+    float v;
+    for (int i = 0; getHidden(*m, i, v); i++) sendParam(id, (uint8_t)(PARAM_HIDDEN + i), v);
     sendFilterForm(*m);
 }
 
@@ -906,6 +909,14 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
     if (paramId == PARAM_FILTER_FORM) {
         const bool ok = m && m->hasFilters() && (fValue == 0.0f || fValue == 1.0f);         // FilterForm
         if (ok) m->setFilterForm((uint8_t)iValue);
+        ack(cmd.moduleId, ok ? 0 : 1);
+        return;
+    }
+    if (paramId >= PARAM_HIDDEN) {
+        Compander* c = m && m->getBlockType() == BLOCK_COMPANDER ? static_cast<Compander*>(m) : nullptr;
+        const float was = c ? c->gainNow() : 0.0f;
+        const bool  ok  = m && setHidden(*m, paramId - PARAM_HIDDEN, fValue);
+        if (c) c->glideFrom(was);
         ack(cmd.moduleId, ok ? 0 : 1);
         return;
     }

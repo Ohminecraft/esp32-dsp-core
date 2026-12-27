@@ -192,6 +192,8 @@ These tests check that the block can be created and deleted, that every paramete
 - `cli-core.js`, with `grid` if the firmware keeps the value in steps, and `block-panels.js`, as above.
 - `test_blocks.cpp`: a line in `edits()`.
 
+A hidden parameter, which only the CLI has as `<block>.adv.<name>`, needs less: a `float` member with its usual value, a line `f.hidden(w._limit, 0, 24, 6);` (value, smallest, largest, usual) at the end of `head()`, and `static void changed(StereoWidth& w)` beside it if something has to be calculated again. Preset, command and report follow from that line. In the app add it at the end of the `hidden({ ... })` list of the effect in `cli-core.js`, in the same order. For its first one, write `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` into its entry in `TYPE_GROUPS`. In `test_blocks.cpp` add a line to `HIDDEN`.
+
 ---
 
 <a name="tiếng-việt"></a>
@@ -244,3 +246,5 @@ Thêm hai dòng vào `test_blocks.cpp` (effect có filter thì thêm cả vào d
 - `BlockParams`: thêm vào **cuối** `head()` hoặc `item()`, với giá trị khiến hiệu ứng nghe như trước đây. Không đổi chỗ, không bỏ mục nào, vì preset cũ được đọc theo vị trí.
 - `param_controller.cpp`: số tiếp theo chưa dùng trong `handleSetParam()` và `sendBlock()`.
 - `cli-core.js` (kèm `grid` nếu firmware lưu theo bậc), `block-panels.js` và một dòng trong `edits()` của `test_blocks.cpp`.
+
+Thông số ẩn (chỉ có trong CLI, `<khối>.adv.<tên>`) thì gọn hơn: một biến `float` với giá trị thường dùng, một dòng `f.hidden(w._limit, 0, 24, 6);` (giá trị, nhỏ nhất, lớn nhất, thường dùng) ở cuối `head()`, và `static void changed(StereoWidth& w)` bên cạnh nếu có gì phải tính lại. Preset, lệnh và báo cáo tự có từ dòng đó. Trong app thêm vào cuối danh sách `hidden({ ... })` của hiệu ứng trong `cli-core.js`, đúng thứ tự. Nếu là thông số ẩn đầu tiên thì ghi `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` vào mục của nó trong `TYPE_GROUPS`. Thêm một dòng vào `HIDDEN` trong `test_blocks.cpp`.

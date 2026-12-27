@@ -101,6 +101,8 @@ private:
     float   _gainReleaseMs;
     float   _makeupDb;
     CompanderKnee _knees[COMP_KNEES];
+    float   _maxGainDb = 36.0f, _maxCutDb = 96.0f;      // hidden (dsp_blocks.h): limits of the curve
+    float   _glideMs   = 20.0f;
 
     // ── Cached computed values (recalculated by recalcCoeffs) ──
     // The curve: points from low to high, section i is below point i and the last one above all of them
@@ -150,8 +152,8 @@ private:
             const float in = _half[j] - (_level[j] - levelDb);
             if (in > 0.0f) g += _bend[j] * in * in;
         }
-        if (g >  36.0f) g =  36.0f;
-        if (g < -96.0f) g = -96.0f;
+        if (g >  _maxGainDb) g =  _maxGainDb;
+        if (g < -_maxCutDb)  g = -_maxCutDb;
         return g;
     }
     __attribute__((always_inline)) inline float levelDb(float envelope) const {

@@ -23,7 +23,7 @@ import { blockModel } from './block-model.js';
 import { cliTables } from './cli-core.js';
 import { stretch } from './stretch.js';
 import {
-    CMD, MODULE, PARAM_FILTER_FORM, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildGetModuleMeter, buildSetLookahead,
+    CMD, MODULE, PARAM_FILTER_FORM, PARAM_HIDDEN, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildGetModuleMeter, buildSetLookahead,
     buildSetIsfPreset, buildSetIsfBandParams, buildSetIsfConfig, leToFloat, dbToQ88, qToQ610
 } from './protocol.js';
 
@@ -359,10 +359,10 @@ function companderPanel(body, ctx) {
     const points = () => slots.map(i => ({ enabled: i ? v[idOf(i, 'enabled')] ?? 0 : 1, level: v[idOf(i, 'level')] ?? -20, gain: v[idOf(i, 'gain')] ?? 0, width: v[idOf(i, 'width')] ?? 0 }));
     const set = (i, changes) => { for (const [k, x] of Object.entries(changes)) if (i || k !== 'enabled') send(idOf(i, k), x); };
     const used = () => points().map((p, i) => p.enabled ? i : -1).filter(i => i >= 0);
-    const curve = () => ({ points: points().filter(p => p.enabled), below: (v[1] ?? 100) / 100, above: (v[2] ?? 100) / 100 });
+    const curve = () => ({ points: points().filter(p => p.enabled), below: (v[1] ?? 100) / 100, above: (v[2] ?? 100) / 100, limits: [-(v[PARAM_HIDDEN + 1] ?? 96), v[PARAM_HIDDEN] ?? 36] });
 
     const graph = new compGraph.Graph(graphBox(body, 'eq-graph-container'), {
-        points, fixed: !full, below: () => curve().below, above: () => curve().above, makeup: () => v[0x14] ?? 0,
+        points, fixed: !full, below: () => curve().below, above: () => curve().above, limits: () => curve().limits, makeup: () => v[0x14] ?? 0,
         onPoint(i, changes) { set(i, changes); if ('enabled' in changes) list(); else rows[i]?.(); },
         onRatio(which, r) { send(which === 'below' ? 1 : 2, r, 100); ratios.forEach(paint => paint()); },
         onSelect: (i) => mark(i)

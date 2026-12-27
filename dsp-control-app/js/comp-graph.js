@@ -3,12 +3,13 @@
  * @brief Curve of a Compander: input level against output level, with its points to drag.
  *
  * compGraph.gain(curve, level) is the calculation of the firmware (Compander::gainAt). A curve is { points: [{ level, gain, width }]
- * in any order, below, above: ratios }.
+ * in any order, below, above: ratios, limits: [smallest, largest gain] }.
  *
  * new compGraph.Graph(canvas, view): points are dragged, a double click adds one or puts one back on the 1:1 line, the wheel sets the
  * width of a knee. The two squares at the ends are dragged to set the ratio below the lowest and above the highest point.
  *   view.points()             every slot: [{ enabled, level, gain, width }]
  *   view.below(), above()     ratios            view.makeup()   dB, moves the whole curve
+ *   view.limits()             [smallest, largest gain] of the curve, dB
  *   view.fixed                true: older firmware, the curve has one point and that stays on the 1:1 line
  *   view.onPoint(i, changes)  view.onRatio('below' | 'above', ratio)      view.onSelect(i)   -1: none
  */
@@ -25,14 +26,14 @@ const clamp = (v, [min, max]) => Math.max(min, Math.min(max, v));
 const tenth = (v) => Math.round(v * 10) / 10;
 
 /** Gain in dB at a level, without the make-up gain. */
-function gain({ points, below, above }, level) {
+function gain({ points, below, above, limits }, level) {
     const p = [...points].sort((a, b) => a.level - b.level), n = p.length;
     const slope = [1 / below - 1, ...p.slice(1).map((q, i) => (q.gain - p[i].gain) / Math.max(q.level - p[i].level, 0.01)), 1 / above - 1];
     const half = p.map((q, i) => Math.min(q.width / 2, i ? (q.level - p[i - 1].level) / 2 : Infinity, i + 1 < n ? (p[i + 1].level - q.level) / 2 : Infinity));
     const section = p.filter(q => level > q.level).length, from = p[Math.max(section - 1, 0)];
     let g = from.gain + (level - from.level) * slope[section];
     p.forEach((q, i) => { const inside = half[i] - Math.abs(level - q.level); if (inside > 0) g += (slope[i + 1] - slope[i]) * inside * inside / (4 * half[i]); });
-    return clamp(g, [-96, 36]);
+    return clamp(g, limits);
 }
 
 /** A ratio as people say it: 4:1, 1:2, or ∞:1 where the output does not rise. */
@@ -91,7 +92,7 @@ class Graph {
 
     _curve() {
         const points = this.view.points().map((p, i) => ({ ...p, i })).filter(p => p.enabled).sort((a, b) => a.level - b.level);
-        return { points, below: this.view.below(), above: this.view.above() };
+        return { points, below: this.view.below(), above: this.view.above(), limits: this.view.limits() };
     }
     _out(curve, level) { return level + gain(curve, level) + this.view.makeup(); }
     /** Where a point is drawn: at the edge if it is outside. */

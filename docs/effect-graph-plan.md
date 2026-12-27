@@ -9,7 +9,7 @@ Trạng thái: **đã duyệt**. Bản đầu duyệt ngày 26/12/2026; cùng ng
 | 3a. Block tự do trong firmware và CLI | Xong. Host test và build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 3b. Tab Schematic | Xong. Test trên máy tính đạt với Electron (cổng COM giả và WebSocket), UI nhúng và cỡ màn hình điện thoại; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 3c. Xuất/nạp file | Xong, firmware không đổi. Host test, Electron, UI nhúng và cỡ màn hình điện thoại đều đạt; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
-| 3d. Việc làm thêm trước giai đoạn 4 | Code và test trên máy tính xong, xem [mục 10](#viec-lam-them). Người dùng báo app đã ổn, chưa có số đo CPU trên board. Nguồn thứ hai đang chờ chốt |
+| 3d. Việc làm thêm trước giai đoạn 4 | Code và test trên máy tính xong, xem [mục 10](#viec-lam-them). Người dùng báo app đã ổn, và CPU trên board ngày 27/12 (tôi không xem log): Compander gần như cũ, SVF tốn hơn biquad khoảng 2-4 %, Bass Enhancer ngang hoặc thấp hơn Dynamic Bass một chút. Sau đó sửa Bass Enhancer không nâng khi mở rất nhỏ, và thêm thông số ẩn trong CLI (`<khối>.adv`); hai việc này chưa chạy trên board. Nguồn thứ hai đang chờ chốt |
 | 4. Nhánh song song | Code và test trên máy tính xong ngày 27/12, xem [mục 4.5](#bu-tre). Chưa chạy trên board |
 | 5. Hoàn thiện | Chưa |
 

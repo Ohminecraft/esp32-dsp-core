@@ -163,25 +163,26 @@ void DynamicBass::recalcFilters() {
 
     // Neutral target: low shelf, +G dB below fc, flat above ~2*fc. In SERIES on the audio path,
     // so the response is exactly the shelf: no phase cancellation against the dry signal.
-    _fshelf.design(EQ_FILTER_TYPE_LOW_SHELF, fc, kShelfSlope, G, fs);
+    _fshelf.design(EQ_FILTER_TYPE_LOW_SHELF, fc, _shelfSlope, G, fs);
 
     // Optional extra punch around fc (applied in every zone, like before).
     if (_enhanced) {
-        _fenh.design(EQ_FILTER_TYPE_PEAKING, fc, 0.5f, G * kEnhancedRatio, fs);
+        _fenh.design(EQ_FILTER_TYPE_PEAKING, fc, 0.5f, G * (_punchPercent / 100.0f), fs);
     }
 
     // Quiet-zone target: additional bump below fc (equal-loudness style), capped.
-    float extraDb = G * kExtraRatio;
-    if (extraDb > kExtraMaxDb) extraDb = kExtraMaxDb;
+    float extraDb = G * (_extraPercent / 100.0f);
+    if (extraDb > _extraMaxDb) extraDb = _extraMaxDb;
     _fextra.design(EQ_FILTER_TYPE_PEAKING, fc * 0.6f, 0.5f, extraDb, fs);
 
     // Protect-zone target: cancel the shelf boost in the sub-bass region (cone excursion).
-    _fsub.design(EQ_FILTER_TYPE_PEAKING, kSubFreqHz, 0.6f, -G, fs);
+    _fsub.design(EQ_FILTER_TYPE_PEAKING, _protectFreq, 0.6f, -G, fs);
 
     _envAttack  = calc_envelope_coeff(_sampleRate, _clipattack);
     _envRelease = calc_envelope_coeff(_sampleRate, _cliprelease);
-    _rmsCoeff   = calc_envelope_coeff(_sampleRate, kRmsTimeMs);
-    _guardRel   = calc_envelope_coeff(_sampleRate, kGuardReleaseMs);
+    _rmsCoeff   = calc_envelope_coeff_f(fs, _rmsMs);
+    _guardRel   = calc_envelope_coeff_f(fs, _guardMs);
+    _ceiling    = HEADROOM_CEIL * powf(10.0f, _ceilingDb / 20.0f);
 }
 
 // ============================================================================
@@ -207,6 +208,7 @@ void IRAM_ATTR DynamicBass::process(float* __restrict samples, size_t numSamples
     const float envAtk   = _envAttack;
     const float envRel   = _envRelease;
     const float guardRel = _guardRel;
+    const float ceiling  = _ceiling;
     const bool  enhanced = _enhanced;
     const int   la       = (_laDelayBuf != nullptr) ? _lookaheadSamples : 0;
     const int   laSize   = DYNBASS_LOOKAHEAD_MAX + 1;
@@ -286,7 +288,7 @@ void IRAM_ATTR DynamicBass::process(float* __restrict samples, size_t numSamples
             const float yl   = _t0L[i] + wQuiet * (_t1L[i] - _t0L[i]) + wProtect * (_t2L[i] - _t0L[i]);
             const float incL = yl - xl;
             float scaleNeeded = 1.0f;
-            float s = boost_headroom_scale(xl, incL, HEADROOM_CEIL);
+            float s = boost_headroom_scale(xl, incL, ceiling);
             if (s < scaleNeeded) scaleNeeded = s;
 
             float xr = 0.0f, incR = 0.0f;
@@ -294,7 +296,7 @@ void IRAM_ATTR DynamicBass::process(float* __restrict samples, size_t numSamples
                 xr = _inR[i];
                 const float yr = _t0R[i] + wQuiet * (_t1R[i] - _t0R[i]) + wProtect * (_t2R[i] - _t0R[i]);
                 incR = yr - xr;
-                s = boost_headroom_scale(xr, incR, HEADROOM_CEIL);
+                s = boost_headroom_scale(xr, incR, ceiling);
                 if (s < scaleNeeded) scaleNeeded = s;
             }
 

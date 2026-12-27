@@ -20,7 +20,9 @@
  *   itself, by c: the ear completes the low note from its harmonic, and the speaker does not have to play it.
  * - What the speaker cannot play is taken away: HP2 is a high-pass of 2nd order at the lower corner with a zero at 0.35 of it, and
  *   the direct way begins at the upper corner. So with strength 0 there is less bass than without the block.
- * - Nothing is raised below -70 dBFS on average: noise of a pause stays as it is, and the first note after it comes in softly.
+ * - Nothing is raised below the gate, -90 dBFS on average: noise of a pause stays as it is, and the first note after it comes in
+ *   softly. Down to there a quiet bass gets as much as a louder one.
+ * - The gate, that maximum of 5 x and a few more are hidden parameters (dsp_blocks.h). The numbers here are the usual ones.
  *
  * Its own code and structure. Compare: DynamicBass raises everything below a corner in three zones and adds no harmonics.
  */
@@ -69,14 +71,12 @@ protected:
 
 private:
     static constexpr int   CHUNK       = 16;        // frames between two values of level and gains, straight lines between them
-    static constexpr float MAX_RAISE   = 5.0f;      // x (1 + low/high)²
     static constexpr float HARM_GAIN   = 43.0f;     // the square as loud as the bass at the corners
     static constexpr float FLOOR       = 0.125f;    // of HP2, far below its corner
-    static constexpr float MAX_LEVELLING = 1930.0f; // Hz: / lower corner. Below -54 dBFS (corner of 87 Hz) the level counts as that
     static constexpr float FALL        = 1.035f;    // of n in a second, x lower corner x (level x n² - 1)
     static constexpr float RISE        = 236.0f;    // of n in a second, / lower corner
-    static constexpr float SILENCE     = 3.162e-4f; // average of the bass, -70 dBFS
-    static constexpr float AVERAGE_MS = 500.0f, START_MS = 40.0f, RAISE_MS = 21.0f, CHANGE_MS = 10.0f, GUARD_MS = 40.0f, METER_MS = 150.0f;
+    static constexpr float KNEE        = 1930.0f;   // / lower corner: from this n on (-54 dBFS at 87 Hz) both in proportion to n
+    static constexpr float AVERAGE_MS = 500.0f, RAISE_MS = 21.0f, CHANGE_MS = 10.0f, METER_MS = 150.0f;
 
     void design();
     void targets();
@@ -85,6 +85,11 @@ private:
 
     // Parameters
     int32_t _strength = 50, _lowPassHz = 100, _highPassHz = 100, _harmonics = 100, _xoverHz = 200, _balance = 50;
+    float   _gateDb = -90.0f, _startMs = 40.0f;     // average of the bass below which nothing is raised, and how fast it comes back
+    float   _maxRaiseDb = 14.0f;                    // x (1 + low/high)²
+    float   _harmDb = 0.0f;
+    float   _risePercent = 100.0f, _fallPercent = 100.0f;   // speed of the levelling
+    float   _guardMs = 40.0f, _ceilingDb = 0.0f;    // the guard: release, and the level that raising never takes the sum above
 
     // Filters. Those of 1st order are written out in process(): coefficients here, states below
     Biquad _split, _directHp, _raisedHp;
@@ -98,9 +103,10 @@ private:
     } _ch[2] = {};
 
     // Targets, and where the gains are now
-    float _toBass = 1.0f, _toHigh = 1.0f, _toContent = 1.0f;
-    float _bass = 1.0f,   _high = 1.0f,   _content = 1.0f;
-    float _maxRaise = 0.0f, _reach = 0.0f, _maxN = 1.0f, _riseStep = 0.0f, _fallStep = 0.0f;
+    float _toBass = 1.0f, _toHigh = 1.0f, _toNote = 0.0f, _toEven = HARM_GAIN;
+    float _bass = 1.0f,   _high = 1.0f,   _note = 0.0f,   _even = HARM_GAIN;    // note, even: of the bass itself and of its square
+    float _ceiling = HEADROOM_CEIL, _silence = 0.0f, _maxN = 1.0f;              // _maxN: a level below _silence counts as that
+    float _maxRaise = 0.0f, _reach = 0.0f, _perKnee = 0.0f, _riseStep = 0.0f, _fallStep = 0.0f;       // _perKnee: 1 / the n of KNEE
     float _shareRe = 0.0f, _shareIm = 0.0f;         // raised against direct way in the middle between the corners, without the gain
     float _raise = 0.0f;
     float _awake = 0.0f, _average = 0.0f;           // 0..1, and what decides it

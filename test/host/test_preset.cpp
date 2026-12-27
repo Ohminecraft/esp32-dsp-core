@@ -125,6 +125,7 @@ static void change(Rng& r) {
         for (int k = 0; k < 12; k++) { const Command c = randomCommand(r, LIKE[g.node[i].kind]); send(c.cmd, id, c.data); }
         if (r.pick(3)) send(CMD_ENABLE_MODULE, id);
         if (r.pick(2)) send(CMD_SET_PARAM, id, Bytes{ PARAM_FILTER_FORM } + f32({ (float)r.pick(2) }));
+        for (int k = 0; k < 4; k++) send(CMD_SET_PARAM, id, Bytes{ (uint8_t)(PARAM_HIDDEN + r.pick(8)) } + f32({ r.step(-120, 480, 0.25f) }));
         if (g.node[i].kind != BLOCK_ISF) continue;
         // The fixed level is for tests and not part of a preset. Presets below the highest one that nobody has set work too,
         // but are not reported until the next load.

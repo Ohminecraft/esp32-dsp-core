@@ -220,9 +220,44 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - Harmonic content: 0 % raises the note itself, 100 % only its 2nd harmonic, one octave higher. The ear completes the low note, and the speaker is spared. In between, both.
 - Mixing balance: 50 % leaves both parts as they are. Towards 100 % the bass gets up to twice as loud and the rest disappears, towards 0 % it is the other way round.
 - With strength 0 % there is less bass than without the block, since the corners still apply. To compare, switch the block off.
-- Bass that is on average below -70 dBFS is not raised. What is raised never goes above full scale.
+- However low the volume is, the bass is raised, down to -90 dBFS on average. Below that it counts as silence, so that noise is not raised. The hidden parameter `gate` moves this limit. What is raised never goes above full scale.
+- After the volume has been turned down, the harmonics come back slowly: about 7 seconds down to -54 dBFS, below that about 1 second for every 2 dB. The hidden parameter `rise` changes that.
 - The meters show the peak level of the bass and how much is being added between the corners.
 - Dynamic Bass, in contrast, raises everything below a corner and adds no harmonics.
+
+### Hidden parameters
+
+Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<name>`; the panels do not show them. They belong to the block like all the others: presets and exported files keep them.
+
+- `help bassenh1` lists them with range and factory value, `get bassenh1.adv` shows all of them, and `get bassenh1` those that are not at the factory value.
+- `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
+- `set bassenh1.adv factory` puts all of a block back, `set bassenh1.adv.gate factory` a single one.
+- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, ISF, DRC, Gain and Mixer have none.
+
+| Block | `adv.` | Range | Factory | What it does |
+|---|---|---|---|---|
+| Compander | `max_gain` | 0 to 36 dB | 36 | the curve never raises by more than this. The make-up gain comes on top |
+| | `max_cut` | 0 to 96 dB | 96 | the curve never takes away more than this, for example 20 for a gate that does not close completely |
+| | `glide` | 1 to 1000 ms | 20 | how long the gain takes to follow when a parameter is changed while music plays |
+| Exciter | `bass_freq` | 50 to 300 Hz | 250 | what is below is not touched by Dry |
+| | `drive` | 10 to 400 % | 90 | how hard the treble goes into the clipper: more is louder and has more harmonics |
+| Dynamic Bass | `quiet_ratio` | 0 to 200 % | 90 | extra bass below the boost threshold, as a part of the gain boost |
+| | `quiet_max` | 0 to 24 dB | 9 | that extra bass at most |
+| | `punch` | 0 to 100 % | 35 | height of the peak of Boost enhanced, as a part of the gain boost |
+| | `protect_freq` | 20 to 100 Hz | 35 | what is held back above the clip threshold lies around this frequency |
+| | `slope` | 0.3 to 1 | 1 | how steeply the boost ends above the cutoff, 1 is the steepest |
+| | `rms` | 1 to 500 ms | 20 | time over which the level of the bass is measured |
+| | `guard_release` | 1 to 2000 ms | 40 | how fast the boost comes back after it had to give way at the ceiling |
+| | `ceiling` | -24 to 0 dBFS | 0 | the boost gives way so that the sum stays below this level. Sound that is louder by itself is not limited |
+| Dynamic EQ | `rms` | 1 to 500 ms | 20 | time over which the level is measured |
+| Bass Enhancer | `gate` | -120 to -40 dBFS | -90 | bass that is on average below this is not raised |
+| | `start` | 1 to 2000 ms | 40 | how fast raising begins with the first note after silence |
+| | `max_raise` | 0 to 24 dB | 14 | the largest raise. With the factory corners the bass ends up about 2 dB above this number |
+| | `harm_gain` | -24 to 12 dB | 0 | level of the 2nd harmonic |
+| | `rise`, `fall` | 10 to 1000 % | 100 | how fast the levelling for the harmonics follows when the bass gets quieter (`rise`) or louder (`fall`) |
+| | `guard_release`, `ceiling` | as for Dynamic Bass | 40, 0 | |
+
+A higher `gate` helps when the noise of a source is raised in pauses. High values of `max_raise`, `quiet_max` and `drive` can overload small speakers: change them in small steps, at low volume.
 
 ---
 
@@ -311,6 +346,50 @@ Chỉ có dạng khối thêm vào (`bassenh1`). Cho loa nhỏ nhiều bass và 
 - Harmonic content: 0 % nâng chính nốt bass, 100 % chỉ còn hài bậc 2, cao hơn một octave. Tai tự nhận ra nốt thấp, còn loa đỡ phải phát nó. Ở giữa là có cả hai.
 - Mixing balance: 50 % giữ nguyên cả hai phần. Về phía 100 % thì bass to dần đến gấp đôi và phần còn lại mất dần, về phía 0 % thì ngược lại.
 - Ở strength 0 % thì bass ít hơn lúc không có khối, vì hai tần số góc vẫn có tác dụng. Muốn so sánh thì tắt khối.
-- Bass có mức trung bình dưới -70 dBFS thì không được nâng. Phần được nâng không bao giờ vượt full scale.
+- Mở nhỏ đến đâu bass vẫn được nâng, cho tới mức trung bình -90 dBFS. Dưới mức đó coi như im lặng, để không nâng tiếng ồn. Thông số ẩn `gate` dời giới hạn này. Phần được nâng không bao giờ vượt full scale.
+- Sau khi vặn nhỏ, hài âm trở lại từ từ: khoảng 7 giây cho tới mức -54 dBFS, dưới đó khoảng 1 giây cho mỗi 2 dB. Thông số ẩn `rise` chỉnh tốc độ này.
 - Đồng hồ cho biết đỉnh của phần bass và lúc này đang được thêm bao nhiêu ở giữa hai góc.
 - Dynamic Bass thì khác: nâng mọi thứ dưới một tần số và không thêm hài âm.
+
+### [Thông số ẩn](#hidden-parameters)
+
+Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh được bằng CLI với tên `<khối>.adv.<tên>`, bảng chỉnh không hiện. Preset và file Export vẫn lưu chúng như mọi thông số khác. Phạm vi và giá trị xuất xưởng ở bảng phần tiếng Anh, hoặc gõ `help bassenh1`.
+
+- `get bassenh1.adv` xem tất cả, `get bassenh1` chỉ hiện những thông số ẩn đã khác giá trị xuất xưởng.
+- `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
+- `set bassenh1.adv factory` trả cả khối về giá trị xuất xưởng, `set bassenh1.adv.gate factory` trả một thông số.
+- Ở giá trị xuất xưởng, hiệu ứng nghe y như trước. EQ, Left/Right EQ, ISF, DRC, Gain và Mixer không có thông số ẩn.
+
+**Compander**
+
+- `max_gain`, `max_cut`: đường cong không tăng quá, không giảm quá bấy nhiêu dB. Ví dụ `max_cut` 20 cho noise gate không đóng hẳn. Make-up gain cộng thêm bên ngoài.
+- `glide`: gain mất bao lâu để theo kịp khi đổi thông số lúc đang phát.
+
+**Exciter**
+
+- `bass_freq`: phần dưới tần số này không bị Dry tác động.
+- `drive`: treble vào bộ clip mạnh đến đâu. Càng cao càng to và càng nhiều hài.
+
+**Dynamic Bass**
+
+- `quiet_ratio`, `quiet_max`: phần bass thêm khi nhạc nhỏ, tính theo % của Gain boost, và tối đa bao nhiêu dB.
+- `punch`: độ cao đỉnh của Boost enhanced, theo % của Gain boost.
+- `protect_freq`: vùng tần số bị ghìm lại khi bass vượt Clip threshold.
+- `slope`: độ dốc ở đầu trên của phần nâng, 1 là dốc nhất.
+- `rms`: thời gian đo mức bass.
+- `ceiling`: phần nâng tự nhường để tổng không vượt mức này. Tiếng gốc vốn đã to hơn thì không bị giới hạn. `guard_release`: sau khi nhường, phần nâng trở lại nhanh hay chậm.
+
+**Dynamic EQ**
+
+- `rms`: thời gian đo mức tín hiệu.
+
+**Bass Enhancer**
+
+- `gate`: bass có mức trung bình dưới đây thì không được nâng. Nâng cao lên nếu nguồn có tiếng ồn bị kéo to trong lúc nghỉ.
+- `start`: nốt đầu tiên sau khoảng lặng được nâng nhanh hay chậm.
+- `max_raise`: mức nâng lớn nhất. Với hai góc xuất xưởng, bass thực tế cao hơn con số này khoảng 2 dB.
+- `harm_gain`: độ to của hài bậc 2.
+- `rise`, `fall`: hài âm theo kịp nhanh hay chậm khi bass nhỏ đi (`rise`) hoặc to lên (`fall`).
+- `ceiling`, `guard_release`: như của Dynamic Bass.
+
+`max_raise`, `quiet_max` và `drive` đặt cao có thể làm loa nhỏ quá tải: tăng từng chút một, ở âm lượng nhỏ.

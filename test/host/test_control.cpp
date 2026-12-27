@@ -109,11 +109,33 @@ static void forms() {
     check(ackOf(send(CMD_SET_PARAM, MODULE_ID_MMPARAM_GAIN, Bytes{ PARAM_FILTER_FORM } + f32({ 1 }))) == Bytes{ 1 }, "form of the filters: not for MM Param Gain");
 }
 
+// ── Parameters that only the CLI shows: PARAM_HIDDEN and the ones after it ──
+static void hidden() {
+    static const struct { uint8_t type; std::vector<float> usual; } HAVE[] = {
+        { BLOCK_COMPANDER, { 36, 96, 20 } }, { BLOCK_EXCITER, { 250, 90 } }, { BLOCK_DYNAMIC_BASS, { 90, 9, 35, 35, 1, 20, 40, 0 } }, { BLOCK_DYNAMIC_EQ, { 20 } } };
+    int told = 0, set = 0, refused = 0;
+    for (const Twin& t : TWINS) for (uint8_t id : { t.builtin, added(t) }) {
+        std::vector<float> usual; for (const auto& h : HAVE) if (h.type == t.type) usual = h.usual;
+        const auto values = [&] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) if (f.cmd == CMD_SET_PARAM && f.data[0] >= PARAM_HIDDEN) { float x; memcpy(&x, &f.data[1], 4); if (f.data[0] != PARAM_HIDDEN + v.size()) return std::vector<float>{ -1 }; v.push_back(x); } return v; };
+        const int n = (int)usual.size();
+        const auto to = [&](int i, float v) { return ackOf(send(CMD_SET_PARAM, id, Bytes{ (uint8_t)(PARAM_HIDDEN + i) } + f32({ v }))); };
+        told += values() == usual;
+        std::vector<float> want = usual; bool ok = true;
+        for (int i = 0; i < n; i++) { want[i] = usual[i] * 0.75f + (usual[i] ? 0 : -3); ok = ok && to(i, want[i]) == Bytes{ 0 }; }
+        set += ok && values() == want;
+        refused += to(n, 1) == Bytes{ 1 } && (!n || to(0, NAN) == Bytes{ 1 }) && ackOf(send(CMD_SET_PARAM, id, Bytes{ 0xFF } + f32({ 1 }))) == Bytes{ 1 } && values() == want;
+        for (int i = 0; i < n; i++) to(i, usual[i]);
+    }
+    check(told == 18, "hidden parameters: reported by every block that has some, in their order", told);
+    check(set == 18, "hidden parameters: set", set);
+    check(refused == 18, "hidden parameters: others are refused", refused);
+}
+
 // ── Bass Enhancer: there is no built-in one to compare with ──
 static void bassEnhancer() {
     const uint8_t id = 0x51;
     edit([](DspGraph& g) { insert(g, id, BLOCK_BASS_ENHANCER, MODULE_ID_EQ_DSP_2); });
-    const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float x; memcpy(&x, &f.data[1], 4); if (f.cmd != CMD_SET_PARAM || f.data[0] != (v.size() < 6 ? v.size() : PARAM_FILTER_FORM)) return std::vector<float>{}; v.push_back(x); } return v; };
+    const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float x; memcpy(&x, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] >= PARAM_HIDDEN) continue; if (f.cmd != CMD_SET_PARAM || f.data[0] != (v.size() < 6 ? v.size() : PARAM_FILTER_FORM)) return std::vector<float>{}; v.push_back(x); } return v; };
     check(told() == std::vector<float>{ 50, 100, 100, 100, 200, 50, 0 }, "bass enhancer: a new one, as it is reported", (int)told().size());
     int taken = 0; const float to[] = { 72, 140, 45, 60, 120, 35 };
     for (uint8_t p = 0; p < 6; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
@@ -144,7 +166,7 @@ static void curve() {
         }
         const Frames before = about(send(CMD_GET_ALL_STATE), id);
         for (uint8_t p : { 0x20, 0x21 }) refused += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ 0 }))) == Bytes{ 1 };
-        refused += about(send(CMD_GET_ALL_STATE), id) == before && before.size() == 7 + 5 + 18;
+        refused += about(send(CMD_GET_ALL_STATE), id) == before && before.size() == 7 + 5 + 18 + 3;
         resetBlock(*pl->getModuleById(id));
     }
     check(right == n, "compander: every parameter is set and reported", right);
@@ -320,6 +342,7 @@ int main() {
     presetHead();
     twins();
     forms();
+    hidden();
     curve();
     wrongTargets();
     masks();

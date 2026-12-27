@@ -63,7 +63,7 @@ struct Design {
             for (int i = 0; i < 500; i++) { const double over = level * sin(M_PI * (i + 0.5) / 500) * n * n - 1; if (over > 0) fall += 1.035 * lo * over; else rise += 236 / lo; }
             (fall > rise ? to : from) = n;
         }
-        return std::min(from, 1930 / lo);
+        return std::min(from, lin(90 / 2.0));                  // the level at which raising ends
     }
     double raise(double level) const {
         const double x = lo / 115, reach = lin(0.635 * s.strength - 55.1) * x * exp(1 - x);
@@ -105,7 +105,7 @@ static Cx part(const std::vector<float>& y, double hz, int32_t rate, int c = 0) 
 }
 static auto sine(double hz, double db, int32_t rate) { return [=](int i, int) { return lin(db) * sin(2 * M_PI * hz * i / rate); }; }
 
-/** The two parts by themselves: too quiet to be raised (-75 dBFS). */
+/** The two parts by themselves: too quiet to be raised (-100 dBFS). */
 static void parts() {
     const double freqs[] = { 20, 45, 70, 100, 150, 200, 300, 500, 1000, 5000, 15000 };
     for (int32_t rate : { 44100, 48000, 96000 }) for (uint8_t form : { FILTER_BIQUAD, FILTER_SVF }) {
@@ -115,7 +115,7 @@ static void parts() {
             const double want = dB(std::abs(Design(s).first(f, 1)
                                             + Design(s).toBass() * Design(s).bass(f) * Design(s).raise(1) * 0.6 * Design::hp(f, Design(s).lo) * Design(s).after(f)));      // without what is raised
             BassEnhancer* b = make(s, rate, form);
-            const double got = dB(std::abs(part(play(*b, 1.5, rate, sine(f, -75, rate)), f, rate)) / lin(-75));
+            const double got = dB(std::abs(part(play(*b, 1.5, rate, sine(f, -100, rate)), f, rate)) / lin(-100));
             // The bilinear transform squeezes the top: compared below 0.1 fs, above it only that nothing is missing
             if (want > -50 && f < 0.1 * rate) off = std::max(off, fabs(got - want));
             else if (want > -1 && f >= 0.1 * rate) off = std::max(off, fabs(got - want));
@@ -156,6 +156,24 @@ static void raised() {
             off = std::max(off, fabs(dB(std::abs(part(play(*b, 7, rate, sine(f, -30, rate)), f, rate))) - want));
         }
         check(off < 0.4, rate == 96000 ? "its band at 96 kHz, dB" : "its band at 44.1 kHz, dB", off);
+    }
+}
+
+/** Played at a very low volume: the bass gets as much as at -50 dBFS, where it is raised in full, down to where raising ends. */
+static void quiet() {
+    for (int content : { 0, 50, 100 }) {
+        Set s = FACTORY; s.harmonics = content;
+        double most = 0, full = 0, worst = 0;
+        for (double l : { -50.0, -55.0, -60.0, -66.0, -72.0, -78.0, -84.0 }) {
+            BassEnhancer* b = make(s);
+            const auto y = play(*b, 4, 48000, sine(80, l, 48000));
+            const double more = dB(std::hypot(std::abs(part(y, 80, 48000)), std::abs(part(y, 160, 48000))) / lin(l));
+            if (l == -50) full = more;
+            else if (fabs(more - full) > most) { most = fabs(more - full); worst = l; }
+        }
+        char name[100];
+        snprintf(name, sizeof(name), "%d %% harmonics, -50 to -84 dBFS: %.1f dB, most apart at %.0f dBFS", content, full, worst);
+        check(full > 6 && most < 0.3, name, most);
     }
 }
 
@@ -209,14 +227,27 @@ static void times() {
 
     // Noise of a pause is not raised, and the first note after it comes in softly
     b = make(s);
-    play(*b, 5, 48000, sine(70, -70, 48000));
-    check(b->getBoostDb() < 0.01, "-70 dBFS: not raised, dB", b->getBoostDb());
+    play(*b, 5, 48000, sine(70, -92, 48000));
+    check(b->getBoostDb() < 0.01, "-92 dBFS: not raised, dB", b->getBoostDb());
     double at10 = 99, at200 = 0;
     play(*b, 0.4, 48000, sine(70, -42, 48000), [&](int k) { const double t = k * N / 48000.0; if (t < 0.01) at10 = b->getBoostDb(); if (t < 0.25) at200 = b->getBoostDb(); });
     const double full = shown(std::min(1.0, gain * d.levelling(quiet * reach)));
     check(at10 < 0.3 * full && at200 > 0.9 * full, "the first note: soft, then complete, dB after 10 ms", at10);
     play(*b, 6, 48000, sine(70, -200, 48000));
     check(b->getBoostDb() < 0.01, "silence: back to nothing", b->getBoostDb());
+
+    // The volume is turned down from -30 to -72 dBFS: the harmonics come back, in a straight line up to a level of about -54 dBFS,
+    // and from there on by the same part in every second
+    b = make(FACTORY);
+    const Design f(FACTORY);
+    const double knee = 1930 / f.lo, n1 = f.levelling(lin(-30) * std::abs(f.bass(80))), n2 = f.levelling(lin(-72) * std::abs(f.bass(80)));
+    const double wait = (knee - n1) * f.lo / 236 + log(n2 / knee) * 1930 / 236;
+    auto down42 = [](int i, int) { return lin(i < 3 * 48000 ? -30 : -72) * sin(2 * M_PI * 80 * i / 48000); };
+    const auto y = play(*b, 3 + wait + 2, 48000, down42);
+    auto second = [&](double t) { const size_t to = 2 * (size_t)(t * 48000); return std::abs(part(std::vector<float>(y.begin(), y.begin() + to), 160, 48000)); };
+    const double end = second(3 + wait + 2);
+    check(fabs(dB(end / f.second(80, lin(-72)))) < 0.4, "turned down by 42 dB: the harmonics are back, dB", dB(end / f.second(80, lin(-72))));
+    check(dB(second(3 + wait - 1) / end) < -1 && dB(second(3 + wait + 1) / end) > -0.5, "after the calculated time, s", wait);
 }
 
 static void limits() {
@@ -226,6 +257,9 @@ static void limits() {
     peak = 0;                       // the hardest case: out of silence
     { BassEnhancer* b = make({ 100, 120, 40, 50, 200, 50 }); for (float v : play(*b, 2, 48000, [](int i, int) { return i < 24000 ? 0 : 0.9 * sin(2 * M_PI * 50 * i / 48000); })) peak = std::max(peak, (double)fabs(v)); }
     check(peak <= 1.0, "out of silence: the same", peak);
+    peak = 0;                       // and from very quiet to full scale, when it is levelled as much as it can be
+    for (int harm : { 0, 50, 100 }) { BassEnhancer* b = make({ 100, 120, 40, harm, 200, 50 }); for (float v : play(*b, 5, 48000, [](int i, int) { return lin(i < 96000 ? -84 : -0.5) * sin(2 * M_PI * 50 * i / 48000); })) peak = std::max(peak, (double)fabs(v)); }
+    check(peak <= 1.0, "from very quiet to full scale: the same", peak);
     peak = 0;                       // far above full scale, as a gain before it can make it
     { BassEnhancer* b = make({ 100, 120, 40, 50, 200, 50 }); for (float v : play(*b, 3, 48000, [](int i, int) { return 6 * sin(2 * M_PI * 50 * i / 48000); })) if (!(fabsf(v) < 7)) peak = 99; }
     check(!peak, "six times full scale: no more than that comes out", peak);
@@ -275,6 +309,7 @@ static void changes() {
 int main() {
     parts();
     raised();
+    quiet();
     harmonics();
     times();
     limits();

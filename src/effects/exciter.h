@@ -39,7 +39,7 @@ protected:
 private:
     uint8_t _moduleId = MODULE_ID_EXCITER;
     // 3-band crossover filters
-    Biquad _bassLpf;    // LP at BASS_FREQ (~250 Hz) → bass band (always 100%)
+    Biquad _bassLpf;    // LP at _bassFreq (250 Hz) → bass band (always 100%)
     Biquad _midLpf;     // LP at fCut → bass+mid band (subtract bass to get mid only)
     Biquad _trebleHpf;  // HP at fCut → treble band (wet/harmonic path)
     float _dryGain;
@@ -48,14 +48,14 @@ private:
     int32_t _dry;
     int32_t _wet;
     int32_t _midWarm = 0;   // samples the mid filters still have to run before their output is used
-
-    static constexpr float BASS_FREQ = 250.0f; // Fixed bass/mid crossover
+    float   _bassFreq = 250.0f, _drivePercent = 90.0f;      // hidden (dsp_blocks.h)
+    float   _drive    = 0.9f;                               // what goes into the soft clipper, from _drivePercent
 
     // Block work buffers (members, so nothing big goes on the audio task's stack)
     static constexpr int BLK = 32;      // frames filtered per block
     float _inL[BLK],   _inR[BLK];
     float _midL[BLK],  _midR[BLK];      // LP at fCut
-    float _bassL[BLK], _bassR[BLK];     // LP at BASS_FREQ
+    float _bassL[BLK], _bassR[BLK];     // LP at _bassFreq
     float _trbL[BLK],  _trbR[BLK];      // HP at fCut
 
     void recalcCoeffs();

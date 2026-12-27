@@ -96,6 +96,8 @@ export const CMD = {
 
 // SET_PARAM: the same for every type of block that has filters. 0 = biquad, 1 = state-variable filter
 export const PARAM_FILTER_FORM = 0x40;
+// The first of the hidden parameters of a block, which only the CLI has: <block>.adv
+export const PARAM_HIDDEN = 0x50;
 
 export const MODULE = {
     PRE_GAIN: 0x01,

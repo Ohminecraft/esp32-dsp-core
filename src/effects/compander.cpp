@@ -212,7 +212,7 @@ void Compander::recalcCoeffs() {
     _releaseCoeff = calc_envelope_coeff_f(rate, _rms ? _averageMs : _releaseMs);
     _gainAttackCoeff  = calc_envelope_coeff_f(rate / COMP_DECIM, _gainAttackMs);
     _gainReleaseCoeff = calc_envelope_coeff_f(rate / COMP_DECIM, _gainReleaseMs);
-    _glideCoeff       = calc_envelope_coeff_f(rate / COMP_DECIM, 20.0f);
+    _glideCoeff       = calc_envelope_coeff_f(rate / COMP_DECIM, _glideMs);
 
     // Lookahead: ms → samples, clamp vào [0, COMP_LOOKAHEAD_MAX]
     if (_lookaheadMs <= 0.0f) {

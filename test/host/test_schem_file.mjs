@@ -3,7 +3,7 @@
 //   node test_schem_file.mjs <cli_device.exe>
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { CMD, MODULE, PARAM_FILTER_FORM, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildSetIsfPreset, buildSetIsfConfig,
+import { CMD, MODULE, PARAM_FILTER_FORM, PARAM_HIDDEN, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildSetIsfPreset, buildSetIsfConfig,
          buildSetIsfBandParams, buildEnableModule, buildDisableModule, buildGetAllState, buildLoadPreset, leToFloat } from '../../dsp-control-app/js/protocol.js';
 import { graphCore } from '../../dsp-control-app/js/graph-core.js';
 import { blockModel } from '../../dsp-control-app/js/block-model.js';
@@ -88,6 +88,7 @@ function scramble(n) {
     }[n.kind] ?? plain)();
     const always = [MODULE.PRE_GAIN, MODULE.PRE_EQ, MODULE.POST_GAIN].includes(id);         // on
     if (n.kind < graphCore.KIND.IN && n.kind !== TYPE.VOLUME && n.kind !== TYPE.COMPANDER) frames.splice(whole(0, frames.length), 0, p(PARAM_FILTER_FORM, coin()));
+    if (coin()) frames.push(...Object.values(cliTables.TYPE_GROUPS[n.kind]?.adv ?? {}).map(s => p(s.id, real(s.min, s.max))));
     return id === MODULE.MMPARAMGAIN ? [] : always ? frames : [...frames, coin() ? buildEnableModule(id) : buildDisableModule(id)];
 }
 const ALL = graphCore.addNames(schemCore.factory(true)).filter(name => name !== 'mono');     // every type
@@ -116,6 +117,18 @@ check(Object.keys(f.blocks.drc.settings).join() === 'enable,filter,mode,xover,fc
 check(Object.keys(f.blocks.dyneq.settings).slice(-2).join() === 'low,high' && Object.keys(f.blocks.lreq.settings).join() === 'enable,filter,left,right', 'blocks with two EQs', [f.blocks.dyneq, f.blocks.lreq]);
 check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.settings)).map(([name]) => name).join() === 'pre_gain,comp,post_gain,sub', 'the form of the filters, where there are some',
       Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.settings)).map(([name]) => name));
+
+// ── Hidden parameters: only of a block where one is not the factory value ──
+{
+    const id = MODULE.DYNAMIC_BASS, set = (i, v) => c.send(buildSetParam(id, PARAM_HIDDEN + i, v)), read = (text) => schemFile.read(text, c.graph()).settings[id].adv;
+    set(5, 55.5); const text = await c.write(), adv = JSON.parse(text).blocks.dynbass.settings.adv;
+    check(adv?.rms === 55.5 && adv.punch === 35 && Object.keys(adv).length === 8 && !('adv' in JSON.parse(text).blocks.dyneq.settings) && read(text).rms === 55.5, 'hidden parameters', adv);
+    const without = (keep) => { const f = JSON.parse(text); if (keep) f.blocks.dynbass.settings.adv = keep; else delete f.blocks.dynbass.settings.adv; return JSON.stringify(f); };
+    check(read(without()).rms === 20 && read(without({ punch: 50 })).rms === 20 && read(without({ punch: 50 })).punch === 50, 'hidden parameters that are not in a file have their factory values', read(without()));
+    const wide = schemFile.read(without({ rms: 9999, foo: 1 }), c.graph()); check(wide.settings[id].adv.rms === 500 && wide.notes.length === 2 && wide.notes.every(n => n.startsWith('dynbass.adv')), 'hidden parameters: limited, unknown ones left out', wide.notes);
+    const file = schemFile.read(without(), c.graph()); check(await c.apply(file.graph, file.settings) === '' && c.device.model.flat[id][PARAM_HIDDEN + 5] === 20, 'and with such a file they go back to them on the device', c.device.model.flat[id]);
+    await c.request(buildLoadPreset(0));
+}
 
 // ── Names ──
 {
@@ -258,7 +271,7 @@ text = await c.write();
           'and that is said, like everything that is left out', r.notes);
 
     r = read(f => { f.blocks.eq1.settings = { b2: { enabled: true, freq: 50 } }; f.blocks.isf1.settings = { p1: { b1: { enabled: true } }, p2: {} }; f.blocks.comp.settings = { attack: 7, k3: { enabled: true, level: -50 } }; delete f.blocks.exciter.settings; });
-    check(Object.keys(s('comp')).join() === 'attack,k1,k2,k3,k4,k5' && s('comp').attack === 7 && s('exciter') === undefined && !('pregain' in s('eq1')) && !('rms' in s('isf1')), 'parameters that are not in the file are not made up', [s('comp'), s('eq1')]);
+    check(Object.keys(s('comp')).join() === 'attack,k1,k2,k3,k4,k5,adv' && s('comp').attack === 7 && s('exciter') === undefined && !('pregain' in s('eq1')) && !('rms' in s('isf1')), 'parameters that are not in the file are not made up', [s('comp'), s('eq1')]);
     check(Object.keys(s('eq1')).length === 10 && JSON.stringify([s('eq1').b1, s('eq1').b2]) === '[{"enabled":0,"type":0,"freq":1000,"gain":0,"q":0.70703125},{"enabled":1,"type":0,"freq":50,"gain":0,"q":0.70703125}]', 'a band that is not in the file is an untouched one', s('eq1'));
     check(JSON.stringify([s('comp').k1, s('comp').k2, s('comp').k3]) === '[{"gain":0,"width":0},{"enabled":0,"level":-40,"gain":0,"width":0},{"enabled":1,"level":-50,"gain":0,"width":0}]', 'nor a point of the curve of a Compander', s('comp'));
     check(Object.keys(s('isf1')).join() === 'p1,p2' && s('isf1').p2.threshold === -96 && s('isf1').p1.b1.enabled === 1 && Object.keys(s('isf1').p2).length === 12, 'an ISF has the presets of the file', s('isf1'));

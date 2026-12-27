@@ -5,7 +5,7 @@
  *   eq1:  { enable, pregain, b1: { enabled, type, freq, gain, q }, ... b10 }        lreq: { enable, left: { pregain, b1... }, right }
  *   comp: { enable, threshold, ..., k1: { gain, width }, k2: { enabled, level, gain, width }, k3 to k5 }                drc:  { enable, mode, ..., full: { ... }, band1, band2, band3 }
  *   isf1: { enable, rms, slew, lookahead, p1: { threshold, pregain, b1... }, ... }  as many presets as are used
- *   Blocks with filters also have `filter`, the form in which those are calculated.
+ *   Blocks with filters also have `filter`, the form in which those are calculated, and some have hidden parameters in `adv`.
  *
  * Names and ranges are those of the CLI, its tables are the only list of parameters. Values are real units, on/off is 1/0, a choice its
  * index; all of them rounded to what the device keeps, so that equal settings are equal numbers.
@@ -49,7 +49,7 @@ const groupOf = (n) => graphCore.isAdded(n.id) ? TYPE_GROUPS[n.kind] : Object.va
 function treeOf(n) {
     const g = groupOf(n);
     if (!g) return undefined;
-    const own = { ...(cliTables.hasFilters(g) && { filter: FILTER_PARAM }), ...TREES[g.kind](g) };
+    const own = { ...(cliTables.hasFilters(g) && { filter: FILTER_PARAM }), ...TREES[g.kind](g), ...(g.adv && { adv: g.adv }) };
     if (!g.locked) return { enable: cliTables.flag(), ...own };
     const { mute, ...rest } = own;
     return rest;
@@ -110,7 +110,7 @@ function of(model, n) {
             return { ...s, ...each('p', s.presetsCount ?? 1, i => { const p = s.presets[i] ?? UNUSED_PRESET; return { ...p, ...bandsOf(p.bands) }; }) };
         }
     }[g.kind]();
-    return clean(tree, { ...values, enable: model.blocks[id]?.on, filter: model.flat[id]?.[FILTER_PARAM.id] });
+    return clean(tree, { ...values, ...(g.adv && { adv: flatOf(g.adv, model.flat[id]) }), enable: model.blocks[id]?.on, filter: model.flat[id]?.[FILTER_PARAM.id] });
 }
 
 /** `now` with the settings of a file over it. What those do not mention stays; presets of an ISF are a list, there are as many as the file has. */
@@ -166,7 +166,7 @@ function items(n, s, override) {
         }
     };
     if (s.filter !== undefined) put('filter', s.filter, buildSetParam(id, FILTER_PARAM.id, s.filter));
-    if (kind === 'flat') { const { enable, filter, ...own } = treeOf(n); params(own, s, ''); }
+    if (kind === 'flat') { const { enable, filter, adv, ...own } = treeOf(n); params(own, s, ''); }
     if (kind === 'eq') eq('', s, (i, ...v) => buildSetEqBand(id, i, ...v));
     if (kind === 'lr') { eq('left.', s.left, (i, ...v) => buildSetEqBand(id, i, ...v)); eq('right.', s.right, (i, ...v) => buildSetEqBand(id, i | 0x80, ...v)); }
     if (kind === 'dyneq') {
@@ -185,6 +185,7 @@ function items(n, s, override) {
         });
         put('config', [presets.length, s.rms, s.slew, s.lookahead], buildSetIsfConfig(id, presets.length, s.rms, s.slew, override, s.lookahead));      // the last one: it says how many presets count
     }
+    if (s.adv) params(groupOf(n).adv, s.adv, 'adv.');
     if (s.enable !== undefined) put('enable', s.enable, s.enable ? buildEnableModule(id) : buildDisableModule(id));
     return out;
 }

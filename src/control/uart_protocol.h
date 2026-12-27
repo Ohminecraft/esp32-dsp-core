@@ -32,6 +32,8 @@ class AsyncWebSocketClient;
 
 // CMD_SET_PARAM: the same for every type of block that has filters. Value: FilterForm
 #define PARAM_FILTER_FORM 0x40
+// The first hidden parameter of a block (dsp_blocks.h), then the others in the order of BlockParams. Only the CLI of the app has them
+#define PARAM_HIDDEN      0x50
 // Parameters of the Compander besides 0 to 6. Point k of its curve, 0 to 4: + 4 * k + (0 on, 1 level, 2 gain, 3 width of the
 // knee). The first point is always on, and its level is parameter 0.
 #define PARAM_COMP_RMS          0x10

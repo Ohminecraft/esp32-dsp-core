@@ -3,7 +3,7 @@
  * @brief What the device reported about its blocks, by block ID and in real units. Built-in and added blocks alike.
  *        No DOM. The CLI and the Schematic tab each keep a model of their own.
  *
- *   model.flat[id][param]      plain parameters, and the form of the filters of any block (PARAM_FILTER_FORM)
+ *   model.flat[id][param]      plain parameters, the form of the filters (PARAM_FILTER_FORM) and the hidden ones (from PARAM_HIDDEN on) of any block
  *                                      model.eq[`${id}:${side}`] = { pregain, bands[] }
  *   model.dyneq[id]            Dynamic EQ thresholds      model.drcG[id], model.drcB[id][band]     DRC
  *   model.isf[id]              { presets[], rms, ... }    model.graph, model.blocks[id]            graph, state and load

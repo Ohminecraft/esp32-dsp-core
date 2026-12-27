@@ -133,7 +133,8 @@ private:
 
     // ---- Energy follower -------------------------------------------------
     float   _energyDb    = -96.0f;  // smoothed energy in dBFS
-    float   _rmsCoeff    = 0.0f;    // per-sample RMS IIR coeff (20 ms window)
+    float   _rmsMs       = 20.0f;   // window, hidden parameter (dsp_blocks.h)
+    float   _rmsCoeff    = 0.0f;    // per-sample RMS IIR coeff
     float   _rmsEnergySq = 0.0f;    // one-pole IIR state for rms²
 
     // ---- Blend factors ---------------------------------------------------

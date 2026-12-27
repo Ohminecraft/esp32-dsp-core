@@ -4,8 +4,8 @@
  *
  * Architecture (3-band):
  *   Signal is split into 3 bands via 2 crossover points:
- *     bass   = LP(BASS_FREQ=250Hz)           → always passes through at 100%
- *     mid    = LP(fCut) - LP(BASS_FREQ)      → controlled by dry slider
+ *     bass   = LP(_bassFreq=250Hz)           → always passes through at 100%
+ *     mid    = LP(fCut) - LP(_bassFreq)      → controlled by dry slider
  *     treble = HP(fCut)                      → wet path (harmonic generation)
  *
  *   output = in  +  mid * (dryGain - 1.0)  +  harmonic(treble) * wetGain
@@ -36,7 +36,7 @@ void IRAM_ATTR Exciter::process(float* __restrict samples, size_t numSamples) {
     const int   step    = _numChannels;
     const int   ofsR    = (_numChannels > 1) ? 1 : 0;
     float       midGain = _dryGain - 1.0f;      // < 0 when dry<1.0 → attenuates mid
-    const float wetGain = _wetGain;
+    const float wetGain = _wetGain, drive = _drive;
 
     // dry = 100%: the mid band is not touched, so its two filters are skipped. When they are needed
     // again they first run for 10 ms unused, otherwise their start-up would be heard as a thump.
@@ -73,8 +73,8 @@ void IRAM_ATTR Exciter::process(float* __restrict samples, size_t numSamples) {
             }
         }
         for (int i = 0; i < n; i++) {
-            io[i * step] = _inL[i] + soft_clip_cubic(_trbL[i] * 0.9f) * wetGain;
-            if (ofsR) io[i * step + 1] = _inR[i] + soft_clip_cubic(_trbR[i] * 0.9f) * wetGain;
+            io[i * step] = _inL[i] + soft_clip_cubic(_trbL[i] * drive) * wetGain;
+            if (ofsR) io[i * step + 1] = _inR[i] + soft_clip_cubic(_trbR[i] * drive) * wetGain;
         }
     }
 }
@@ -89,11 +89,12 @@ void Exciter::recalcCoeffs() {
     float fCutF = (float)_fCut;
     float fs    = (float)_sampleRate;
 
-    // Bass/mid crossover: fixed at 250 Hz
-    _bassLpf.design(EQ_FILTER_TYPE_LOW_PASS,  BASS_FREQ, 0.707f, 0, fs);
+    // Bass/mid crossover
+    _bassLpf.design(EQ_FILTER_TYPE_LOW_PASS,  _bassFreq, 0.707f, 0, fs);
     // Mid/treble crossover: user-controlled fCut
     _midLpf.design(EQ_FILTER_TYPE_LOW_PASS,   fCutF,    0.707f, 0, fs);
     _trebleHpf.design(EQ_FILTER_TYPE_HIGH_PASS, fCutF,  0.707f, 0, fs);
+    _drive = _drivePercent / 100.0f;
 }
 
 void Exciter::useFilterForm() {

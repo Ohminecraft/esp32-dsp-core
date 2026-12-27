@@ -169,6 +169,20 @@ private:
     // ---- Headroom guard ----
     float   _guardGain   = 1.0f;
     float   _guardRel    = 0.0f;
+    float   _ceiling     = HEADROOM_CEIL;
+
+    // ---- Hidden parameters (dsp_blocks.h) ----
+    float   _extraPercent = 90.0f;   // quiet-zone extra boost = 90 % of G ...
+    float   _extraMaxDb   = 9.0f;    // ... but never more than +9 dB
+    float   _punchPercent = 35.0f;   // enhanced peaking = 35 % of G, in dB
+    float   _protectFreq  = 35.0f;   // Hz: protect zone cuts the sub-bass around it
+    // Slope parameter of the low shelf (RBJ "S", passed through Biquad::design's Q argument).
+    // 1.0 is the steepest shelf without overshoot. Host sweep (fc=80 Hz, +6 dB): S=1.0 leaves +0.84 dB
+    // at 250 Hz and a protect-zone dip of at most -0.43 dB; S=0.6 leaves +1.21 dB / +0.37 dB.
+    float   _shelfSlope   = 1.0f;
+    float   _rmsMs        = 20.0f;   // bass-band RMS window
+    float   _guardMs      = 40.0f;   // headroom guard recovery
+    float   _ceilingDb    = 0.0f;    // level that the boost never takes the sum above, re HEADROOM_CEIL
 
     // Decimation factor: compute expensive dB/alpha every N samples
     static constexpr int DECIM_FACTOR = 16;
@@ -182,18 +196,8 @@ private:
     float _wQ[BLK],  _wP[BLK];       // per-sample blend weights
 
     // ---- Tuning constants ------------------------------------------------------
-    // Slope parameter of the low shelf (RBJ "S", passed through Biquad::design's Q argument).
-    // 1.0 is the steepest shelf without overshoot. Host sweep (fc=80 Hz, +6 dB): S=1.0 leaves +0.84 dB
-    // at 250 Hz and a protect-zone dip of at most -0.43 dB; S=0.6 leaves +1.21 dB / +0.37 dB.
-    static constexpr float kShelfSlope     = 1.0f;
-    static constexpr float kExtraRatio     = 0.9f;   // quiet-zone extra boost = 0.9 * G ...
-    static constexpr float kExtraMaxDb     = 9.0f;   // ... but never more than +9 dB
-    static constexpr float kEnhancedRatio  = 7.0f / 20.0f;  // enhanced peaking = G * 0.35 dB
-    static constexpr float kSubFreqHz      = 35.0f;  // protect zone cuts the sub-bass below this region
     static constexpr int32_t kMaxGainX100  = 2400;   // +24 dB
     static constexpr float kMinThreshGapDb = 0.5f;   // minimum spacing between the three thresholds
-    static constexpr int   kRmsTimeMs      = 20;     // bass-band RMS window
-    static constexpr int   kGuardReleaseMs = 40;     // headroom guard recovery
     
     // ---- Helpers ----
     void  recalcFilters();

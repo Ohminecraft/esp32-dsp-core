@@ -5,8 +5,11 @@
 #include <new>
 #include <string.h>
 
+static float within(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
 // The two directions of a record. An effect lists its parameters once, as (value now, neutral value, setter): the writer
 // stores the value, the reader hands the stored one to the setter, or the neutral one where the record has already ended.
+// hidden(): one that only the CLI shows, as (value, smallest, largest, neutral value). It has no setter, but changed().
 struct RecordWriter {
     static constexpr bool READS = false;
     uint8_t *p, *end;
@@ -20,6 +23,7 @@ struct RecordWriter {
     template <class S> void i16(int16_t now, int16_t, S) { put(now); }
     template <class S> void i32(int32_t now, int32_t, S) { put(now); }
     template <class S> void f32(float now, float, S)     { put(now); }
+    void hidden(float& now, float, float, float)         { put(now); }
 };
 struct RecordReader {
     static constexpr bool READS = true;
@@ -35,6 +39,18 @@ struct RecordReader {
     template <class S> void i16(int16_t, int16_t neutral, S set) { set(take(neutral)); }
     template <class S> void i32(int32_t, int32_t neutral, S set) { set(take(neutral)); }
     template <class S> void f32(float, float neutral, S set)     { set(take(neutral)); }
+    void hidden(float& now, float lo, float hi, float neutral)   { const float v = take(neutral); now = v == v ? within(v, lo, hi) : neutral; }
+};
+/** Goes through the same lists to find the hidden parameter with a number. */
+struct HiddenFinder {
+    static constexpr bool READS = false;
+    int    before;                      // that many come before it
+    float *value = nullptr, lo = 0.0f, hi = 0.0f;
+    template <class S> void u8 (uint8_t, uint8_t, S) {}
+    template <class S> void i16(int16_t, int16_t, S) {}
+    template <class S> void i32(int32_t, int32_t, S) {}
+    template <class S> void f32(float, float, S)     {}
+    void hidden(float& now, float l, float h, float) { if (before-- == 0) { value = &now; lo = l; hi = h; } }
 };
 
 // Friend of the effects. head(): parameters an effect has once. item(): entry i of those it has several of; count() says
@@ -96,7 +112,11 @@ struct BlockParams {
         f.f32(c._gainAttackMs,  0.0f,   [&](float v)   { c.setGainAttack(v); });
         f.f32(c._gainReleaseMs, 0.0f,   [&](float v)   { c.setGainRelease(v); });
         f.f32(c._makeupDb,      0.0f,   [&](float v)   { c.setMakeup(v); });
+        f.hidden(c._maxGainDb, 0, 36, 36);
+        f.hidden(c._maxCutDb,  0, 96, 96);
+        f.hidden(c._glideMs,   1, 1000, 20);
     }
+    static void changed(Compander& c) { c.recalcCoeffs(); }
     // An item is a point of the curve. The level of the first one is in the head, too: that of older records.
     template <class F> static void item(F& f, Compander& c, int i) {
         CompanderKnee k = c._knees[i];
@@ -123,7 +143,10 @@ struct BlockParams {
         f.i32(e._fCut, 3000, [&](int32_t v) { e.setCutoffFreq(v); });
         f.i32(e._dry,  100,  [&](int32_t v) { e.setDry(v); });
         f.i32(e._wet,  30,   [&](int32_t v) { e.setWet(v); });
+        f.hidden(e._bassFreq,     50, 300, 250);
+        f.hidden(e._drivePercent, 10, 400, 90);
     }
+    static void changed(Exciter& e) { e.recalcCoeffs(); }
 
     // ── Dynamic Bass ──
     template <class F> static void head(F& f, DynamicBass& b) {
@@ -136,7 +159,16 @@ struct BlockParams {
         f.i32(b.getClipAttack(),      5,     [&](int32_t v) { b.setClipAttack(v); });
         f.i32(b.getClipRelease(),     200,   [&](int32_t v) { b.setClipRelease(v); });
         f.f32(b._lookaheadMs,         0.0f,  [&](float v)   { b.setLookahead(v); });
+        f.hidden(b._extraPercent, 0, 200, 90);
+        f.hidden(b._extraMaxDb,   0, 24, 9);
+        f.hidden(b._punchPercent, 0, 100, 35);
+        f.hidden(b._protectFreq,  20, 100, 35);
+        f.hidden(b._shelfSlope,   0.3f, 1, 1);
+        f.hidden(b._rmsMs,        1, 500, 20);
+        f.hidden(b._guardMs,      1, 2000, 40);
+        f.hidden(b._ceilingDb,    -24, 0, 0);
     }
+    static void changed(DynamicBass& b) { b.recalcFilters(); }
 
     // ── Bass Enhancer ──
     template <class F> static void head(F& f, BassEnhancer& b) {
@@ -146,7 +178,16 @@ struct BlockParams {
         f.i32(b.getHarmonics(), 100, [&](int32_t v) { b.setHarmonics(v); });
         f.i32(b.getCrossover(), 200, [&](int32_t v) { b.setCrossover(v); });
         f.i32(b.getBalance(),   50,  [&](int32_t v) { b.setBalance(v); });
+        f.hidden(b._gateDb,      -120, -40, -90);
+        f.hidden(b._startMs,     1, 2000, 40);
+        f.hidden(b._maxRaiseDb,  0, 24, 14);
+        f.hidden(b._harmDb,      -24, 12, 0);
+        f.hidden(b._risePercent, 10, 1000, 100);
+        f.hidden(b._fallPercent, 10, 1000, 100);
+        f.hidden(b._guardMs,     1, 2000, 40);
+        f.hidden(b._ceilingDb,   -24, 0, 0);
     }
+    static void changed(BassEnhancer& b) { b.design(); b.targets(); }
 
     // ── Dynamic EQ: an item is band i of the low EQ and of the high EQ ──
     template <class F> static void head(F& f, DynamicEQ& d) {
@@ -158,7 +199,9 @@ struct BlockParams {
         f.f32(d._lookaheadMs,    0.0f,  [&](float v)   { d.setLookahead(v); });
         pregain(f, d._eqLow);
         pregain(f, d._eqHigh);
+        f.hidden(d._rmsMs, 1, 500, 20);
     }
+    static void changed(DynamicEQ& d) { d.recalcCoeffs(); }
     template <class F> static void item(F& f, DynamicEQ& d, int i) { band(f, d._eqLow, i); band(f, d._eqHigh, i); }
     static int count(DynamicEQ& d) { const int a = usedBands(d._eqLow), b = usedBands(d._eqHigh); return a > b ? a : b; }
     static int room(DynamicEQ&)    { return MAX_EQ_BANDS; }
@@ -218,8 +261,9 @@ struct BlockParams {
     static int  count(IndexSelectableFilter& s) { return s._numPresets; }
     static int  room(IndexSelectableFilter&)    { return ISF_MAX_PRESETS; }
 
-    // Effects without items, and without anything to do before or after them
+    // Effects without items, without anything to do before or after them, and without hidden parameters
     template <class F> static void item(F&, DspModule&, int) {}
+    static void changed(DspModule&)    {}
     static int  count(DspModule&)      { return 0; }
     static int  room(DspModule&)       { return 0; }
     static void begin(DspModule&, int) {}
@@ -275,6 +319,7 @@ void applyBlock(DspModule& m, const uint8_t* rec, size_t len) {
     withType(m, [&](auto& b) {
         RecordReader h = { start, items };
         BlockParams::head(h, b);
+        BlockParams::changed(b);
         BlockParams::begin(b, (int)n);
         for (int i = 0; i < BlockParams::room(b); i++) {
             const bool there = (size_t)i < n && (size_t)(end - items) >= (i + 1) * size;
@@ -284,6 +329,27 @@ void applyBlock(DspModule& m, const uint8_t* rec, size_t len) {
         BlockParams::finish(b);
     });
     m.setEnabled(rec[2] & 1);
+}
+
+static HiddenFinder findHidden(DspModule& m, int number) {
+    HiddenFinder f = { number };
+    withType(m, [&](auto& b) { BlockParams::head(f, b); });
+    return f;
+}
+
+bool getHidden(DspModule& m, int number, float& value) {
+    const HiddenFinder f = findHidden(m, number);
+    if (!f.value) return false;
+    value = *f.value;
+    return true;
+}
+
+bool setHidden(DspModule& m, int number, float value) {
+    const HiddenFinder f = findHidden(m, number);
+    if (!f.value || value != value) return false;
+    *f.value = within(value, f.lo, f.hi);
+    withType(m, [](auto& b) { BlockParams::changed(b); });
+    return true;
 }
 
 void resetBlock(DspModule& m) {

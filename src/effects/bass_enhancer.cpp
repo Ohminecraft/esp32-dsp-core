@@ -16,9 +16,7 @@ static int32_t limited(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo :
 void BassEnhancer::init(int32_t sampleRate, int32_t numChannels) {
     DspModule::init(sampleRate, numChannels);
     const float fs = (float)sampleRate, chunks = fs / (float)CHUNK;
-    _guardCoef   = calc_envelope_coeff_f(fs, GUARD_MS);
     _averageCoef = calc_envelope_coeff_f(chunks, AVERAGE_MS);
-    _startCoef   = calc_envelope_coeff_f(chunks, START_MS);
     _raiseCoef   = calc_envelope_coeff_f(chunks, RAISE_MS);
     _changeCoef  = calc_envelope_coeff_f(chunks, CHANGE_MS);
     _meterCoef   = calc_envelope_coeff_f(chunks, METER_MS);
@@ -30,7 +28,7 @@ void BassEnhancer::init(int32_t sampleRate, int32_t numChannels) {
 void BassEnhancer::reset() {
     for (Biquad* f : { &_split, &_directHp, &_raisedHp }) f->reset();
     for (Channel& c : _ch) { c = Channel(); c.n = _maxN; }
-    _bass = _toBass; _high = _toHigh; _content = _toContent;
+    _bass = _toBass; _high = _toHigh; _note = _toNote; _even = _toEven;
     _raise = _awake = _average = _peak = 0.0f;
     _guard = 1.0f;
 }
@@ -52,7 +50,8 @@ void BassEnhancer::targets() {
     const float low = lowCorner(_highPassHz), x = low / 115.0f;
     _toBass    = (float)_balance * 0.02f;
     _toHigh    = 2.0f - _toBass;
-    _toContent = (float)_harmonics * 0.01f;
+    _toNote    = 1.0f - (float)_harmonics * 0.01f;
+    _toEven    = (float)_harmonics * 0.01f * HARM_GAIN * powf(10.0f, _harmDb / 20.0f);
     _reach     = powf(10.0f, (0.635f * (float)_strength - 55.1f) / 20.0f) * x * expf(1.0f - x);     // a little less for corners far from 115 Hz
 }
 
@@ -70,10 +69,16 @@ void BassEnhancer::design() {
     _highCoef  = onePole(high);
 
     const float ratio = low / high, chunks = fs / (float)CHUNK;
-    _maxRaise = MAX_RAISE * (1.0f + ratio) * (1.0f + ratio);
-    _maxN     = MAX_LEVELLING / low;
-    _riseStep = RISE / (low * chunks);
-    _fallStep = FALL * low / chunks;
+    _maxRaise = powf(10.0f, _maxRaiseDb / 20.0f) * (1.0f + ratio) * (1.0f + ratio);
+    _perKnee  = low / KNEE;
+    _riseStep = RISE * _risePercent * 0.01f / (low * chunks);
+    _fallStep = FALL * _fallPercent * 0.01f * low / chunks;
+
+    _silence   = powf(10.0f, _gateDb / 20.0f);
+    _maxN      = 1.0f / sqrtf(_silence);
+    _startCoef = calc_envelope_coeff_f(chunks, _startMs);
+    _guardCoef = calc_envelope_coeff_f(fs, _guardMs);
+    _ceiling   = HEADROOM_CEIL * powf(10.0f, _ceilingDb / 20.0f);
 
     // At the middle: high-pass at the lower corner and twice the low-pass at the upper one, against the high-pass at the upper one
     const float middle = sqrtf(low * high);
@@ -124,7 +129,7 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
         left.split = sl; right.split = sr;
     }
 
-    float raise = _raise, content = _content;
+    float raise = _raise, note = _note, square = _even;
     for (int from = 0; from < n; from += CHUNK) {
         const int to = from + CHUNK < n ? from + CHUNK : n;
 
@@ -139,18 +144,21 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
         const float peak = peakL > peakR ? peakL : peakR;
         _peak    = peak > _peak ? peak : _peak + _meterCoef * (peak - _peak);
         _average += _averageCoef * (sum * (0.5f * PER) - _average);
-        _awake   += _startCoef * ((_average > SILENCE ? 1.0f : 0.0f) - _awake);
+        _awake   += _startCoef * ((_average > _silence ? 1.0f : 0.0f) - _awake);
         if (_awake < 1e-4f) _awake = 0.0f;
 
         // Levelling. When it falls, the new value is in the equation for itself: stable at any level
         auto follow = [this](float now, float level) {
-            const float to = level * now * now > 1.0f ? (now + _fallStep) / (1.0f + _fallStep * level * now) : now + _riseStep;
+            const float part = now * _perKnee, speed = part > 1.0f ? part : 1.0f;
+            const float fall = _fallStep * speed;
+            const float to   = level * now * now > 1.0f ? (now + fall) / (1.0f + fall * level * now) : now + _riseStep * speed;
             return to < _maxN ? to : _maxN;
         };
         const float nextL = follow(left.n, peakL), nextR = follow(right.n, peakR);
         const float reached = _reach * (nextL < nextR ? nextL : nextR);         // the louder channel counts
         const float target  = _maxRaise * (reached < 1.0f ? reached : 1.0f) * _awake;
-        const float raiseStep = _raiseCoef * (target - raise) * PER, contentStep = _changeCoef * (_toContent - content) * PER;
+        const float raiseStep = _raiseCoef * (target - raise) * PER;
+        const float noteStep = _changeCoef * (_toNote - note) * PER, squareStep = _changeCoef * (_toEven - square) * PER;
         const float stepL = (nextL - left.n) * PER, stepR = (nextR - right.n) * PER;
 
         // Bass above the lower corner, and its square
@@ -177,9 +185,9 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
             float sl = left.square, tl = left.up1, ul = left.up2, sr = right.square, tr = right.up1, ur = right.up2;
             for (int i = from; i < to; i++) {
                 const float ql = evenL[i - from], qr = evenR[i - from];
-                raise += raiseStep; content += contentStep;
+                raise += raiseStep; note += noteStep; square += squareStep;
                 sl += low * (ql - sl);          sr += low * (qr - sr);
-                const float even = raise * content * HARM_GAIN, first = raise - raise * content;
+                const float even = raise * square, first = raise * note;
                 tl += high * (first * upL[i] + even * (ql - sl) - tl);
                 tr += high * (first * upR[i] + even * (qr - sr) - tr);
                 ul += high * (tl - ul);         ur += high * (tr - ur);
@@ -189,7 +197,7 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
             right.square = sr; right.up1 = tr; right.up2 = ur;
         }
     }
-    _raise = raise; _content = content;
+    _raise = raise; _note = note; _even = square;
 
     // The direct way begins at the upper corner
     {
@@ -207,7 +215,7 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
 
     // What is raised never takes the sum above full scale, or above what the balance makes of it. Both channels get the same: the
     // image does not move. Below the crossover the bass is turned round against the high part, as the crossover needs it.
-    const float most = _toBass > _toHigh ? _toBass : _toHigh, rail = HEADROOM_CEIL * (most > 1.0f ? most : 1.0f);
+    const float most = _toBass > _toHigh ? _toBass : _toHigh, rail = _ceiling * (most > 1.0f ? most : 1.0f);
     float guard = _guard, bass = _bass, high = _high;
     for (int from = 0; from < n; from += CHUNK) {
         const int   to = from + CHUNK < n ? from + CHUNK : n;

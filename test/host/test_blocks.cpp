@@ -78,6 +78,10 @@ static std::vector<Edit> edits(uint8_t type) {
             break;
     }
     if (filters(type)) e.push_back([](DspModule& m) { m.setFilterForm(FILTER_SVF); });
+    DspModule* fresh = createBlock(type, 0x20, RATE);
+    float neutral;
+    for (int i = 0; getHidden(*fresh, i, neutral); i++) e.push_back([i, neutral](DspModule& m) { setHidden(m, i, 0.75f * neutral - 0.5f); });
+    destroyBlock(fresh);
     return e;
 }
 
@@ -252,6 +256,105 @@ static void factory() {
     check(!touched, "menu volume and the mute of the main gains are left alone", touched);
 }
 
+// ── Parameters that only the CLI shows ──
+/** Gain for a sine, dB: what comes out at `out` Hz (0 = the same frequency). The loudest sample goes to `peak`. */
+static double gain(DspModule& m, double hz, double db, double out = 0, float* peak = nullptr) {
+    static float x[2 * N];
+    m.setScratchpad(&g_pad); m.enable(); m.reset();
+    if (!out) out = hz;
+    const double a = pow(10, db / 20);
+    double re = 0, im = 0; long t = 0;
+    for (; t < 3 * RATE; t += N) {                              // measured over the last second
+        for (int i = 0; i < N; i++) x[2 * i] = x[2 * i + 1] = (float)(a * sin(2 * M_PI * hz * (t + i) / RATE));
+        m.process(x, N);
+        for (int i = 0; i < N; i++) {
+            if (peak) *peak = std::max(*peak, fabsf(x[2 * i]));
+            if (t + i < 2 * RATE || t + i >= 3 * RATE) continue;
+            re += x[2 * i] * cos(2 * M_PI * out * (t + i) / RATE); im += x[2 * i] * sin(2 * M_PI * out * (t + i) / RATE);
+        }
+    }
+    return 20 * log10(hypot(re, im) * 2 / RATE / a + 1e-12);
+}
+
+struct Hidden { uint8_t type; int number; float neutral, lo, hi; const char* name; };
+static const Hidden HIDDEN[] = {
+    { BLOCK_COMPANDER, 0, 36, 0, 36, "largest gain of the curve" }, { BLOCK_COMPANDER, 1, 96, 0, 96, "largest reduction of the curve" }, { BLOCK_COMPANDER, 2, 20, 1, 1000, "time of a glide" },
+    { BLOCK_EXCITER, 0, 250, 50, 300, "corner of the bass" }, { BLOCK_EXCITER, 1, 90, 10, 400, "drive" },
+    { BLOCK_DYNAMIC_BASS, 0, 90, 0, 200, "quiet zone, part of the boost" }, { BLOCK_DYNAMIC_BASS, 1, 9, 0, 24, "quiet zone, at most" }, { BLOCK_DYNAMIC_BASS, 2, 35, 0, 100, "punch" },
+    { BLOCK_DYNAMIC_BASS, 3, 35, 20, 100, "frequency of the protection" }, { BLOCK_DYNAMIC_BASS, 4, 1, 0.3f, 1, "slope of the shelf" }, { BLOCK_DYNAMIC_BASS, 5, 20, 1, 500, "RMS time" },
+    { BLOCK_DYNAMIC_BASS, 6, 40, 1, 2000, "release of the guard" }, { BLOCK_DYNAMIC_BASS, 7, 0, -24, 0, "ceiling" },
+    { BLOCK_DYNAMIC_EQ, 0, 20, 1, 500, "RMS time" },
+    { BLOCK_BASS_ENHANCER, 0, -90, -120, -40, "gate" }, { BLOCK_BASS_ENHANCER, 1, 40, 1, 2000, "fade after a pause" }, { BLOCK_BASS_ENHANCER, 2, 14, 0, 24, "largest raise" },
+    { BLOCK_BASS_ENHANCER, 3, 0, -24, 12, "level of the harmonics" }, { BLOCK_BASS_ENHANCER, 4, 100, 10, 1000, "levelling, up" }, { BLOCK_BASS_ENHANCER, 5, 100, 10, 1000, "levelling, down" },
+    { BLOCK_BASS_ENHANCER, 6, 40, 1, 2000, "release of the guard" }, { BLOCK_BASS_ENHANCER, 7, 0, -24, 0, "ceiling" },
+};
+static void hidden() {
+    int listed = 0, limits = 0, refused = 0, heard = 0;
+    for (const Hidden& h : HIDDEN) {
+        DspModule *a = make(h.type), *b = make(h.type);
+        const auto value = [&] { float v = NAN; getHidden(*b, h.number, v); return v; };
+        listed += value() == h.neutral;
+        limits += setHidden(*b, h.number, -1e9f) && value() == h.lo && setHidden(*b, h.number, 1e9f) && value() == h.hi && setHidden(*b, h.number, h.neutral) && value() == h.neutral;
+        refused += !setHidden(*b, h.number, NAN) && value() == h.neutral;
+        // Settings with which every one of them has something to do, and one end of its range against the neutral value
+        for (DspModule* m : { a, b }) {
+            for (const Edit& e : edits(h.type)) e(*m);
+            if (h.type == BLOCK_COMPANDER) { Compander& c = static_cast<Compander&>(*m); for (int k = 1; k < 5; k++) c.setKnee(k, false, 0, 0, 0); c.setMakeup(0); c.setKnee(0, true, -20, 0, 0); c.setRatioBelow(500); c.setRatioAbove(1000); c.setPregain(4096); }
+            if (h.type == BLOCK_BASS_ENHANCER) { BassEnhancer& e = static_cast<BassEnhancer&>(*m); e.setStrength(100); e.setHighPass(60); }
+            for (const Hidden& o : HIDDEN) if (o.type == h.type) setHidden(*m, o.number, o.neutral);
+            if (h.type == BLOCK_BASS_ENHANCER && h.number == 6) setHidden(*m, 7, -12);        // the guard has something to do
+            m->enable();
+        }
+        if (!sameSound(*a, *b)) continue;
+        setHidden(*b, h.number, h.neutral == h.hi || (h.type == BLOCK_BASS_ENHANCER && h.number == 2) || (h.type == BLOCK_DYNAMIC_BASS && h.number == 1) ? h.lo : h.hi);
+        bool other = !sameSound(*a, *b);
+        if (h.type == BLOCK_COMPANDER && h.number == 2) {           // only after a change
+            static float x[2 * N], y[2 * N];
+            for (int i = 0; i < 2 * N; i++) x[i] = y[i] = 0.1f;
+            static_cast<Compander*>(a)->glideFrom(-20); static_cast<Compander*>(b)->glideFrom(-20);
+            a->process(x, N); b->process(y, N); other = !other && memcmp(x, y, sizeof(x));
+        }
+        if (other) heard++; else printf("      type %d, %s: does nothing\n", h.type, h.name);
+        destroyBlock(a); destroyBlock(b);
+    }
+    const int all = sizeof(HIDDEN) / sizeof(Hidden);
+    int more = 0; float v;
+    for (uint8_t type : TYPES) { DspModule* m = make(type); int n = 0; while (getHidden(*m, n, v)) n++; for (const Hidden& h : HIDDEN) n -= h.type == type; more += n != 0 || setHidden(*m, 200, 1) || setHidden(*m, -1, 1); }
+    check(listed == all && !more, "hidden parameters: these and no others, with their neutral values", listed);
+    check(limits == all && refused == all, "hidden parameters: limited to their range", limits);
+    check(heard == all, "hidden parameters: each one changes the sound", heard);
+
+    // What they do
+    const auto change = [](uint8_t type, int number, float to, std::vector<Edit> e, auto measure) {
+        DspModule* m = make(type); for (const Edit& f : e) f(*m);
+        const double was = measure(*m); setHidden(*m, number, to); const double is = measure(*m) - was; destroyBlock(m); return is;
+    };
+    const auto near = [](double is, double want, double off, const char* name) { check(fabs(is - want) <= off, name, (int)lround(is * 100)); };
+    const auto sine = [](double hz, double db, double out = 0) { return [=](DspModule& m) { return gain(m, hz, db, out); }; };
+    const std::vector<Edit> COMP = { EDIT(Compander, b.setThreshold(-40)), EDIT(Compander, b.setRatioAbove(100000)), EDIT(Compander, b.setRatioBelow(500)), EDIT(Compander, b.setAttackTime(0.01f)), EDIT(Compander, b.setReleaseTime(5000)) };
+    near(change(BLOCK_COMPANDER, 1, 10, COMP, sine(1000, -10)), 20, 0.4, "compander: reduction limited to 10 dB instead of 30, 0.01 dB");
+    near(change(BLOCK_COMPANDER, 0, 6, COMP, sine(1000, -70)), -18, 0.4, "compander: gain limited to 6 dB instead of 24");
+    near(change(BLOCK_EXCITER, 1, 180, { EDIT(Exciter, b.setCutoffFreq(500)), EDIT(Exciter, b.setWet(100)) }, sine(8000, -50)), 20 * log10((1 + 1.5 * 1.8) / (1 + 1.5 * 0.9)), 0.1, "exciter: twice the drive");
+    const std::vector<Edit> BASS = { EDIT(DynamicBass, b.setCutoffFreq(100)), EDIT(DynamicBass, b.setGainBoost(1000)) }, LOUD = { EDIT(DynamicBass, b.setCutoffFreq(100)), EDIT(DynamicBass, b.setBoostFullThreshold(-6000)), EDIT(DynamicBass, b.setNeutralThreshold(-5500)), EDIT(DynamicBass, b.setClipFullThreshold(-5000)), EDIT(DynamicBass, b.setGainBoost(1000)) };
+    const std::vector<Edit> PUNCH = { BASS[0], BASS[1], EDIT(DynamicBass, b.setEnhanced(true)) };
+    near(change(BLOCK_DYNAMIC_BASS, 0, 30, BASS, sine(60, -50)), -6, 0.1, "dynamic bass: quiet zone 30 % of the boost instead of 90");
+    near(change(BLOCK_DYNAMIC_BASS, 1, 4, BASS, sine(60, -50)), -5, 0.1, "dynamic bass: quiet zone at most 4 dB instead of 9");
+    near(change(BLOCK_DYNAMIC_BASS, 2, 100, PUNCH, sine(100, -50)), 6.5, 0.1, "dynamic bass: punch 100 % of the boost instead of 35");
+    { const double at35 = change(BLOCK_DYNAMIC_BASS, 3, 80, LOUD, sine(35, -30)), at80 = change(BLOCK_DYNAMIC_BASS, 3, 80, LOUD, sine(80, -30)); check(at35 > 2 && at80 < -2, "dynamic bass: the protection moves up from 35 to 80 Hz", (int)lround(at80 * 100)); }
+    near(change(BLOCK_BASS_ENHANCER, 3, -6, {}, sine(80, -50, 160)), -6, 0.05, "bass enhancer: harmonics 6 dB lower");
+    near(change(BLOCK_BASS_ENHANCER, 2, 8, {}, sine(80, -50, 160)), -6, 0.05, "bass enhancer: raised by 6 dB less");
+    { const auto quiet = [&](float gate) { DspModule* m = make(BLOCK_BASS_ENHANCER); setHidden(*m, 0, gate); const double a = gain(*m, 80, -62, 160), b = gain(*m, 80, -70, 160); return a > 0 && b < -40; };
+      check(quiet(-70) && !quiet(-90), "bass enhancer: another gate"); }
+    for (uint8_t type : { BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER }) {
+        DspModule* m = make(type);
+        if (type == BLOCK_DYNAMIC_BASS) static_cast<DynamicBass*>(m)->setGainBoost(1500); else static_cast<BassEnhancer*>(m)->setStrength(100);
+        float before = 0, after = 0; gain(*m, 70, -8, 0, &before); setHidden(*m, 7, -6); gain(*m, 70, -8, 0, &after);
+        check(before > 0.9f && before <= 0.9951f && after > 0.45f && after <= 0.4988f, type == BLOCK_DYNAMIC_BASS ? "dynamic bass: nothing raised above a ceiling of -6 dB, 0.001" : "bass enhancer: nothing raised above a ceiling of -6 dB, 0.001", (int)lround(after * 1000));
+    }
+    // init() for another sample rate keeps them, as it keeps the lookahead
+    DspModule* m = make(BLOCK_BASS_ENHANCER); setHidden(*m, 0, -70); m->init(48000, 2); getHidden(*m, 0, v); check(v == -70, "hidden parameters: kept at a new sample rate", (int)v);
+}
+
 // Biquad or state-variable filters: another calculation of the same sound, and a change while it plays is not heard
 static void forms() {
     int has = 0, bits = 0, back = 0; float apart = 0, click = 0;
@@ -309,6 +412,7 @@ static void forms() {
 int main() {
     heap();
     records();
+    hidden();
     forms();
     factory();
     return fails ? 1 : 0;
