@@ -16,7 +16,7 @@ import { CMD, MODULE, buildFrame } from './protocol.js';
 
 export const graphCore = (() => {
 const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84 };
-const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13 };      // 6 was Virtual Bass
+const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, CROSSOVER: 15 };      // 6 was Virtual Bass
 const PLAIN = 2, WITH_LABELS = 3, FRAME_DATA = 60;      // versions of the transfer format
 const STEREO_SUB = 1;                                   // its flag: a sub path without a Mono block is meant to be stereo
 const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63, MAX_LABEL = 32;      // MAX_LABEL: bytes
@@ -37,7 +37,8 @@ const BUILT_IN = {
 const TYPES = {
     __proto__: null, gain: [TYPE.VOLUME, 1], eq: [TYPE.EQ, 3], comp: [TYPE.COMPANDER, 2], exciter: [TYPE.EXCITER, 2], dynbass: [TYPE.DYNAMIC_BASS, 2],
     dyneq: [TYPE.DYNAMIC_EQ, 2], isf: [TYPE.ISF, 3], lreq: [TYPE.LEFTRIGHT_EQ, 2], drc: [TYPE.DRC, 2],
-    bassenh: [TYPE.BASS_ENHANCER, 1], dcblock: [TYPE.DC_BLOCKER, 1], limiter: [TYPE.LIMITER, 1], mix: [KIND.MIXER, 1], mono: [KIND.MONO, 2]
+    bassenh: [TYPE.BASS_ENHANCER, 1], dcblock: [TYPE.DC_BLOCKER, 1], limiter: [TYPE.LIMITER, 1], delay: [TYPE.DELAY, 1], xover: [TYPE.CROSSOVER, 1],
+    mix: [KIND.MIXER, 1], mono: [KIND.MONO, 2]
 };
 const PORTS = { __proto__: null, in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB };
 const ALIASES = { __proto__: null, 'sub.isf': 'isf2', input: 'in', output: 'out' };

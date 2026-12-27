@@ -131,8 +131,9 @@ function ofGraph(model, g, file = {}) {
     return out;
 }
 
-/** Do they take the highs away: an EQ that is on, with a low-pass that is on? */
+/** Do they take the highs away: an EQ that is on, with a low-pass that is on, or a crossover? */
 function hasLowPass(settings) {
+    if (settings?.slope !== undefined) return settings.enable !== 0 && settings.type === 0;
     const sides = settings?.left ? [settings.left, settings.right ?? {}] : [settings ?? {}];
     return settings?.enable !== 0 && sides.every(e => Object.values(e).some(b => b.enabled && LOW_PASS.includes(b.type)));
 }
@@ -142,7 +143,7 @@ function hasLowPass(settings) {
 function shiftsPhase(n, settings) {
     if (!settings?.enable) return false;
     if (n.kind === TYPE.EQ || n.kind === TYPE.LEFTRIGHT_EQ) return [settings, settings.left, settings.right].some(bandOn);
-    return n.kind === TYPE.DRC ? settings.mode > 0 : [TYPE.DYNAMIC_EQ, TYPE.ISF, TYPE.DYNAMIC_BASS, TYPE.BASS_ENHANCER].includes(n.kind);
+    return n.kind === TYPE.DRC ? settings.mode > 0 : [TYPE.DYNAMIC_EQ, TYPE.ISF, TYPE.DYNAMIC_BASS, TYPE.BASS_ENHANCER, TYPE.CROSSOVER].includes(n.kind);
 }
 const bandOn = (eq) => Object.values(eq ?? {}).some(b => b?.enabled);
 

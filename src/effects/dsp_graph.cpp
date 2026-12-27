@@ -38,7 +38,7 @@ static bool blockExists(uint8_t id, uint8_t type, bool sub) {
 static bool canBeLate(uint8_t type) {
     switch (type) {
         case BLOCK_VOLUME: case BLOCK_EQ: case BLOCK_EXCITER: case BLOCK_LEFTRIGHT_EQ: case BLOCK_BASS_ENHANCER:
-        case BLOCK_DC_BLOCKER: return false;
+        case BLOCK_DC_BLOCKER: case BLOCK_DELAY: case BLOCK_CROSSOVER: return false;
         default: return isModule(type);
     }
 }

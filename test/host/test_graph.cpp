@@ -440,6 +440,8 @@ static void testDelays() {
       expect(a, GRAPH_ERR_BUFFERS, 0xFF, "delays: more lines than there are are refused"); }
     { Base a; a.wire(a.pre, a.post); a.plainSub(); const uint8_t l = a.between(a.post, a.out, BLOCK_LIMITER); d[MODULE_ID_COMPANDER] = d[MODULE_ID_DRC] = 0; d[l] = 198;
       GraphDelays is; check(build(a.g).err == GRAPH_OK && plan(a.g, d, is) && is.sub == 198 && is.total == 198, "delays: the sub waits for the limiter behind Post Gain"); d[l] = 0; }
+    { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER); a.wire(a.pre, m, 0); a.wire(a.moreAfter(a.moreAfter(a.pre, BLOCK_DELAY), BLOCK_CROSSOVER), m, 1); a.wire(m, a.post);
+      check(build(a.g).err == GRAPH_OK && prog.nLines == 0, "delays: a Delay or a Crossover in a branch is no reason for the other one to wait"); }
     int seen = 0, wrong = 0, lines = 0;
     for (int n = 0; n < 5000; n++) {
         const DspGraph g = randomGraph();

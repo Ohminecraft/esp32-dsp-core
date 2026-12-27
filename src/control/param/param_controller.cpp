@@ -611,6 +611,16 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 2, l.getLookahead());
             break;
         }
+        case BLOCK_DELAY:
+            for (uint8_t ch = 0; ch < 2; ch++) sendParam(id, ch, static_cast<const Delay&>(*m).getDelay(ch));
+            break;
+        case BLOCK_CROSSOVER: {
+            const Crossover& c = static_cast<const Crossover&>(*m);
+            sendParam(id, 0, (float)c.getType());
+            sendParam(id, 1, (float)c.getSlope());
+            sendParam(id, 2, (float)c.getFreq());
+            break;
+        }
         case BLOCK_DRC: {
             const DRC& d = static_cast<const DRC&>(*m);
             sendParam(id, 0, (float)d._mode);
@@ -1028,6 +1038,18 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
                 case 0: l.setCeiling(fValue);   break; // dBTP
                 case 1: l.setRelease(fValue);   break; // ms
                 case 2: l.setLookahead(fValue); break; // ms
+            }
+            break;
+        }
+        case BLOCK_DELAY:
+            if (paramId < 2) static_cast<Delay&>(*m).setDelay(paramId, fValue);   // ms, left and right
+            break;
+        case BLOCK_CROSSOVER: {
+            Crossover& c = static_cast<Crossover&>(*m);
+            switch (paramId) {
+                case 0: c.setType(iValue);  break; // 0 low-pass, 1 high-pass
+                case 1: c.setSlope(iValue); break; // 0 = 24, 1 = 48 dB per octave
+                case 2: c.setFreq(iValue);  break; // Hz
             }
             break;
         }

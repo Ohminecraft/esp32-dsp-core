@@ -259,6 +259,36 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - With a limiter only on the sub path, the sub comes later than the speakers by its lookahead. With one of the same lookahead on both, they are in time.
 - It protects the DAC and the amplifier input from clipping. It does not know the speaker: for one that must get less, lower the ceiling.
 
+### Crossover
+
+`xover1`, only as an added block. One side of a Linkwitz-Riley crossover. Put one with `lp` into the path of the sub and one with `hp` into the main path, with the same frequency and slope: together they give the level that went in, and both are in phase.
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Type | `type` | `lp` low-pass, `hp` high-pass | `lp` |
+| Slope | `slope` | `lr4` 24 dB, `lr8` 48 dB per octave | `lr4` |
+| Frequency | `freq` | 20 to 20000 Hz | 80 |
+
+- At the frequency each side is 6 dB down.
+- The factory EQ of the sub has a low pass at 80 Hz already. Switch it off when a Crossover takes its place, two in a row are too much.
+- The high-pass has to come behind the block where the sub leaves the main path, otherwise the sub loses its bass as well.
+- `lr8` separates more sharply, but shifts the phase twice as much. Start with `lr4`.
+- Another type, slope, or a frequency far away is faded over in two blocks of samples, about 5 to 11 ms.
+
+### Delay
+
+`delay1`, only as an added block. Brings speakers in time that are not equally far away from the listener.
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Left | `left` | 0 to 20 ms | 0 |
+| Right | `right` | 0 to 20 ms | 0 |
+
+- 1 ms is 34 cm. The speaker that is nearer gets the delay: distance in cm / 34 = ms.
+- It works in whole samples: 0.02 ms at 48 kHz, 0.01 ms at 96 kHz.
+- Speakers too early against the sub: Delay in the main path, behind the block where the sub leaves it. Sub too early: Delay in the path of the sub.
+- The device makes up for the lookahead of effects by itself. It leaves this delay alone, also in front of a Mixer.
+
 ### Hidden parameters
 
 Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<name>`; the panels do not show them. They belong to the block like all the others: presets and exported files keep them.
@@ -266,7 +296,7 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 - `help bassenh1` lists them with range and factory value, `get bassenh1.adv` shows all of them, and `get bassenh1` those that are not at the factory value.
 - `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
 - `set bassenh1.adv factory` puts all of a block back, `set bassenh1.adv.gate factory` a single one.
-- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, DRC, DC Blocker, Limiter, Gain and Mixer have none.
+- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, DRC, DC Blocker, Limiter, Crossover, Delay, Gain and Mixer have none.
 
 | Block | `adv.` | Range | Factory | What it does |
 |---|---|---|---|---|
@@ -409,6 +439,27 @@ Chỉ có dạng khối thêm vào (`limiter1`). Tín hiệu ra không bao giờ
 - Đổi Lookahead hoặc bật khối làm tiếng ngắt vài ms.
 - Nếu chỉ đường sub có Limiter thì sub trễ hơn loa chính đúng bằng Lookahead. Đặt cùng Lookahead cho cả hai đường thì chúng khớp nhau.
 - Khối bảo vệ DAC và ngõ vào ampli khỏi bị cắt đỉnh. Nó không biết loa chịu được bao nhiêu: loa yếu hơn thì hạ Ceiling.
+
+### [Crossover](#crossover)
+
+Chỉ có dạng khối thêm vào (`xover1`). Đây là một phía của bộ chia tần Linkwitz-Riley. Đặt một khối `lp` trên đường sub và một khối `hp` trên đường chính, cùng tần số và cùng độ dốc: hai đường cộng lại đúng bằng mức ban đầu và cùng pha với nhau.
+
+- Type (`type`): `lp` low-pass hoặc `hp` high-pass. Slope (`slope`): `lr4` 24 dB hoặc `lr8` 48 dB mỗi octave. Frequency (`freq`): 20 đến 20000 Hz. Xuất xưởng: `lp`, `lr4`, 80 Hz.
+- Tại tần số cắt mỗi bên giảm 6 dB.
+- EQ sub xuất xưởng đã có sẵn low pass 80 Hz. Khi dùng Crossover thay thế thì tắt EQ đó đi, hai bộ nối tiếp là quá nhiều.
+- Khối high-pass phải nằm sau chỗ đường sub rẽ ra, nếu không sub cũng mất bass.
+- `lr8` tách hai dải gọn hơn nhưng xoay pha gấp đôi. Nên bắt đầu với `lr4`.
+- Đổi Type, Slope hoặc nhảy tần số xa thì khối fade qua trong hai block mẫu, khoảng 5 đến 11 ms.
+
+### [Delay](#delay)
+
+Chỉ có dạng khối thêm vào (`delay1`). Dùng để căn thời gian giữa các loa có khoảng cách tới người nghe khác nhau.
+
+- Left (`left`), Right (`right`): 0 đến 20 ms, xuất xưởng 0.
+- 1 ms ứng với 34 cm. Loa ở gần hơn thì được làm trễ: khoảng cách chênh lệch (cm) / 34 = ms.
+- Độ trễ tính theo mẫu nguyên: 0.02 ms ở 48 kHz, 0.01 ms ở 96 kHz.
+- Loa chính đến sớm hơn sub: đặt Delay trên đường chính, sau chỗ đường sub rẽ ra. Sub đến sớm hơn: đặt Delay trên đường sub.
+- Thiết bị tự bù lookahead của các hiệu ứng, nhưng không bù độ trễ của khối này, kể cả trước Mixer.
 
 ### [Thông số ẩn](#hidden-parameters)
 

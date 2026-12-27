@@ -111,7 +111,7 @@ async function everyParameter(name, title) {
     check(all.length >= 2 && !bad.length, `${title}: ${all.length} parameters`, bad);
 }
 await run('graph factory');
-const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1', dcblock: 'dcblock1', limiter: 'limiter1' };
+const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1', dcblock: 'dcblock1', limiter: 'limiter1', delay: 'delay1', xover: 'xover1' };
 o = await run(...Object.keys(TYPES).map(t => `graph add ${t} before drc`), 'graph apply');
 check(has(o, 'ok', 'lreq > ' + Object.values(TYPES).join(' > ') + ' > drc'), 'one of every type', o);
 for (const [t, name] of Object.entries(TYPES)) await everyParameter(name, `new ${t}`);

@@ -177,6 +177,22 @@ static void limiter() {
     send(CMD_SET_GRAPH);
 }
 
+// ── Delay and Crossover ──
+static void speakers() {
+    const uint8_t d = 0x55, x = 0x56;
+    edit([](DspGraph& g) { insert(g, d, BLOCK_DELAY, MODULE_ID_EQ_DSP_2); insert(g, x, BLOCK_CROSSOVER, MODULE_ID_EQ_DSP_2); });
+    const auto told = [](uint8_t id) { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float n; memcpy(&n, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM) v.push_back(n); } return v; };
+    check(told(d) == std::vector<float>{ 0, 0 } && told(x) == std::vector<float>{ 0, 0, 80, 0 }, "delay and crossover: new ones, as they are reported");
+    int taken = 0; const auto set = [&](uint8_t id, uint8_t p, float v) { taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ v }))) == Bytes{ 0 }; };
+    set(d, 0, 1.25f); set(d, 1, 3.5f); set(x, 0, 1); set(x, 1, 1); set(x, 2, 2500); set(x, PARAM_FILTER_FORM, 1);
+    check(taken == 6 && told(d) == std::vector<float>{ 1.25f, 3.5f } && told(x) == std::vector<float>{ 1, 1, 2500, 1 }, "delay and crossover: every parameter", taken);
+    for (uint8_t p = 0; p < 3; p++) { param(d, p, 9999); param(x, p, 99999); }
+    const bool most = told(d) == std::vector<float>{ 20, 20 } && told(x) == std::vector<float>{ 1, 1, 20000, 1 };
+    for (uint8_t p = 0; p < 3; p++) { param(d, p, -9999); param(x, p, -9999); }
+    check(most && told(d) == std::vector<float>{ 0, 0 } && told(x) == std::vector<float>{ 0, 0, 20, 1 }, "delay and crossover: the largest and the smallest values");
+    send(CMD_SET_GRAPH);
+}
+
 // ── The rest of the Compander: the times of the level and the gain, and the points of its curve ──
 static void curve() {
     struct Value { uint8_t id; float set, is; };
@@ -382,5 +398,6 @@ int main() {
     bassEnhancer();
     dcBlocker();
     limiter();
+    speakers();
     return fails ? 1 : 0;
 }

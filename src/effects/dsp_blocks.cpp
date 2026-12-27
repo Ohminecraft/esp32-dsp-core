@@ -201,6 +201,19 @@ struct BlockParams {
         f.f32(l.getLookahead(), 2.0f,   [&](float v) { l.setLookahead(v); });
     }
 
+    // ── Delay ──
+    template <class F> static void head(F& f, Delay& d) {
+        f.f32(d.getDelay(0), 0.0f, [&](float v) { d.setDelay(0, v); });
+        f.f32(d.getDelay(1), 0.0f, [&](float v) { d.setDelay(1, v); });
+    }
+
+    // ── Crossover ──
+    template <class F> static void head(F& f, Crossover& c) {
+        f.u8 ((uint8_t)c.getType(),  0, [&](uint8_t v) { c.setType(v); });
+        f.u8 ((uint8_t)c.getSlope(), 0, [&](uint8_t v) { c.setSlope(v); });
+        f.i32(c.getFreq(),          80, [&](int32_t v) { c.setFreq(v); });
+    }
+
     // ── Dynamic EQ: an item is band i of the low EQ and of the high EQ ──
     template <class F> static void head(F& f, DynamicEQ& d) {
         f.i32(d._lowThreshDb,    -4000, [&](int32_t v) { d.setLowEnergyThreshold(v); });
@@ -298,6 +311,8 @@ template <class F> static bool withType(DspModule& m, F f) {
         case BLOCK_BASS_ENHANCER: f(static_cast<BassEnhancer&>(m));         return true;
         case BLOCK_DC_BLOCKER:   f(static_cast<DcBlocker&>(m));             return true;
         case BLOCK_LIMITER:      f(static_cast<Limiter&>(m));               return true;
+        case BLOCK_DELAY:        f(static_cast<Delay&>(m));                 return true;
+        case BLOCK_CROSSOVER:    f(static_cast<Crossover&>(m));             return true;
         default:                 return false;
     }
 }
@@ -442,6 +457,8 @@ DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate) {
         case BLOCK_BASS_ENHANCER: m = make<BassEnhancer>(id, sampleRate);         break;
         case BLOCK_DC_BLOCKER:   m = make<DcBlocker>(id, sampleRate);             break;
         case BLOCK_LIMITER:      m = make<Limiter>(id, sampleRate);               break;
+        case BLOCK_DELAY:        m = make<Delay>(id, sampleRate);                 break;
+        case BLOCK_CROSSOVER:    m = make<Crossover>(id, sampleRate);             break;
     }
     if (!m) return nullptr;
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < BLOCK_HEAP_RESERVE) { destroyBlock(m); return nullptr; }

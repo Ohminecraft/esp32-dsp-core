@@ -35,7 +35,7 @@ static void isfPreset(IndexSelectableFilter& f, int i, float threshold, float pr
 
 // The effects that have filters
 static bool filters(uint8_t type) {
-    for (uint8_t t : { BLOCK_EQ, BLOCK_EXCITER, BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER, BLOCK_DYNAMIC_EQ, BLOCK_ISF, BLOCK_LEFTRIGHT_EQ, BLOCK_DRC }) if (t == type) return true;
+    for (uint8_t t : { BLOCK_EQ, BLOCK_EXCITER, BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER, BLOCK_DYNAMIC_EQ, BLOCK_ISF, BLOCK_LEFTRIGHT_EQ, BLOCK_DRC, BLOCK_CROSSOVER }) if (t == type) return true;
     return false;
 }
 
@@ -58,6 +58,8 @@ static std::vector<Edit> edits(uint8_t type) {
         case BLOCK_BASS_ENHANCER: e = { EDIT(BassEnhancer, b.setStrength(83)), EDIT(BassEnhancer, b.setLowPass(130)), EDIT(BassEnhancer, b.setHighPass(35)), EDIT(BassEnhancer, b.setHarmonics(40)),
                                            EDIT(BassEnhancer, b.setCrossover(170)), EDIT(BassEnhancer, b.setBalance(62)) }; break;
         case BLOCK_DC_BLOCKER: e = { EDIT(DcBlocker, b.setFreq(12.5f)) }; break;
+        case BLOCK_DELAY: e = { EDIT(Delay, b.setDelay(0, 1.37f)), EDIT(Delay, b.setDelay(1, 7.5f)) }; break;
+        case BLOCK_CROSSOVER: e = { EDIT(Crossover, b.setType(1)), EDIT(Crossover, b.setSlope(1)), EDIT(Crossover, b.setFreq(230)) }; break;
         case BLOCK_LIMITER: e = { EDIT(Limiter, b.setCeiling(-7.5f)), EDIT(Limiter, b.setRelease(33.5f)), EDIT(Limiter, b.setLookahead(0.75f)) }; break;
         case BLOCK_DYNAMIC_EQ: e = { EDIT(DynamicEQ, b.setLowEnergyThreshold(-4500)), EDIT(DynamicEQ, b.setNormalEnergyThreshold(-2500)), EDIT(DynamicEQ, b.setHighEnergyThreshold(-900)), EDIT(DynamicEQ, b.setAttackTime(21)),
                                      EDIT(DynamicEQ, b.setReleaseTime(310)), EDIT(DynamicEQ, b.setLookahead(1.25f)), EDIT(DynamicEQ, b.getEqLow().setPregain(300)), EDIT(DynamicEQ, b.getEqHigh().setPregain(-300)),
@@ -127,6 +129,8 @@ static DspModule* builtin(uint8_t type, uint8_t id) {
         case BLOCK_BASS_ENHANCER: return builtin<BassEnhancer>(id);
         case BLOCK_DC_BLOCKER:   return builtin<DcBlocker>(id);
         case BLOCK_LIMITER:      return builtin<Limiter>(id);
+        case BLOCK_DELAY:        return builtin<Delay>(id);
+        case BLOCK_CROSSOVER:    return builtin<Crossover>(id);
         default:                 return builtin<DRC>(id);
     }
 }

@@ -46,7 +46,9 @@ const PLAIN = {
         [0, 'Effect strength', 0, 100, 1, '%'], [1, 'Low-pass corner', 40, 400, 1, 'Hz'], [2, 'High-pass corner', 20, 200, 1, 'Hz'],
         [3, 'Harmonic content', 0, 100, 1, '%'], [4, 'Crossover', 40, 500, 1, 'Hz'], [5, 'Mixing balance', 0, 100, 1, '%']],
     [TYPE.DC_BLOCKER]: [[0, 'Cutoff', 1, 20, 0.1, 'Hz']],
-    [TYPE.LIMITER]: [[0, 'Ceiling', -24, 0, 0.1, 'dBTP'], [1, 'Release', 10, 2000, 1, 'ms'], [2, 'Lookahead', 0.5, 5, 0.1, 'ms']]
+    [TYPE.LIMITER]: [[0, 'Ceiling', -24, 0, 0.1, 'dBTP'], [1, 'Release', 10, 2000, 1, 'ms'], [2, 'Lookahead', 0.5, 5, 0.1, 'ms']],
+    [TYPE.DELAY]: [[0, 'Left', 0, 20, 0.01, 'ms'], [1, 'Right', 0, 20, 0.01, 'ms']],
+    [TYPE.CROSSOVER]: [[2, 'Frequency', 20, 20000, 1, 'Hz', 1, 20]]
 };
 const volumeParams = (id) => id === MODULE.SUB_GAIN ? [...GAIN, [2, 'Phase invert']]
                            : [...GAIN, [2, 'Mono'], ...(graphCore.isAdded(id) ? [[3, 'Phase invert']] : [])];
@@ -353,6 +355,14 @@ function limiterPanel(body, ctx) {
     return { meter(d) { level(leToFloat(d, 0), []); cut([leToFloat(d, 4)]); } };
 }
 
+function crossoverPanel(body, ctx) {
+    const values = (ctx.model.flat[ctx.id] ||= {});
+    for (const [id, label, names] of [[0, 'Type', ['Low-pass', 'High-pass']], [1, 'Slope', ['24 dB/oct', '48 dB/oct']]])
+        select(body, label, names, () => values[id] ?? 0, (v) => { values[id] = v; ctx.send(`${ctx.id}:p${id}`, buildSetParam(ctx.id, id, v)); ctx.changed(); });
+    plainParams(body, ctx, PLAIN[TYPE.CROSSOVER]);
+    return {};
+}
+
 const POINT_COLUMNS = [['level', 'Level', -90, 0], ['gain', 'Gain', -60, 24], ['width', 'Knee', 0, 24]];         // dB
 const EASY_POINT = { enabled: 1, gain: 0, width: 0 };
 
@@ -647,10 +657,12 @@ function panelOf(body, ctx) {
         case TYPE.DYNAMIC_BASS: return dynBassPanel(body, ctx);
         case TYPE.BASS_ENHANCER: return bassEnhancerPanel(body, ctx);
         case TYPE.LIMITER:      return limiterPanel(body, ctx);
+        case TYPE.CROSSOVER:    return crossoverPanel(body, ctx);
         case TYPE.DYNAMIC_EQ:   return dynEqPanel(body, ctx);
         case TYPE.ISF:          return isfPanel(body, ctx);
         case TYPE.DRC:          return drcPanel(body, ctx);
         case TYPE.DC_BLOCKER:
+        case TYPE.DELAY:
         case TYPE.EXCITER:
             plainParams(body, ctx, PLAIN[ctx.type]);
             return {};

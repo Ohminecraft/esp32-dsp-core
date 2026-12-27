@@ -178,6 +178,7 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
     const lp = { enabled: 1, type: 3, freq: 80, gain: 0, q: 0.707 }, other = { ...lp, type: 4 }, off = { ...lp, enabled: 0 };
     const yes = [{ enable: 1, pregain: 0, b1: other, b2: lp }, { enable: 1, b1: { ...lp, type: 7 } }, { pregain: 0, b1: lp }, { enable: 1, left: { b1: lp }, right: { b4: lp } }];
     const no = [undefined, {}, { enable: 0, b1: lp }, { enable: 1, pregain: 0, b1: other, b2: off }, { enable: 1, left: { b1: lp }, right: { b1: other } }, { enable: 1, gain: 3 }, { enable: 1, p1: { threshold: -30, b1: lp } }];
+    yes.push({ enable: 1, type: 0, slope: 1, freq: 80 }); no.push({ enable: 1, type: 1, slope: 0, freq: 80 }, { enable: 0, type: 0, slope: 0, freq: 80 });       // a crossover
     check(yes.every(blockSettings.hasLowPass) && !no.some(blockSettings.hasLowPass), 'a low-pass: the block is on, the band is on, on both sides', [yes.map(blockSettings.hasLowPass), no.map(blockSettings.hasLowPass)]);
 }
 

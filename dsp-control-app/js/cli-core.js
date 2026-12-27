@@ -91,6 +91,8 @@ const BASSENH_PARAMS = {
     balance:   { ...int(0, 100, '%'), id: 5 }
 };
 const LIMITER_PARAMS = { ceiling: { ...num(-24, 0, 'dBTP'), id: 0 }, release: { ...num(10, 2000, 'ms'), id: 1 }, lookahead: { ...num(0.5, 5, 'ms'), id: 2 } };
+const DELAY_PARAMS = { left: { ...num(0, 20, 'ms'), id: 0 }, right: { ...num(0, 20, 'ms'), id: 1 } };
+const XOVER_PARAMS = { type: { ...pick(['lp', 'hp']), id: 0 }, slope: { ...pick(['lr4', 'lr8']), id: 1 }, freq: { ...int(20, 20000, 'Hz'), id: 2 } };
 const DYNEQ_PARAMS = {
     low_thr:    num(-60, 0, 'dB', { grid: 100 }), normal_thr: num(-60, 0, 'dB', { grid: 100 }), high_thr: num(-60, 0, 'dB', { grid: 100 }),
     attack:     int(1, 2000, 'ms'), release: int(1, 2000, 'ms'), lookahead: num(0, 10, 'ms')
@@ -202,7 +204,9 @@ const TYPE_GROUPS = {
     [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' },
     [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, adv: BASSENH_HIDDEN, filters: true, title: 'Bass Enhancer' },
     [TYPE.DC_BLOCKER]:   { kind: 'flat', params: { freq: { ...num(1, 20, 'Hz'), id: 0 } }, title: 'DC Blocker' },
-    [TYPE.LIMITER]:      { kind: 'flat', params: LIMITER_PARAMS, title: 'Limiter' }
+    [TYPE.LIMITER]:      { kind: 'flat', params: LIMITER_PARAMS, title: 'Limiter' },
+    [TYPE.DELAY]:        { kind: 'flat', params: DELAY_PARAMS, title: 'Delay' },
+    [TYPE.CROSSOVER]:    { kind: 'flat', params: XOVER_PARAMS, filters: true, title: 'Crossover' }
 };
 
 const isSpec = (s) => typeof s?.kind === 'string';

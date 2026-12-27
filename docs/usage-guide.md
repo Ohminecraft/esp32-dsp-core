@@ -45,7 +45,7 @@ The drawing is what the device runs: every block is one effect, the wires are th
 
 New blocks start switched off, so that you can set them up first. Only the gain block starts switched on.
 
-**The way to the sub** can leave the main path after any block. Put an EQ with a low pass into it, otherwise the sub gets the full range. The app warns if there is none.
+**The way to the sub** can leave the main path after any block. Put an EQ with a low pass or a Crossover into it, otherwise the sub gets the full range. The app warns if there is none.
 
 The sub output has two channels. The factory drawing has a **Mono** block on the way there, so both carry (L+R)/2. Remove it, and the sub output is stereo: left on one channel of the second DAC, right on the other. The classic ESP32 has only one channel there and mixes to mono by itself.
 
@@ -232,7 +232,7 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 
 Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng khối Gain bật sẵn.
 
-**Đường ra sub** có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
+**Đường ra sub** có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass hoặc một Crossover trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
 
 Ngõ ra sub có hai kênh. Sơ đồ xuất xưởng có khối **Mono** trên đường này nên cả hai kênh đều là (L+R)/2. Xoá khối đó thì ngõ ra sub thành stereo: trái ra một kênh của DAC thứ hai, phải ra kênh kia. ESP32 đời cũ chỉ có một kênh ở đây và tự trộn thành mono.
 

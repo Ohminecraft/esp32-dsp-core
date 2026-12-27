@@ -67,14 +67,14 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 - **Export** ghi hình vẽ kèm tham số của mọi block ra file. **Import** mở file thành bản nháp: block có nhãn `from file` và chưa chỉnh được, Undo trả lại hình cũ, bấm Apply mới có hiệu lực.
 - % CPU hiện trên từng block và cho cả hai lõi. Số của lõi đổi màu khi quá 75 % và 90 %.
 - Thiết bị từ chối thì báo lý do và tô đỏ đúng block gây lỗi. Mất kết nối rồi có lại thì bản nháp vẫn còn, nếu sơ đồ trên thiết bị không đổi.
-- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ nào có low-pass, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono; Mixer cộng tín hiệu đã qua filter với tín hiệu chưa qua.
+- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ có low-pass hoặc Crossover nào, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono; Mixer cộng tín hiệu đã qua filter với tín hiệu chưa qua.
 - Dây vẽ bằng SVG, block là phần tử HTML nằm trên, kéo thả bằng pointer events. Không thêm thư viện, để chạy được cả trong UI nhúng.
 
 ## 4. Firmware
 
 ### 4.1 Block
 
-- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF, Left/Right EQ, DRC, Bass Enhancer, DC Blocker, Limiter. Số 6 là Virtual Bass, đã bỏ. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
+- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF, Left/Right EQ, DRC, Bass Enhancer, DC Blocker, Limiter, Delay, Crossover. Số 6 là Virtual Bass, đã bỏ. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
 - **ID** là địa chỉ của một block trong lệnh, CLI và preset. `0x01-0x14` là block có sẵn (`0x0F` và `0x15` là Virtual Bass, đã bỏ, không dùng lại), `0x16-0x1F` để dành, `0x20-0x7F` là block thêm vào, từ `0x80` là cổng, Mono và Mixer.
 - Thêm một EQ khi EQ 2 đang không dùng thì lấy lại EQ 2 trước, hết mới tạo block mới. Tên block mới là loại cộng số (`eq3`, `drc2`); số đó lưu trong sơ đồ nên xoá block khác không làm đổi tên.
 - Block mới có tham số mặc định và ở trạng thái tắt, trừ block Volume.

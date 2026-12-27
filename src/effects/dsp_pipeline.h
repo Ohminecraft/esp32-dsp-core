@@ -37,6 +37,8 @@
 #include "bass_enhancer.h"
 #include "dc_blocker.h"
 #include "limiter.h"
+#include "delay.h"
+#include "crossover.h"
 #include "eq.h"
 #include "dynamic_eq.h"
 #include "isf.h"          // replaces auto_eq.h
