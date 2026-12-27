@@ -111,7 +111,7 @@ async function everyParameter(name, title) {
     check(all.length >= 2 && !bad.length, `${title}: ${all.length} parameters`, bad);
 }
 await run('graph factory');
-const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1', dcblock: 'dcblock1', limiter: 'limiter1', delay: 'delay1', xover: 'xover1' };
+const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1', dcblock: 'dcblock1', limiter: 'limiter1', delay: 'delay1', xover: 'xover1', loudness: 'loudness1' };
 o = await run(...Object.keys(TYPES).map(t => `graph add ${t} before drc`), 'graph apply');
 check(has(o, 'ok', 'lreq > ' + Object.values(TYPES).join(' > ') + ' > drc'), 'one of every type', o);
 for (const [t, name] of Object.entries(TYPES)) await everyParameter(name, `new ${t}`);
@@ -139,7 +139,7 @@ check(cli.complete('get comp.k2.').join() === 'comp.k2.enabled,comp.k2.level,com
 
 // Hidden parameters
 {
-    const ADV = { comp2: 3, exciter2: 2, dynbass2: 8, dyneq2: 1, isf3: 1, bassenh1: 8 }, wrong = [];
+    const ADV = { comp2: 3, exciter2: 2, dynbass2: 8, dyneq2: 1, isf3: 1, bassenh1: 8, loudness1: 2 }, wrong = [];
     await run('graph factory'); await run(...Object.keys(ADV).map(name => `graph add ${name} before drc`), 'graph apply');            // new blocks
     for (const [name, n] of Object.entries(ADV)) {
         const list = (await run(`help ${name}`)).map(l => l.match(/^(\S+\.adv\.\S+) {3}(-?[\d.]+)\.\.(-?[\d.]+)( .+)? {3}\(factory (.+)\)$/)).filter(Boolean);

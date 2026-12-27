@@ -46,6 +46,8 @@ class AsyncWebSocketClient;
 #define CMD_REPORT_BASSENH 0x62
 // Meter of a Limiter: true peak that comes in dB f32, its gain dB f32
 #define CMD_REPORT_LIMITER 0x63
+// Meter of a Loudness block: momentary, short-term and integrated LUFS, what is added at 20 Hz dB, f32 each. -96 = nothing yet
+#define CMD_REPORT_LOUDNESS 0x64
 
 struct UartCommand {
   uint8_t cmd;

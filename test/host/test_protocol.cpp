@@ -54,6 +54,7 @@ static void command(Rng& r) {
     // Also commands for another kind of block, except those v20 gets wrong: Dynamic EQ thresholds change the main Dynamic
     // EQ whatever the ID is, ISF presets and settings are not answered
     Command c = randomCommand(r, r.pick(8) ? id : (uint8_t)(1 + r.pick(0x15)));
+    if (id == MODULE_ID_EXCITER && c.cmd == CMD_SET_PARAM && c.data[0] == 3) c.data[0] = 9;      // oversampling: v20 has none, neither has a 9
     const bool deq = id == MODULE_ID_DYNAMIC_EQ || (id == MODULE_ID_SUB_DYNAMIC_EQ && SUBS == 2), isf = id == MODULE_ID_ISF_1 || id == MODULE_ID_ISF_2;
     if ((c.cmd == CMD_SET_DYNEQ_THRESH && !deq) || ((c.cmd == CMD_SET_ISF_PRESET || c.cmd == CMD_SET_ISF_CONFIG) && !isf)) return;
     if (noSuchShelf(c)) return;

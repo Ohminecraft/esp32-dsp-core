@@ -576,6 +576,7 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 0, (float)e._fCut);
             sendParam(id, 1, (float)e._dry);
             sendParam(id, 2, (float)e._wet);
+            sendParam(id, 3, e.getOversampling() ? 1.0f : 0.0f);
             break;
         }
         case BLOCK_DYNAMIC_BASS: {
@@ -619,6 +620,14 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 0, (float)c.getType());
             sendParam(id, 1, (float)c.getSlope());
             sendParam(id, 2, (float)c.getFreq());
+            break;
+        }
+        case BLOCK_LOUDNESS: {
+            const Loudness& l = static_cast<const Loudness&>(*m);
+            sendParam(id, 0, (float)l.getStrength());
+            sendParam(id, 1, l.getFullScale());
+            sendParam(id, 2, l.getReference());
+            sendParam(id, 3, l.getMaxBoost());
             break;
         }
         case BLOCK_DRC: {
@@ -713,6 +722,15 @@ void ParamController::sendMeter(uint8_t id) {
                 cmd = CMD_REPORT_LIMITER;
                 put(l.getLevelDb());
                 put(l.getGainDb());
+                break;
+            }
+            case BLOCK_LOUDNESS: {
+                const Loudness& l = static_cast<const Loudness&>(*m);
+                cmd = CMD_REPORT_LOUDNESS;
+                put(l.getMomentary());
+                put(l.getShortTerm());
+                put(l.getIntegrated());
+                put(l.getBoostDb());
                 break;
             }
             case BLOCK_DRC:             // bands 0 (low), 1 (mid), 2 (high), 3
@@ -999,6 +1017,7 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
                 case 0: e.setCutoffFreq(iValue); break;
                 case 1: e.setDry(iValue);        break;
                 case 2: e.setWet(iValue);        break;
+                case 3: e.setOversampling(iValue != 0); break;
             }
             break;
         }
@@ -1050,6 +1069,16 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
                 case 0: c.setType(iValue);  break; // 0 low-pass, 1 high-pass
                 case 1: c.setSlope(iValue); break; // 0 = 24, 1 = 48 dB per octave
                 case 2: c.setFreq(iValue);  break; // Hz
+            }
+            break;
+        }
+        case BLOCK_LOUDNESS: {
+            Loudness& l = static_cast<Loudness&>(*m);
+            switch (paramId) {
+                case 0: l.setStrength(iValue);  break; // %
+                case 1: l.setFullScale(fValue); break; // dB SPL at 0 LUFS
+                case 2: l.setReference(fValue); break; // phon
+                case 3: l.setMaxBoost(fValue);  break; // dB
             }
             break;
         }

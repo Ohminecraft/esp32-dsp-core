@@ -74,7 +74,7 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 
 ### 4.1 Block
 
-- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF, Left/Right EQ, DRC, Bass Enhancer, DC Blocker, Limiter, Delay, Crossover. Số 6 là Virtual Bass, đã bỏ. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
+- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF, Left/Right EQ, DRC, Bass Enhancer, DC Blocker, Limiter, Delay, Crossover, Loudness. Số 6 là Virtual Bass, đã bỏ. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
 - **ID** là địa chỉ của một block trong lệnh, CLI và preset. `0x01-0x14` là block có sẵn (`0x0F` và `0x15` là Virtual Bass, đã bỏ, không dùng lại), `0x16-0x1F` để dành, `0x20-0x7F` là block thêm vào, từ `0x80` là cổng, Mono và Mixer.
 - Thêm một EQ khi EQ 2 đang không dùng thì lấy lại EQ 2 trước, hết mới tạo block mới. Tên block mới là loại cộng số (`eq3`, `drc2`); số đó lưu trong sơ đồ nên xoá block khác không làm đổi tên.
 - Block mới có tham số mặc định và ở trạng thái tắt, trừ block Volume.

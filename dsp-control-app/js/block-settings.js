@@ -143,7 +143,7 @@ function hasLowPass(settings) {
 function shiftsPhase(n, settings) {
     if (!settings?.enable) return false;
     if (n.kind === TYPE.EQ || n.kind === TYPE.LEFTRIGHT_EQ) return [settings, settings.left, settings.right].some(bandOn);
-    return n.kind === TYPE.DRC ? settings.mode > 0 : [TYPE.DYNAMIC_EQ, TYPE.ISF, TYPE.DYNAMIC_BASS, TYPE.BASS_ENHANCER, TYPE.CROSSOVER].includes(n.kind);
+    return n.kind === TYPE.DRC ? settings.mode > 0 : [TYPE.DYNAMIC_EQ, TYPE.ISF, TYPE.DYNAMIC_BASS, TYPE.BASS_ENHANCER, TYPE.CROSSOVER, TYPE.LOUDNESS].includes(n.kind);
 }
 const bandOn = (eq) => Object.values(eq ?? {}).some(b => b?.enabled);
 

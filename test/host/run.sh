@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host tests of the firmware: filters, compander, bass enhancer, DC blocker, level of the ISF, effect graph (compiler, blocks, switching), presets, commands, CLI, Schematic tab and its files,
+# Host tests of the firmware: filters, compander, bass enhancer, DC blocker, loudness, level of the ISF, effect graph (compiler, blocks, switching), presets, commands, CLI, Schematic tab and its files,
 # pipeline, mute logic, I2S clock setup, output fades, encoder button and the WebSocket connection of the app. Needs g++ with
 # C++20, node for the CLI, the tab and the connection, and the packages of the app (npm install) for the last one; run from anywhere.
 #   test/host/run.sh [seeds]
@@ -74,6 +74,8 @@ wanted dcblock  && job link new_sub dcblock test_dcblock.cpp "$fw/effects/dc_blo
 wanted limiter  && job link new_sub limiter test_limiter.cpp "$fw/effects/limiter.cpp"
 wanted delay    && job link new_sub delay test_delay.cpp "$fw/effects/delay.cpp"
 wanted xover    && job link new_sub xover test_xover.cpp $(effects new_sub)
+wanted exciter  && job link new_sub exciter test_exciter.cpp "$fw/effects/exciter.cpp" "$fw/effects/helper/biquad.cpp"
+wanted loudness && job link new_sub loudness test_loudness.cpp "$fw/effects/loudness.cpp" "$fw/effects/helper/biquad.cpp"
 wanted audio_io && job link new_sub audio_io $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted audio_io && job link new_sub audio_io_mono -DSUB_OUT_CHANNELS=1 $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted swap     && job link new_sub swap_mono -DSUB_OUT_CHANNELS=1 test_swap.cpp "$fw/audio/audio_io.cpp" "$fw/effects/dsp_pipeline.cpp" $(effects new_sub | grep -v dsp_pipeline)
@@ -133,7 +135,8 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander bassenh dcblock limiter delay xover isf system audio_io encoder; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder; do wanted $t && start $t "$B/$t.exe"; done
+wanted loudness && for p in use 44100 48000 96000; do start loudness_$p "$B/loudness.exe" $p; done
 for t in audio_io swap; do wanted $t && start ${t}_mono "$B/${t}_mono.exe"; done      # sub output with one channel (classic ESP32)
 for v in sub nosub; do
     for t in blocks prof swap control control_tft; do wanted $t && start ${t}_$v "$B/${t}_$v.exe"; done

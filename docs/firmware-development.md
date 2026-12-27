@@ -109,6 +109,8 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `isf` | the level the ISF reads, and that it does not go to and fro near a threshold |
 | `limiter` | no sample above the ceiling, the true peak measured by a longer interpolation, its delay, release and distortion |
 | `xover`, `delay` | response and sum of the two sides of a crossover, delay to the sample, no clicks when they are changed |
+| `loudness` | the meter against ITU-R BS.1770 and the cases of EBU Tech 3341, the curve against ISO 226 |
+| `exciter` | what folds back with and without oversampling, its delay, switching it while it plays |
 | `preset`, `slots` | presets, and those of older firmware |
 | `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
 | `cli`, `schematic`, `schem_file`, `ws` | the logic of the app against the firmware code, `schem_file` for Export and Import |

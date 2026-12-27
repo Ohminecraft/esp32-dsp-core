@@ -432,7 +432,7 @@ static void testDelays() {
     { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER); a.wire(a.pre, m, 0); a.wire(a.after(a.pre, MODULE_ID_COMPANDER), m, 1); a.wire(m, a.post);
       bool ok = build(a.g).err == GRAPH_OK && prog.nLines == 1; d[MODULE_ID_COMPANDER] = 480;
       check(ok && aligned(a.g, d, 960), "delays: the dry branch waits for the lookahead, one line"); }
-    { Base a; a.plainSub(); const uint8_t c = a.after(a.pre, MODULE_ID_DRC), m = a.add(GRAPH_KIND_MIXER); a.wire(c, m, 0); a.wire(a.after(c, MODULE_ID_EXCITER), m, 1); a.wire(m, a.post);
+    { Base a; a.plainSub(); const uint8_t c = a.after(a.pre, MODULE_ID_DRC), m = a.add(GRAPH_KIND_MIXER); a.wire(c, m, 0); a.wire(a.after(c, MODULE_ID_LEFTRIGHT_EQ), m, 1); a.wire(m, a.post);
       d[MODULE_ID_DRC] = 960; check(build(a.g).err == GRAPH_OK && prog.nLines == 0 && aligned(a.g, d, 960), "delays: no line where no branch can be late"); }
     { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER), n = a.add(GRAPH_KIND_MIXER), o = a.add(GRAPH_KIND_MIXER);
       for (int i = 0; i < 4; i++) { a.wire(a.moreAfter(a.pre, BLOCK_DRC), m, (uint8_t)i); a.wire(a.moreAfter(a.pre, BLOCK_DRC), n, (uint8_t)i); }
@@ -440,8 +440,8 @@ static void testDelays() {
       expect(a, GRAPH_ERR_BUFFERS, 0xFF, "delays: more lines than there are are refused"); }
     { Base a; a.wire(a.pre, a.post); a.plainSub(); const uint8_t l = a.between(a.post, a.out, BLOCK_LIMITER); d[MODULE_ID_COMPANDER] = d[MODULE_ID_DRC] = 0; d[l] = 198;
       GraphDelays is; check(build(a.g).err == GRAPH_OK && plan(a.g, d, is) && is.sub == 198 && is.total == 198, "delays: the sub waits for the limiter behind Post Gain"); d[l] = 0; }
-    { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER); a.wire(a.pre, m, 0); a.wire(a.moreAfter(a.moreAfter(a.pre, BLOCK_DELAY), BLOCK_CROSSOVER), m, 1); a.wire(m, a.post);
-      check(build(a.g).err == GRAPH_OK && prog.nLines == 0, "delays: a Delay or a Crossover in a branch is no reason for the other one to wait"); }
+    { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER); a.wire(a.pre, m, 0); a.wire(a.moreAfter(a.moreAfter(a.moreAfter(a.pre, BLOCK_DELAY), BLOCK_CROSSOVER), BLOCK_LOUDNESS), m, 1); a.wire(m, a.post);
+      check(build(a.g).err == GRAPH_OK && prog.nLines == 0, "delays: a Delay, a Crossover or a Loudness in a branch is no reason for the other one to wait"); }
     int seen = 0, wrong = 0, lines = 0;
     for (int n = 0; n < 5000; n++) {
         const DspGraph g = randomGraph();

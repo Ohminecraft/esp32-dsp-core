@@ -35,7 +35,7 @@ static void isfPreset(IndexSelectableFilter& f, int i, float threshold, float pr
 
 // The effects that have filters
 static bool filters(uint8_t type) {
-    for (uint8_t t : { BLOCK_EQ, BLOCK_EXCITER, BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER, BLOCK_DYNAMIC_EQ, BLOCK_ISF, BLOCK_LEFTRIGHT_EQ, BLOCK_DRC, BLOCK_CROSSOVER }) if (t == type) return true;
+    for (uint8_t t : { BLOCK_EQ, BLOCK_EXCITER, BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER, BLOCK_DYNAMIC_EQ, BLOCK_ISF, BLOCK_LEFTRIGHT_EQ, BLOCK_DRC, BLOCK_CROSSOVER, BLOCK_LOUDNESS }) if (t == type) return true;
     return false;
 }
 
@@ -51,7 +51,7 @@ static std::vector<Edit> edits(uint8_t type) {
                                     EDIT(Compander, b.setReleaseTime(33.5f)), EDIT(Compander, b.setRms(true)), EDIT(Compander, b.setAverageTime(12.5f)), EDIT(Compander, b.setGainAttack(0.5f)),
                                     EDIT(Compander, b.setGainRelease(45)), EDIT(Compander, b.setMakeup(4.5f)), EDIT(Compander, b.setKnee(0, true, -31.5f, 2, 3)), EDIT(Compander, b.setKnee(1, true, -55, -4, 0)),
                                     EDIT(Compander, b.setKnee(2, false, -11, 0, 0)), EDIT(Compander, b.setKnee(3, true, -9, -5, 12)), EDIT(Compander, b.setKnee(4, true, -72, -20, 5)) }; break;
-        case BLOCK_EXCITER: e = { EDIT(Exciter, b.setCutoffFreq(4100)), EDIT(Exciter, b.setDry(71)), EDIT(Exciter, b.setWet(44)) }; break;
+        case BLOCK_EXCITER: e = { EDIT(Exciter, b.setCutoffFreq(4100)), EDIT(Exciter, b.setDry(71)), EDIT(Exciter, b.setWet(44)), EDIT(Exciter, b.setOversampling(true)) }; break;
         case BLOCK_DYNAMIC_BASS: e = { EDIT(DynamicBass, b.setCutoffFreq(95)), EDIT(DynamicBass, b.setGainBoost(840)), EDIT(DynamicBass, b.setEnhanced(true)), EDIT(DynamicBass, b.setBoostFullThreshold(-3100)),
                                        EDIT(DynamicBass, b.setNeutralThreshold(-1900)), EDIT(DynamicBass, b.setClipFullThreshold(-500)), EDIT(DynamicBass, b.setClipAttack(9)),
                                        EDIT(DynamicBass, b.setClipRelease(140)), EDIT(DynamicBass, b.setLookahead(4.05f)) }; break;
@@ -60,6 +60,7 @@ static std::vector<Edit> edits(uint8_t type) {
         case BLOCK_DC_BLOCKER: e = { EDIT(DcBlocker, b.setFreq(12.5f)) }; break;
         case BLOCK_DELAY: e = { EDIT(Delay, b.setDelay(0, 1.37f)), EDIT(Delay, b.setDelay(1, 7.5f)) }; break;
         case BLOCK_CROSSOVER: e = { EDIT(Crossover, b.setType(1)), EDIT(Crossover, b.setSlope(1)), EDIT(Crossover, b.setFreq(230)) }; break;
+        case BLOCK_LOUDNESS: e = { EDIT(Loudness, b.setStrength(63)), EDIT(Loudness, b.setFullScale(87.5f)), EDIT(Loudness, b.setReference(77.5f)), EDIT(Loudness, b.setMaxBoost(9.5f)) }; break;
         case BLOCK_LIMITER: e = { EDIT(Limiter, b.setCeiling(-7.5f)), EDIT(Limiter, b.setRelease(33.5f)), EDIT(Limiter, b.setLookahead(0.75f)) }; break;
         case BLOCK_DYNAMIC_EQ: e = { EDIT(DynamicEQ, b.setLowEnergyThreshold(-4500)), EDIT(DynamicEQ, b.setNormalEnergyThreshold(-2500)), EDIT(DynamicEQ, b.setHighEnergyThreshold(-900)), EDIT(DynamicEQ, b.setAttackTime(21)),
                                      EDIT(DynamicEQ, b.setReleaseTime(310)), EDIT(DynamicEQ, b.setLookahead(1.25f)), EDIT(DynamicEQ, b.getEqLow().setPregain(300)), EDIT(DynamicEQ, b.getEqHigh().setPregain(-300)),
@@ -131,6 +132,7 @@ static DspModule* builtin(uint8_t type, uint8_t id) {
         case BLOCK_LIMITER:      return builtin<Limiter>(id);
         case BLOCK_DELAY:        return builtin<Delay>(id);
         case BLOCK_CROSSOVER:    return builtin<Crossover>(id);
+        case BLOCK_LOUDNESS:     return builtin<Loudness>(id);
         default:                 return builtin<DRC>(id);
     }
 }
@@ -295,6 +297,7 @@ static const Hidden HIDDEN[] = {
     { BLOCK_BASS_ENHANCER, 0, -90, -120, -40, "gate" }, { BLOCK_BASS_ENHANCER, 1, 40, 1, 2000, "fade after a pause" }, { BLOCK_BASS_ENHANCER, 2, 14, 0, 24, "largest raise" },
     { BLOCK_BASS_ENHANCER, 3, 0, -24, 12, "level of the harmonics" }, { BLOCK_BASS_ENHANCER, 4, 100, 10, 1000, "levelling, up" }, { BLOCK_BASS_ENHANCER, 5, 100, 10, 1000, "levelling, down" },
     { BLOCK_BASS_ENHANCER, 6, 40, 1, 2000, "release of the guard" }, { BLOCK_BASS_ENHANCER, 7, 0, -24, 0, "ceiling" },
+    { BLOCK_LOUDNESS, 0, 2000, 200, 20000, "averaging time" }, { BLOCK_LOUDNESS, 1, -70, -90, -40, "gate" },
 };
 static void hidden() {
     int listed = 0, limits = 0, refused = 0, heard = 0;

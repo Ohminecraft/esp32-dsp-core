@@ -39,6 +39,7 @@
 #include "limiter.h"
 #include "delay.h"
 #include "crossover.h"
+#include "loudness.h"
 #include "eq.h"
 #include "dynamic_eq.h"
 #include "isf.h"          // replaces auto_eq.h

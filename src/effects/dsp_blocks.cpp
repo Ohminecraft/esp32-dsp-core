@@ -145,6 +145,7 @@ struct BlockParams {
         f.i32(e._wet,  30,   [&](int32_t v) { e.setWet(v); });
         f.hidden(e._bassFreq,     50, 300, 250);
         f.hidden(e._drivePercent, 10, 400, 90);
+        f.u8(e.getOversampling(), 0, [&](uint8_t v) { e.setOversampling(v != 0); });
     }
     static void changed(Exciter& e) { e.recalcCoeffs(); }
 
@@ -212,6 +213,16 @@ struct BlockParams {
         f.u8 ((uint8_t)c.getType(),  0, [&](uint8_t v) { c.setType(v); });
         f.u8 ((uint8_t)c.getSlope(), 0, [&](uint8_t v) { c.setSlope(v); });
         f.i32(c.getFreq(),          80, [&](int32_t v) { c.setFreq(v); });
+    }
+
+    // ── Loudness ──
+    template <class F> static void head(F& f, Loudness& l) {
+        f.i32(l.getStrength(),  100,    [&](int32_t v) { l.setStrength(v); });
+        f.f32(l.getFullScale(), 100.0f, [&](float v) { l.setFullScale(v); });
+        f.f32(l.getReference(), 80.0f,  [&](float v) { l.setReference(v); });
+        f.f32(l.getMaxBoost(),  12.0f,  [&](float v) { l.setMaxBoost(v); });
+        f.hidden(l._averageMs,  200.0f, 20000.0f, 2000.0f);
+        f.hidden(l._gateDb,     -90.0f, -40.0f,   -70.0f);
     }
 
     // ── Dynamic EQ: an item is band i of the low EQ and of the high EQ ──
@@ -313,6 +324,7 @@ template <class F> static bool withType(DspModule& m, F f) {
         case BLOCK_LIMITER:      f(static_cast<Limiter&>(m));               return true;
         case BLOCK_DELAY:        f(static_cast<Delay&>(m));                 return true;
         case BLOCK_CROSSOVER:    f(static_cast<Crossover&>(m));             return true;
+        case BLOCK_LOUDNESS:     f(static_cast<Loudness&>(m));              return true;
         default:                 return false;
     }
 }
@@ -459,6 +471,7 @@ DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate) {
         case BLOCK_LIMITER:      m = make<Limiter>(id, sampleRate);               break;
         case BLOCK_DELAY:        m = make<Delay>(id, sampleRate);                 break;
         case BLOCK_CROSSOVER:    m = make<Crossover>(id, sampleRate);             break;
+        case BLOCK_LOUDNESS:     m = make<Loudness>(id, sampleRate);              break;
     }
     if (!m) return nullptr;
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < BLOCK_HEAP_RESERVE) { destroyBlock(m); return nullptr; }

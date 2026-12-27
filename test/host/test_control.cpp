@@ -193,6 +193,22 @@ static void speakers() {
     send(CMD_SET_GRAPH);
 }
 
+// ── Loudness ──
+static void loudness() {
+    const uint8_t id = 0x57;
+    edit([](DspGraph& g) { insert(g, id, BLOCK_LOUDNESS, MODULE_ID_EQ_DSP_2); });
+    const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float n; memcpy(&n, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] < PARAM_HIDDEN) v.push_back(n); } return v; };
+    check(told() == std::vector<float>{ 100, 100, 80, 12, 0 }, "loudness: a new one, as it is reported");
+    int taken = 0; const float to[] = { 45, 92.5f, 77.5f, 7.25f };
+    for (uint8_t p = 0; p < 4; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
+    check(taken == 4 && told() == std::vector<float>{ 45, 92.5f, 77.5f, 7.25f, 0 }, "loudness: every parameter", taken);
+    for (uint8_t p = 0; p < 4; p++) param(id, p, 9999);
+    const bool most = told() == std::vector<float>{ 100, 120, 90, 20, 0 };
+    for (uint8_t p = 0; p < 4; p++) param(id, p, -9999);
+    check(most && told() == std::vector<float>{ 0, 70, 60, 0, 0 }, "loudness: the largest and the smallest values");
+    send(CMD_SET_GRAPH);
+}
+
 // ── The rest of the Compander: the times of the level and the gain, and the points of its curve ──
 static void curve() {
     struct Value { uint8_t id; float set, is; };
@@ -314,6 +330,7 @@ static Bytes valueOf(DspModule* m) {
         case BLOCK_COMPANDER:    { auto& b = static_cast<Compander&>(*m); return f32({ b.getEnvLinear(), b.getGainDb() }); }
         case BLOCK_BASS_ENHANCER: { auto& b = static_cast<BassEnhancer&>(*m); return f32({ b.getLevelDb(), b.getBoostDb() }); }
         case BLOCK_LIMITER:      { auto& b = static_cast<Limiter&>(*m); return f32({ b.getLevelDb(), b.getGainDb() }); }
+        case BLOCK_LOUDNESS:     { auto& b = static_cast<Loudness&>(*m); return f32({ b.getMomentary(), b.getShortTerm(), b.getIntegrated(), b.getBoostDb() }); }
         case BLOCK_DRC:          { auto& b = static_cast<DRC&>(*m); return f32({ b.getBandGainDb(0), b.getBandGainDb(1), b.getBandGainDb(2), b.getBandGainDb(3) }); }
     }
     return {};
@@ -328,7 +345,7 @@ static void sound() {
     }
 }
 static void meters() {
-    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC }, { BLOCK_BASS_ENHANCER, CMD_REPORT_BASSENH }, { BLOCK_LIMITER, CMD_REPORT_LIMITER } };
+    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC }, { BLOCK_BASS_ENHANCER, CMD_REPORT_BASSENH }, { BLOCK_LIMITER, CMD_REPORT_LIMITER }, { BLOCK_LOUDNESS, CMD_REPORT_LOUDNESS } };
     static const int TYPES = sizeof(M) / sizeof(M[0]);
     resetBlock(pl->getPreGain()); param(MODULE_ID_PRE_GAIN, 1, 0);
     edit([](DspGraph& g) { for (auto& m : M) insert(g, 0x40 + m.type, m.type, MODULE_ID_EQ_DSP_2); });
@@ -355,7 +372,7 @@ static void meters() {
     check(off == TYPES && on == TYPES, "blocks on the way to the sub: meters only while the sub output is on", on);
     send(CMD_DISABLE_MODULE, MODULE_ID_SUB_GAIN);
 #endif
-    const uint8_t isf = 0x50;
+    const uint8_t isf = 0x60;
     edit([](DspGraph& g) { insert(g, isf, BLOCK_ISF, MODULE_ID_EQ_DSP_2); });
     const Frames both = send(CMD_GET_ISF_STATE, MODULE_ID_ISF_1), one = send(CMD_GET_ISF_STATE, isf);
     check(both.size() == 2 && both[0].data[0] == 0 && both[1].data[0] == 1 && one.size() == 1 && one[0].cmd == CMD_REPORT_ISF && one[0].module == isf && one[0].data[0] == isf && one[0].data.size() == 16,
@@ -399,5 +416,6 @@ int main() {
     dcBlocker();
     limiter();
     speakers();
+    loudness();
     return fails ? 1 : 0;
 }

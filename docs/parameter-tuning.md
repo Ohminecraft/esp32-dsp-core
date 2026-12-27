@@ -178,8 +178,12 @@ Each band, `drc.full`, `drc.low`, `drc.mid`, `drc.high`:
 | Cutoff | `cutoff` | 300 to 10000 Hz | 3000 |
 | Dry | `dry` | 0 to 100 % | 100 |
 | Wet | `wet` | 0 to 100 % | 30 |
+| Oversampling | `oversample` | on, off | off |
 
 Wet is the amount of added treble. Dry below 100 % takes away the range between 250 Hz and the cutoff. Below 250 Hz nothing changes.
+
+- Harmonics above half the sample rate fold back to tones that are not in the music. **Oversampling** prevents that at 44.1 and 48 kHz: a 10 kHz tone at -6 dBFS and Wet 100 % leaves -75 dBFS of it instead of -39. It matters with loud treble, a high Wet or a high `drive`.
+- It needs more CPU and delays the block by 11 samples (0.2 ms), which the device makes up for on the way to the sub and at mixers. At 96 kHz it changes nothing. Switching it interrupts the sound for about 10 ms.
 
 ### Dynamic Bass
 
@@ -289,6 +293,26 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - Speakers too early against the sub: Delay in the main path, behind the block where the sub leaves it. Sub too early: Delay in the path of the sub.
 - The device makes up for the lookahead of effects by itself. It leaves this delay alone, also in front of a Mixer.
 
+### Loudness
+
+`loudness1`, only as an added block. At low volume the ear loses bass first, and some treble. This block measures how loud the music is and adds what is missing, after the equal-loudness curves of ISO 226. With strength 0 it is only a loudness meter.
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Strength | `strength` | 0 to 100 % | 100 |
+| SPL at 0 LUFS | `full_scale` | 70 to 120 dB SPL | 100 |
+| Reference level | `reference` | 60 to 90 phon | 80 |
+| Max boost | `max_boost` | 0 to 20 dB | 12 |
+
+- **SPL at 0 LUFS** tells the block how loud your speakers are. Play music, read Short-term, and measure the level where you sit with a sound level meter or a phone app: the setting is dB SPL minus LUFS. Example: 78 dB at -18 LUFS gives 96.
+- **Reference level** is how loud the music is meant to be. At that level or above nothing is added. Below it 20 Hz gets about half a dB for each dB that it is quieter, 100 Hz about 0.3 dB.
+- **Max boost** limits the boost at 20 Hz, for small speakers. The rest of the curve gets smaller with it.
+- The volume has to change in front of this block, as it does with the volume of the phone. An amplifier with its own volume control behind the device is not seen.
+- ISF 1 does something similar with its factory values. Use one of the two.
+- Put it into the main path in front of the block where the sub leaves it, then both get the same.
+- When the music gets louder, the boost goes within a second; when it gets quieter it comes back over several seconds. In a pause it stays.
+- Meter: Momentary is the last 0.4 s, Short-term the last 3 s, Integrated everything since the block was switched on, without pauses and very quiet parts (ITU-R BS.1770). To start again, switch the block off and on. It measures what comes in, without the boost.
+
 ### Hidden parameters
 
 Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<name>`; the panels do not show them. They belong to the block like all the others: presets and exported files keep them.
@@ -321,6 +345,8 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 | | `harm_gain` | -24 to 12 dB | 0 | level of the 2nd harmonic |
 | | `rise`, `fall` | 10 to 1000 % | 100 | how fast the levelling for the harmonics follows when the bass gets quieter (`rise`) or louder (`fall`) |
 | | `guard_release`, `ceiling` | as for Dynamic Bass | 40, 0 | |
+| Loudness | `average` | 200 to 20000 ms | 2000 | over which time the level for the boost is averaged |
+| | `gate` | -90 to -40 LUFS | -70 | what is quieter counts as a pause: the boost stays as it is |
 
 A higher `gate` helps when the noise of a source is raised in pauses. High values of `max_raise`, `quiet_max` and `drive` can overload small speakers: change them in small steps, at low volume.
 
@@ -393,6 +419,9 @@ Compressor, limiter và expander trong một khối: một đường cong cho bi
 
 Thêm hài âm phía trên Cutoff. Wet là lượng treble thêm vào. Dry dưới 100 % giảm vùng từ 250 Hz đến Cutoff. Dưới 250 Hz không thay đổi.
 
+- **Oversampling** (`oversample`): hài âm cao hơn nửa sample rate sẽ gập ngược xuống thành những tần số không có trong nhạc. Bật lên thì ở 44.1 và 48 kHz phần này gần như mất: tone 10 kHz ở -6 dBFS, Wet 100 % còn -75 dBFS thay vì -39. Đáng bật khi treble lớn, Wet cao hoặc `drive` cao.
+- Oversampling tốn thêm CPU và làm khối trễ 11 mẫu (0.2 ms), thiết bị tự bù ở đường sub và ở Mixer. Ở 96 kHz nó không thay đổi gì. Khi bật hoặc tắt, tiếng ngắt khoảng 10 ms.
+
 ### [Dynamic Bass](#dynamic-bass)
 
 - Nâng bass, nâng nhiều hơn khi bass nhỏ và rút lại khi bass lớn. Các threshold tính theo mức của phần bass.
@@ -461,6 +490,19 @@ Chỉ có dạng khối thêm vào (`delay1`). Dùng để căn thời gian gi�
 - Loa chính đến sớm hơn sub: đặt Delay trên đường chính, sau chỗ đường sub rẽ ra. Sub đến sớm hơn: đặt Delay trên đường sub.
 - Thiết bị tự bù lookahead của các hiệu ứng, nhưng không bù độ trễ của khối này, kể cả trước Mixer.
 
+### [Loudness](#loudness)
+
+Chỉ có dạng khối thêm vào (`loudness1`). Khi nghe nhỏ, tai mất bass trước, rồi mất một phần treble. Khối này đo nhạc đang to bao nhiêu và bù phần bị mất theo đường đồng độ to của ISO 226. Strength 0 thì nó chỉ là đồng hồ đo.
+
+- **SPL at 0 LUFS** (`full_scale`): cho khối biết loa của bạn to đến đâu. Mở nhạc, đọc Short-term, đo mức âm tại chỗ ngồi bằng máy đo hoặc app điện thoại, rồi đặt bằng dB SPL trừ LUFS. Ví dụ 78 dB ở -18 LUFS thì đặt 96. Xuất xưởng 100.
+- **Reference level** (`reference`): độ to mà bản nhạc được làm ra để nghe, xuất xưởng 80 phon. Từ mức này trở lên khối không thêm gì. Nhỏ hơn 1 dB thì 20 Hz được bù khoảng nửa dB, 100 Hz khoảng 0.3 dB.
+- **Max boost** (`max_boost`): giới hạn mức bù tại 20 Hz, dành cho loa nhỏ. Các tần số khác giảm theo. Xuất xưởng 12 dB.
+- Volume phải thay đổi ở phía trước khối này, như volume của điện thoại. Khối không biết được volume của ampli nằm sau thiết bị.
+- ISF 1 với giá trị xuất xưởng cũng làm việc gần giống. Chỉ nên dùng một trong hai.
+- Đặt khối trên đường chính, trước chỗ đường sub rẽ ra, để cả hai cùng được bù như nhau.
+- Nhạc to lên thì phần bù rút trong khoảng một giây, nhạc nhỏ đi thì phần bù trở lại trong vài giây. Lúc nghỉ giữa bài nó đứng yên.
+- Đồng hồ: Momentary là 0.4 s gần nhất, Short-term là 3 s gần nhất, Integrated tính từ lúc bật khối, bỏ qua khoảng nghỉ và đoạn rất nhỏ (ITU-R BS.1770). Muốn đo lại từ đầu thì tắt rồi bật khối. Nó đo tín hiệu vào, chưa tính phần bù.
+
 ### [Thông số ẩn](#hidden-parameters)
 
 Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh được bằng CLI với tên `<khối>.adv.<tên>`, bảng chỉnh không hiện. Preset và file Export vẫn lưu chúng như mọi thông số khác. Phạm vi và giá trị xuất xưởng ở bảng phần tiếng Anh, hoặc gõ `help bassenh1`.
@@ -505,5 +547,10 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 - `harm_gain`: độ to của hài bậc 2.
 - `rise`, `fall`: hài âm theo kịp nhanh hay chậm khi bass nhỏ đi (`rise`) hoặc to lên (`fall`).
 - `ceiling`, `guard_release`: như của Dynamic Bass.
+
+**Loudness**
+
+- `average`: mức dùng để bù được lấy trung bình trong bao lâu.
+- `gate`: nhỏ hơn mức này thì coi là khoảng nghỉ, phần bù giữ nguyên.
 
 `max_raise`, `quiet_max` và `drive` đặt cao có thể làm loa nhỏ quá tải: tăng từng chút một, ở âm lượng nhỏ.

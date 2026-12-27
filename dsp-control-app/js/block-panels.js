@@ -37,7 +37,7 @@ const BAND_TYPES = ['PK', 'LS', 'HS', 'LP', 'HP', 'BP', 'Notch', 'LP1', 'HP1'];
 
 const GAIN = [[0, 'Gain', -96, 24, 0.1, 'dB'], [1, 'Mute']];
 const PLAIN = {
-    [TYPE.EXCITER]: [[0, 'Cutoff', 300, 10000, 100, 'Hz'], [1, 'Dry', 0, 100, 1, '%'], [2, 'Wet', 0, 100, 1, '%']],
+    [TYPE.EXCITER]: [[0, 'Cutoff', 300, 10000, 100, 'Hz'], [1, 'Dry', 0, 100, 1, '%'], [2, 'Wet', 0, 100, 1, '%'], [3, 'Oversampling']],
     [TYPE.DYNAMIC_BASS]: [
         [0, 'Cutoff', 30, 300, 5, 'Hz'], [1, 'Gain boost', 0, 20, 0.1, 'dB'], [2, 'Boost enhanced'],
         [3, 'Boost threshold', -60, 0, 0.1, 'dB'], [4, 'Neutral threshold', -60, 0, 0.1, 'dB'], [5, 'Clip threshold', -60, 0, 0.1, 'dB'],
@@ -48,7 +48,8 @@ const PLAIN = {
     [TYPE.DC_BLOCKER]: [[0, 'Cutoff', 1, 20, 0.1, 'Hz']],
     [TYPE.LIMITER]: [[0, 'Ceiling', -24, 0, 0.1, 'dBTP'], [1, 'Release', 10, 2000, 1, 'ms'], [2, 'Lookahead', 0.5, 5, 0.1, 'ms']],
     [TYPE.DELAY]: [[0, 'Left', 0, 20, 0.01, 'ms'], [1, 'Right', 0, 20, 0.01, 'ms']],
-    [TYPE.CROSSOVER]: [[2, 'Frequency', 20, 20000, 1, 'Hz', 1, 20]]
+    [TYPE.CROSSOVER]: [[2, 'Frequency', 20, 20000, 1, 'Hz', 1, 20]],
+    [TYPE.LOUDNESS]: [[0, 'Strength', 0, 100, 1, '%'], [1, 'SPL at 0 LUFS', 70, 120, 0.5, 'dB'], [2, 'Reference level', 60, 90, 0.5, 'phon'], [3, 'Max boost', 0, 20, 0.1, 'dB']]
 };
 const volumeParams = (id) => id === MODULE.SUB_GAIN ? [...GAIN, [2, 'Phase invert']]
                            : [...GAIN, [2, 'Mono'], ...(graphCore.isAdded(id) ? [[3, 'Phase invert']] : [])];
@@ -164,17 +165,17 @@ const levelColor = (db) => db > -6 ? 'var(--accent-red)' : db > -18 ? 'var(--acc
 const percent = (v) => `${clamp(v * 100, 0, 100)}%`;
 
 /** Level, and what the block does with it: zones [name, colour]. set(dB, strength of each zone 0..1) */
-function levelMeter(parent, label, zones) {
+function levelMeter(parent, label, zones, unit = 'dB') {
     const wrap = el(parent, 'div', 'lm-wrap'), head = el(wrap, 'div', 'lm-head');
     el(head, 'span', 'lm-label', label);
-    const val = el(head, 'span', 'lm-value', '-- dB');
+    const val = el(head, 'span', 'lm-value', `-- ${unit}`);
     const fill = el(el(wrap, 'div', 'lm-track'), 'div', 'lm-fill');
     const row = el(wrap, 'div', 'lm-zones');
     const pills = zones.map(([name]) => el(row, 'span', 'lm-zone-pill', name));
     return (db, on) => {
         fill.style.width = percent((db + 60) / 60);
         fill.style.background = levelColor(db);
-        val.textContent = `${db.toFixed(1)} dB`;
+        val.textContent = `${db > -96 || unit === 'dB' ? db.toFixed(1) : '--'} ${unit}`;
         pills.forEach((p, i) => {
             p.style.background = on[i] ? zones[i][1] : '';
             p.style.color = on[i] ? '#fff' : '';
@@ -353,6 +354,12 @@ function limiterPanel(body, ctx) {
     const level = levelMeter(body, 'True peak in', []), cut = reductionMeter(body, ['Reduction']);
     plainParams(body, ctx, PLAIN[TYPE.LIMITER]);
     return { meter(d) { level(leToFloat(d, 0), []); cut([leToFloat(d, 4)]); } };
+}
+
+function loudnessPanel(body, ctx) {
+    const show = ['Momentary', 'Short-term', 'Integrated'].map(name => levelMeter(body, name, [], 'LUFS')), boost = reductionMeter(body, ['Boost'], true);
+    plainParams(body, ctx, PLAIN[TYPE.LOUDNESS]);
+    return { meter(d) { show.forEach((s, i) => s(leToFloat(d, 4 * i), [])); boost([leToFloat(d, 12)]); } };
 }
 
 function crossoverPanel(body, ctx) {
@@ -657,14 +664,17 @@ function panelOf(body, ctx) {
         case TYPE.DYNAMIC_BASS: return dynBassPanel(body, ctx);
         case TYPE.BASS_ENHANCER: return bassEnhancerPanel(body, ctx);
         case TYPE.LIMITER:      return limiterPanel(body, ctx);
+        case TYPE.LOUDNESS:     return loudnessPanel(body, ctx);
         case TYPE.CROSSOVER:    return crossoverPanel(body, ctx);
         case TYPE.DYNAMIC_EQ:   return dynEqPanel(body, ctx);
         case TYPE.ISF:          return isfPanel(body, ctx);
         case TYPE.DRC:          return drcPanel(body, ctx);
         case TYPE.DC_BLOCKER:
         case TYPE.DELAY:
-        case TYPE.EXCITER:
             plainParams(body, ctx, PLAIN[ctx.type]);
+            return {};
+        case TYPE.EXCITER:                              // older firmware does not report the last one
+            plainParams(body, ctx, PLAIN[ctx.type].filter(([id]) => id < 3 || ctx.model.flat[ctx.id]?.[id] !== undefined));
             return {};
         default:
             el(body, 'p', 'hint', 'This app does not know this block');
@@ -683,7 +693,7 @@ function filterRow(body, ctx) {
     body.insertBefore(row, body.querySelector('.eq-band-list'));
 }
 
-const METERS = { [CMD.REPORT_DYNBASS]: 8, [CMD.REPORT_DYNEQ]: 12, [CMD.REPORT_COMPANDER]: 8, [CMD.REPORT_DRC]: 16, [CMD.REPORT_BASSENH]: 8, [CMD.REPORT_LIMITER]: 8 };      // shortest payload
+const METERS = { [CMD.REPORT_DYNBASS]: 8, [CMD.REPORT_DYNEQ]: 12, [CMD.REPORT_COMPANDER]: 8, [CMD.REPORT_DRC]: 16, [CMD.REPORT_BASSENH]: 8, [CMD.REPORT_LIMITER]: 8, [CMD.REPORT_LOUDNESS]: 16 };      // shortest payload
 
 function build(body, ctx) {
     const p = panelOf(body, ctx), isf = ctx.type === TYPE.ISF;
