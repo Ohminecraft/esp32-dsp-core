@@ -1,5 +1,6 @@
 /** @file preset_v20.cpp — see preset_v20.h */
 #include "preset_v20.h"
+#include <algorithm>
 #include <new>
 #include <stddef.h>
 #include <string.h>
@@ -76,7 +77,7 @@ struct PresetData {
     ISFInstanceData isf1;
     ISFInstanceData isf2;
 
-    int32_t vb_xoverHz, vb_intensity, vb_evenMix, vb_gainDb100, vb_fundCutHz;
+    int32_t virtualBass[5];      // effect that is gone
 
     uint8_t valid;
 };
@@ -107,7 +108,7 @@ struct SubPresetData {
     int32_t drc_thresholdDb[4], drc_ratio[4], drc_attackMs[4], drc_releaseMs[4], drc_pregain[4];
     int32_t drc_lookaheadMs[4];
 
-    int32_t vb_xoverHz, vb_intensity, vb_evenMix, vb_gainDb100, vb_fundCutHz;
+    int32_t virtualBass[5];
 
     uint8_t invert;              // the slots of v19 end before it
 };
@@ -149,9 +150,6 @@ struct RecordList {
         put((float)s.db_lookaheadMs10 / 10.0f);
         items(0, 0);
     }
-    template <class S> void virtualBass(uint8_t id, bool on, const S& s) {
-        open(id, on); i32(s.vb_xoverHz, s.vb_intensity, s.vb_evenMix, s.vb_gainDb100, s.vb_fundCutHz); items(0, 0);
-    }
     template <class S> void dynamicEq(uint8_t id, bool on, const S& s) {
         open(id, on);
         i32(s.deq_lowThresh, s.deq_normThresh, s.deq_highThresh, s.deq_attackMs, s.deq_releaseMs);
@@ -186,7 +184,7 @@ struct RecordList {
 static const size_t RECORDS_MAX = 4 * (BLOCK_RECORD_HEADER + 3)                             // volumes
                                 + (BLOCK_RECORD_HEADER + 2 + 3 * 8) + 3 * (BLOCK_RECORD_HEADER + 2 + 80)    // Pre EQ, EQ 1, EQ 2, Sub EQ
                                 + (BLOCK_RECORD_HEADER + 28) + (BLOCK_RECORD_HEADER + 12)   // Compander, Exciter
-                                + 2 * (BLOCK_RECORD_HEADER + 36) + 2 * (BLOCK_RECORD_HEADER + 20)           // Dynamic Bass, Virtual Bass
+                                + 2 * (BLOCK_RECORD_HEADER + 36)                            // Dynamic Bass
                                 + 2 * (BLOCK_RECORD_HEADER + 28 + 160) + (BLOCK_RECORD_HEADER + 4 + 160)    // Dynamic EQ, Left/Right EQ
                                 + 2 * (BLOCK_RECORD_HEADER + 24 + 96) + 2 * BLOCK_RECORD_MAX;               // DRC, ISF
 
@@ -204,13 +202,16 @@ bool savedByV20(nvs_handle_t slot) {
 }
 
 static void readGraph(nvs_handle_t slot, const DspPipeline& pipeline, DspGraph& g) {
-    uint8_t blob[GRAPH_BLOB_MAX];
+    uint8_t blob[GRAPH_BLOB_BARE];                       // there were no names yet
     const size_t size = get(slot, "graph", blob, sizeof(blob));
     bool use = size && graphUnpack(blob, size, g);
 
     // Chain orders next to the drawing: it is two plain chains. When the two differ, v20 saved the slot last.
     uint8_t ord[2][16], have[GRAPH_MAX_MODULES];
-    const size_t n[2] = { get(slot, "order", ord[0], sizeof(ord[0])), get(slot, "suborder", ord[1], sizeof(ord[1])) };
+    size_t  n[2] = { get(slot, "order", ord[0], sizeof(ord[0])), get(slot, "suborder", ord[1], sizeof(ord[1])) };
+    // graphUnpack() has left out Virtual Bass, which had these IDs
+    for (int sub = 0; sub < 2; sub++)
+        n[sub] = (size_t)(std::remove_if(ord[sub], ord[sub] + n[sub], [](uint8_t id) { return id == 0x0F || id == 0x15; }) - ord[sub]);
     for (int sub = 0; sub < 2; sub++)
         if (n[sub] && use) use = pipeline.getOrder(g, sub, have) == n[sub] && memcmp(have, ord[sub], n[sub]) == 0;
     if (use) return;
@@ -246,7 +247,6 @@ int readV20(nvs_handle_t slot, const DspPipeline& pipeline, DspGraph& g, std::un
     r.items(0, 0);
     r.open(MODULE_ID_EXCITER, on(4)); r.i32(d->ex_cutoffFreq, d->ex_dry, d->ex_wet); r.items(0, 0);
     r.dynamicBass(MODULE_ID_DYNAMIC_BASS, on(5), *d);
-    r.virtualBass(MODULE_ID_VIRTUAL_BASS, on(14), *d);
     r.dynamicEq(MODULE_ID_DYNAMIC_EQ, on(6), *d);
     r.eq(MODULE_ID_EQ_DSP_1, on(9), d->eq1_pregain_q88, d->eq1_bands, MAX_EQ_BANDS);
     r.eq(MODULE_ID_EQ_DSP_2, on(10), d->eq2_pregain_q88, d->eq2_bands, MAX_EQ_BANDS);
@@ -271,7 +271,6 @@ int readV20(nvs_handle_t slot, const DspPipeline& pipeline, DspGraph& g, std::un
         r.eq(MODULE_ID_SUB_EQ, subOn(2), s->eq_pregain_q88, s->eq_bands, MAX_EQ_BANDS);
         r.dynamicEq(MODULE_ID_SUB_DYNAMIC_EQ, subOn(3), *s);
         r.drc(MODULE_ID_SUB_DRC, subOn(4), *s);
-        r.virtualBass(MODULE_ID_SUB_VIRTUAL_BASS, subOn(5), *s);
     }
 #endif
     return (int)(r.p - records.get());

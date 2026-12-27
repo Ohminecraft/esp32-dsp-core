@@ -155,6 +155,19 @@ void IndexSelectableFilter::setPreset(uint8_t index, const ISFPreset& preset, ui
     if (index >= _numPresets) _numPresets = index + 1;
 }
 
+// The filters of the presets hold no state: what rings is in _stateA and _stateB. It passes through the filter that changes,
+// which takes it over into the other form.
+void IndexSelectableFilter::useFilterForm() {
+    for (int i = 0; i < ISF_MAX_PRESETS; i++) {
+        ParametricEQ& eq = _presets[i].filters;
+        float (*bank)[4] = i == _activeA ? _stateA : i == _activeB ? _stateB : nullptr;
+        for (int b = 0; bank && b < MAX_EQ_BANDS; b++) eq._filters[b].setState(bank[b]);
+        eq.setFilterForm(_filterForm);
+        for (int b = 0; bank && b < MAX_EQ_BANDS; b++) memcpy(bank[b], eq._filters[b].getState(), sizeof(bank[b]));
+        eq.reset();
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Level → preset index
 //
@@ -188,9 +201,13 @@ void IRAM_ATTR IndexSelectableFilter::applyPreset(
     // Preset pregain is applied once, by the per-sample ramp in process().
     for (int b = 0; b < MAX_EQ_BANDS; b++) {
         if (!preset.filters.getBandParams(b).enabled) continue;
-        Biquad filter = preset.filters._filters[b];
-        BiquadProcess process_filter;
+        const Biquad& filter = preset.filters._filters[b];
         float* st = stateBank[b];
+        if (filter.isSvf()) {
+            Biquad::svfStereo(filter.getCoeffs(), st, bufL, bufR, bufL, bufR, numSamples);
+            continue;
+        }
+        BiquadProcess process_filter;
         process_filter.processPlanar(bufL, bufR, numSamples, filter.getCoeffs(), st);
     }
 }

@@ -116,6 +116,11 @@ public:
     float   getEnergyDb()    const { return _energyDb;    }  // dBFS (RMS of the bass band)
     float   getGuardGain()   const { return _guardGain;   }  // 1.0 = boost untouched, <1 = headroom-limited
 
+    bool    hasFilters() const override { return true; }
+
+protected:
+    void    useFilterForm() override;
+
 private:
     uint8_t _moduleId = MODULE_ID_DYNAMIC_BASS;
     // ---- Filters ----

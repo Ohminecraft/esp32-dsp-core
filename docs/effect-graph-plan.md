@@ -9,6 +9,7 @@ Trạng thái: **đã duyệt**. Bản đầu duyệt ngày 26/12/2026; cùng ng
 | 3a. Block tự do trong firmware và CLI | Xong. Host test và build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 3b. Tab Schematic | Xong. Test trên máy tính đạt với Electron (cổng COM giả và WebSocket), UI nhúng và cỡ màn hình điện thoại; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 3c. Xuất/nạp file | Xong, firmware không đổi. Host test, Electron, UI nhúng và cỡ màn hình điện thoại đều đạt; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
+| 3d. Việc làm thêm trước giai đoạn 4 | Code và test trên máy tính xong, xem [mục 10](#viec-lam-them). Chưa chạy trên board. Nguồn thứ hai đang chờ chốt |
 | 4. Nhánh song song | Chưa. Tới lúc đó Mixer vẫn bị từ chối, vì trộn hai nhánh khác lookahead khi chưa bù trễ sẽ bị comb |
 | 5. Hoàn thiện | Chưa |
 
@@ -72,8 +73,8 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 
 ### 4.1 Block
 
-- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Virtual Bass, Dynamic EQ, ISF, Left/Right EQ, DRC. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
-- **ID** là địa chỉ của một block trong lệnh, CLI và preset. `0x01-0x15` là block có sẵn, `0x16-0x1F` để dành, `0x20-0x7F` là block thêm vào, từ `0x80` là cổng, Mono và Mixer.
+- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF, Left/Right EQ, DRC, Bass Enhancer. Số 6 là Virtual Bass, đã bỏ. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
+- **ID** là địa chỉ của một block trong lệnh, CLI và preset. `0x01-0x14` là block có sẵn (`0x0F` và `0x15` là Virtual Bass, đã bỏ, không dùng lại), `0x16-0x1F` để dành, `0x20-0x7F` là block thêm vào, từ `0x80` là cổng, Mono và Mixer.
 - Thêm một EQ khi EQ 2 đang không dùng thì lấy lại EQ 2 trước, hết mới tạo block mới. Tên block mới là loại cộng số (`eq3`, `drc2`); số đó lưu trong sơ đồ nên xoá block khác không làm đổi tên.
 - Block mới có tham số mặc định và ở trạng thái tắt, trừ block Volume.
 
@@ -81,7 +82,8 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 
 - Mặc định: `IN → MM Param Gain → Pre EQ → Pre Gain`, rồi chia hai: main (Compander đến Post Gain) và sub (Mono đến Sub Gain).
 - **Khoá**: `IN → MM Param Gain → Pre EQ` ở đầu, `Post Gain` ngay trước OUT, `Sub Gain` ngay trước OUT SUB. Lý do: volume và tone trên TFT phải tác động lên cả hai đầu ra, và Sub Gain là công tắc của sub.
-- **Đường sub phải đi qua một Mono chung**, delay căn sub đặt ở đó.
+- Delay căn sub đặt ở chỗ đường sub rời đường main. Sub rời main ở nhiều chỗ thì phải gom qua một Mono chung.
+- Trên đường sub có block Mono thì sub là mono (sơ đồ mặc định), không có thì sub là stereo (từ 3d). ESP32 thường luôn mono.
 - Main lấy tín hiệu từ một effect của sub được, nhưng phần đó là mono.
 
 ### 4.3 Từ hình vẽ sang code chạy
@@ -136,15 +138,15 @@ Mỗi block thêm vào, trên S3 (kích thước lấy từ bản build; CPU đo
 
 | Loại | RAM trong | PSRAM | CPU, cycles/sample |
 |---|---|---|---|
-| Volume | 56 byte | | chưa đo riêng |
-| EQ | 512 byte | | tuỳ số band |
-| Compander | 236 byte | 7,7 KB | chưa đo riêng |
+| Volume | 60 byte | | chưa đo riêng |
+| EQ | 596 byte | | tuỳ số band |
+| Compander | 468 byte | 7,7 KB | chưa đo riêng |
 | Exciter | 1,2 KB | | chưa đo riêng |
+| Bass Enhancer | 384 byte | | chưa đo |
 | Dynamic Bass | 1,6 KB | 7,7 KB | 305 |
-| Virtual Bass | 1,1 KB | | 257 |
-| Dynamic EQ | 1,1 KB | 7,7 KB | tuỳ số band |
-| ISF | 5,6 KB | 7,7 KB | 260, lúc chuyển preset tới 560 |
-| Left/Right EQ | 1,1 KB | | tuỳ số band |
+| Dynamic EQ | 1,3 KB | 7,7 KB | tuỳ số band |
+| ISF | 6,4 KB | 7,7 KB | 260, lúc chuyển preset tới 560 |
+| Left/Right EQ | 1,2 KB | | tuỳ số band |
 | DRC | 0,7 KB | 31 KB | tuỳ số dải |
 
 Board của người dùng còn khoảng 100 KB RAM trong và 8 MB PSRAM, nên giới hạn thật là CPU.
@@ -169,7 +171,7 @@ Mỗi bước build cả `esp32s3` lẫn `esp32`, rồi dừng lại chờ chạ
 | 4. Song song | Mixer, bù trễ, chia core cho nhánh song song | Host test: hai nhánh cùng nội dung nhưng khác lookahead trộn lại không bị comb. Board: đo CPU của Mixer và delay |
 | 5. Hoàn thiện | Cảnh báo, TFT, docs | Người dùng chốt |
 
-Không đụng `config.h`, `pin_config.h`, I2S hay clock.
+Không đụng `config.h`, `pin_config.h`, I2S hay clock. Ngoại lệ: ngõ ra sub hai kênh ở 3d.
 
 **Để sau**: block Crossover/Delay riêng, tách L và R thành hai dây.
 
@@ -182,3 +184,34 @@ Không đụng `config.h`, `pin_config.h`, I2S hay clock.
 5. Bỏ kéo thứ tự chuỗi; ba tab Main, Left Right, Sub Out gộp vào Schematic.
 6. TFT chỉ sửa block có sẵn.
 7. Slot do bản mới lưu không cần đọc được bằng v20.
+
+<a name="viec-lam-them"></a>
+
+## 10. Việc làm thêm trước giai đoạn 4 (3d)
+
+Người dùng yêu cầu ngày 27/12/2026.
+
+| Việc | Đã làm |
+|---|---|
+| Đặt tên cho block | Tên là một phần của sơ đồ: có Undo, lưu trong preset và file, sửa ở ô Name, bằng F2 hoặc `graph name`. Lệnh và CLI vẫn dùng tên ngắn. Tối đa 32 byte |
+| Compander theo đường cong | Tối đa 5 điểm (level, gain, knee), hai ratio ở hai đầu, detector Peak hoặc RMS (trung bình biên độ của cả hai kênh), attack và release riêng cho gain, make-up gain. Gain đi thẳng giữa hai lần tính. Preset cũ nghe giống từng bit |
+| Bass Enhancer | Loại block mới, code tự viết: tách bass ở crossover, nâng theo mức (tiếng nhỏ nâng nhiều), chuyển dần từ nốt gốc sang hài bậc 2, cắt phần loa không phát được. Người dùng đưa source tham khảo ngày 27/12/2026, cách làm việc được chỉnh lại theo đó, không chép code của nó |
+| Bỏ Virtual Bass | Người dùng quyết định ngày 27/12/2026 vì tiếng lạ và tốn CPU. Preset, sơ đồ và file cũ có block này vẫn đọc được: block bị lấy ra, chỗ trống được nối lại. Số loại, ID và bit bật/tắt của nó không dùng lại |
+| Chọn Biquad hoặc SVF | Cho mọi block có filter, đổi khi đang phát không nghe thấy. Mặc định Biquad, giống trước |
+| Ngõ ra sub 2 kênh | Bỏ block Mono thì sub là stereo. Sơ đồ và file cũ không có Mono thì khi đọc sẽ được thêm một block, để nghe như cũ. Tốn thêm 8 KB RAM trong cho DMA, 1 KB buffer và 19 KB PSRAM |
+
+Phải đo trên board: CPU của SVF, Compander mới và Bass Enhancer (`prof on`), và ngõ ra sub khi có mạch.
+
+**Nguồn thứ hai (IN 2, ví dụ AUX qua PCM1808): chưa làm, người dùng đang nghiêng về B.**
+
+- PCM1808 cần clock hệ thống 256, 384 hoặc 512 fs kể cả khi là slave, nên ESP32 phải là master của đường này. Thạch anh của ESP32 và của QCC5125 lệch nhau, nên clock của ESP32 phải bám theo QCC5125, nếu không thì phải resample.
+- Mixer cần bù trễ của giai đoạn 4.
+
+| Hướng | Nghĩa là | Đổi lại |
+|---|---|---|
+| A | ESP32 làm master của tất cả | QCC5125 phải chạy được ở chế độ slave |
+| **B** | DAC và PCM1808 dùng clock của ESP32, clock này bám theo QCC5125 | Dời dây BCK/LRCK của DAC sang ESP32. AUX phát được cả khi không có Bluetooth |
+| C | Dây như hiện nay, chỉ PCM1808 dùng clock của ESP32 | QCC5125 ngừng clock thì AUX cũng im |
+| D | Resample thật sự | Tốn CPU nhất |
+
+B và C cần 4 chân, đề xuất GPIO 14, 16, 17, 18. Cách chọn giữa B và C: ngắt Bluetooth rồi xem log có dòng `Pipeline stopped: clock absent` không. Có thì phải là B, không có thì C là đủ.

@@ -60,7 +60,7 @@
 // DSP Pipeline — Module Count
 // ============================================================================
 
-#define DSP_MODULE_COUNT        15      // Total modules in pipeline
+#define DSP_MODULE_COUNT        14      // Total modules in pipeline
 
 // Module IDs (UART protocol)
 #define MODULE_ID_PRE_GAIN      0x01
@@ -77,7 +77,7 @@
 #define MODULE_ID_ISF_2         0x0C
 #define MODULE_ID_PRE_EQ        0x0D  // Pre EQ (3-band tone control: Bass/Mid/Treble)
 #define MODULE_ID_MMPARAM_GAIN  0x0E
-#define MODULE_ID_VIRTUAL_BASS  0x0F
+// 0x0F was Virtual Bass. Do not use it again: presets of older firmware have it
 #define MODULE_ID_SYSTEM        0xF0
 
 // ── Sub-out chain (separate from _chain[]; only active when USING_SUB_OUT is defined) ──
@@ -88,7 +88,7 @@
 #define MODULE_ID_SUB_EQ            0x12
 #define MODULE_ID_SUB_DYNAMIC_EQ    0x13
 #define MODULE_ID_SUB_DRC           0x14
-#define MODULE_ID_SUB_VIRTUAL_BASS  0x15
+// 0x15 was Virtual Bass, as 0x0F above
 
 // ============================================================================
 // Command IDs (UART protocol)

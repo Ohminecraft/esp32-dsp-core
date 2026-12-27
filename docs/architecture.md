@@ -35,7 +35,7 @@ On the ESP32-S3 the graph is cut in two stages. Core 0 runs the first one on the
 
 ### 2. Audio path
 
-- Input and main output share one I2S port in full duplex, with 32-bit slots. The subwoofer DAC has the second port, on the same bit and word clock.
+- Input and main output share one I2S port in full duplex, with 32-bit slots. The subwoofer DAC has the second port, on the same bit and word clock, with two channels (one on the classic ESP32, which has no memory to spare).
 - By default the ESP32 is I2S slave and the source, for example a QCC5125, is the master. With `USE_MASTER_MODE` the ESP32 makes the clock, and the rate is fixed at `DSP_SAMPLE_RATE_DEFAULT`.
 - A block is `DSP_FRAME_SIZE` frames (256). Samples are converted to 32-bit float after reading and limited to full scale when they are written.
 - The driver holds 8 DMA buffers of one block each.
@@ -48,8 +48,8 @@ On the ESP32-S3 the graph is cut in two stages. Core 0 runs the first one on the
 What the app draws is a list of blocks and wires. The device checks it and compiles it into a list of steps for the audio task (`dsp_graph.*`).
 
 - IN → MM Gain → Pre EQ is fixed at the start. Post Gain feeds OUT, Sub Gain feeds OUT SUB.
-- The subwoofer path leaves the main path through one Mono block, (L+R)/2, and is delayed there to match the lookahead of the main path.
-- A block has a type (what it does) and an ID (its address in commands and presets). Built-in blocks have fixed IDs, added ones get an ID from 0x20 on.
+- Where the subwoofer path leaves the main path it is delayed, to match the lookahead of the main path. It is stereo, or (L+R)/2 if there is a Mono block on it, as in the factory graph. On the classic ESP32 it is always mono.
+- A block has a type (what it does) and an ID (its address in commands and presets). Built-in blocks have fixed IDs, added ones get an ID from 0x20 on. A name that the user gives it is stored with the graph and only shown by the app.
 - Loops, open inputs and two wires on one input are refused, and the answer names the block. Mixers, that is parallel branches that are added again, are part of the format but still refused.
 
 When a new graph is applied, the control task compiles it and creates the new blocks. The output fades out, the audio task changes over between two blocks, and the output fades in. Blocks that were removed are deleted later on core 0. A graph that leads to the same steps does not interrupt the sound.
@@ -58,8 +58,8 @@ The graph from the factory:
 
 | Path | Blocks in order |
 |---|---|
-| Main | MM Gain, Pre EQ, Pre Gain, Compander, Exciter, Dynamic Bass, Virtual Bass, Dynamic EQ, ISF 1, EQ 1, EQ 2, Left/Right EQ, DRC, Post Gain |
-| Sub, after Pre Gain | Mono, Dynamic Bass, Virtual Bass, EQ, Dynamic EQ, ISF 2, DRC, Sub Gain |
+| Main | MM Gain, Pre EQ, Pre Gain, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF 1, EQ 1, EQ 2, Left/Right EQ, DRC, Post Gain |
+| Sub, after Pre Gain | Mono, Dynamic Bass, EQ, Dynamic EQ, ISF 2, DRC, Sub Gain |
 
 In a build without `USING_SUB_OUT` there is no sub path, and ISF 2 sits after ISF 1.
 
@@ -88,7 +88,7 @@ Two missing blocks in a row (30 ms without a clock) mute at once, because the so
 | System settings of the CLI | `nvs`, only the values that were changed |
 | Selected preset, WiFi, display settings | `nvs` |
 
-Presets of older firmware are read and converted. Older firmware cannot read presets saved by this one. An empty or damaged slot gives the factory settings.
+Presets of older firmware are read and converted. In those from before the sub output had two channels, a sub path without a Mono block gets one, so that it sounds as before. Older firmware cannot read presets saved by this one. An empty or damaged slot gives the factory settings.
 
 ### 7. Memory
 
@@ -111,7 +111,7 @@ Trên ESP32-S3 sơ đồ được cắt thành hai phần. Core 0 tính phần �
 
 ### 2. Đường âm thanh
 
-- Ngõ vào và ngõ ra chính dùng chung một cổng I2S full duplex, slot 32 bit. DAC sub dùng cổng thứ hai, chung bit clock và word clock.
+- Ngõ vào và ngõ ra chính dùng chung một cổng I2S full duplex, slot 32 bit. DAC sub dùng cổng thứ hai, chung bit clock và word clock, có hai kênh (ESP32 đời cũ chỉ một kênh vì thiếu bộ nhớ).
 - Mặc định ESP32 là I2S slave, nguồn phát (ví dụ QCC5125) là master. Với `USE_MASTER_MODE` thì ESP32 tạo clock và tần số cố định ở `DSP_SAMPLE_RATE_DEFAULT`.
 - Một block là `DSP_FRAME_SIZE` frame (256). Mẫu được đổi sang float 32 bit khi đọc và chặn ở mức tối đa khi ghi.
 - Driver giữ 8 buffer DMA, mỗi buffer một block.
@@ -124,8 +124,8 @@ Trên ESP32-S3 sơ đồ được cắt thành hai phần. Core 0 tính phần �
 Thứ app vẽ ra là một danh sách khối và dây. Thiết bị kiểm tra rồi biên dịch thành danh sách bước cho task Audio (`dsp_graph.*`).
 
 - IN → MM Gain → Pre EQ cố định ở đầu. Post Gain nối vào OUT, Sub Gain nối vào OUT SUB.
-- Đường sub rời đường chính qua một khối Mono, (L+R)/2, và được làm trễ tại đó cho khớp lookahead của đường chính.
-- Mỗi khối có loại (làm gì) và ID (địa chỉ trong lệnh và preset). Khối có sẵn có ID cố định, khối thêm vào nhận ID từ 0x20.
+- Tại chỗ rời đường chính, đường sub được làm trễ cho khớp lookahead của đường chính. Đường này là stereo, hoặc là (L+R)/2 nếu trên đó có khối Mono, như sơ đồ xuất xưởng. Trên ESP32 đời cũ nó luôn là mono.
+- Mỗi khối có loại (làm gì) và ID (địa chỉ trong lệnh và preset). Khối có sẵn có ID cố định, khối thêm vào nhận ID từ 0x20. Tên do người dùng đặt được lưu cùng sơ đồ và chỉ để app hiển thị.
 - Vòng lặp, ngõ vào hở và hai dây vào một ngõ đều bị từ chối, câu trả lời chỉ rõ khối nào. Mixer (tách nhánh song song rồi cộng lại) đã có trong định dạng nhưng vẫn bị từ chối.
 
 Khi áp dụng sơ đồ mới, task Control biên dịch và tạo các khối mới. Âm thanh nhỏ dần, task Audio chuyển sang sơ đồ mới giữa hai block, rồi âm thanh to lại. Khối bị bỏ được xoá sau đó trên core 0. Sơ đồ cho ra cùng các bước thì không làm gián đoạn âm thanh.
@@ -157,7 +157,7 @@ Thiếu hai block liên tiếp (30 ms không có clock) thì mute ngay, vì ngu�
 | Cài đặt hệ thống của CLI | `nvs`, chỉ những giá trị đã đổi |
 | Preset đang chọn, WiFi, cài đặt màn hình | `nvs` |
 
-Preset của firmware cũ vẫn đọc được và được chuyển đổi. Firmware cũ không đọc được preset do bản này lưu. Slot trống hoặc hỏng thì dùng giá trị xuất xưởng.
+Preset của firmware cũ vẫn đọc được và được chuyển đổi. Với preset từ thời ngõ ra sub chỉ có một kênh, đường sub chưa có khối Mono sẽ được thêm một khối để nghe như trước. Firmware cũ không đọc được preset do bản này lưu. Slot trống hoặc hỏng thì dùng giá trị xuất xưởng.
 
 ### 7. Bộ nhớ
 

@@ -34,6 +34,7 @@ The drawing is what the device runs: every block is one effect, the wires are th
 | connect | drag from an output (orange) to an input (blue), or click one and then the other block |
 | swap input and output of a block | hold one of its pins for half a second |
 | remove a block or a wire | click it, then **Delete** or the Delete key |
+| give a block a name of your own | double-click it, or press F2, and type into **Name** at the top of its panel. Up to 32 letters, fewer with accents |
 | move several blocks | draw a box around them with the left button, then drag one of them |
 | move the view, zoom | hold the right button and drag, turn the mouse wheel |
 | see everything again | click the percentage between − and + |
@@ -44,7 +45,11 @@ The drawing is what the device runs: every block is one effect, the wires are th
 
 New blocks start switched off, so that you can set them up first. Only the gain block starts switched on.
 
-**The way to the sub** begins at a **Mono** block. It can leave the main path after any block. Put an EQ with a low pass into it, otherwise the sub gets the full range. The app warns if there is none.
+**The way to the sub** can leave the main path after any block. Put an EQ with a low pass into it, otherwise the sub gets the full range. The app warns if there is none.
+
+The sub output has two channels. The factory drawing has a **Mono** block on the way there, so both carry (L+R)/2. Remove it, and the sub output is stereo: left on one channel of the second DAC, right on the other. The classic ESP32 has only one channel there and mixes to mono by itself.
+
+**Names** belong to the drawing: they are part of the draft, of presets and of files. In the CLI a block keeps its short name, `eq3`.
 
 The numbers beside the zoom buttons are the load of the two cores. The load of a single block is shown on the block.
 
@@ -65,6 +70,21 @@ The numbers beside the zoom buttons are the load of the two cores. The load of a
 The range only changes the view. A band can have up to ±24 dB in every range, and one outside the visible range is drawn as an arrow at the edge. The range and the sizes are remembered by the browser or app, not by the device.
 
 An EQ has 10 bands. The ISF block has one EQ for each of its presets and moves between them with the level of the music.
+
+**Filter** above the bands chooses how the filters of a block are calculated, see [Parameters](./parameter-tuning.md).
+
+#### Compander graph
+
+The graph shows the level that comes in from left to right and the level that goes out from bottom to top. On the dashed diagonal nothing changes. The dot on the curve is the music at this moment.
+
+| To | Do |
+|---|---|
+| add a point | double-click an empty place in the graph, or **Add point**. There can be five |
+| set level and gain | drag the point |
+| set the knee | turn the mouse wheel over the selected point |
+| put a point back on the diagonal | double-click it |
+| set the two ratios | drag the squares at the ends of the curve |
+| remove a point | × in its row |
 
 ### 4. Presets
 
@@ -102,6 +122,10 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `graph` | show the drawing and the load of its blocks |
 | `graph add eq before drc`, then `graph apply` | add a block |
 | `graph connect eq1 mono` | take the signal of the sub after EQ 1 |
+| `graph remove mono` | make the sub output stereo |
+| `graph name eq3 Front speakers` | give a block a name; without a text the name is taken away |
+| `set comp.k2 level=-50 gain=6 width=6` | second point of the curve of the Compander. `set comp.k2 off` removes it |
+| `set eq1.filter svf` | how the filters of a block are calculated: `biquad` or `svf` |
 | `sys` | show the system settings |
 | `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
 | `log on`, `prof on` | show the log and the CPU profile of the device |
@@ -191,6 +215,7 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 | nối dây | kéo từ ngõ ra (cam) đến ngõ vào (xanh dương), hoặc bấm một đầu rồi bấm khối kia |
 | đổi chỗ ngõ vào và ngõ ra của khối | giữ một đầu nối nửa giây |
 | xoá khối hoặc dây | bấm chọn, rồi **Delete** hoặc phím Delete |
+| đặt tên riêng cho khối | bấm đúp vào khối, hoặc nhấn F2, rồi gõ vào ô **Name** trên đầu bảng chỉnh. Tối đa 32 chữ, có dấu thì ít hơn |
 | di chuyển nhiều khối | giữ chuột trái và kéo khung quanh chúng, rồi kéo một khối trong đó |
 | di chuyển khung nhìn, phóng to thu nhỏ | giữ chuột phải và kéo, lăn chuột |
 | xem lại toàn bộ | bấm vào số phần trăm giữa − và + |
@@ -201,7 +226,11 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 
 Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng khối Gain bật sẵn.
 
-**Đường ra sub** bắt đầu từ khối **Mono**, có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
+**Đường ra sub** có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
+
+Ngõ ra sub có hai kênh. Sơ đồ xuất xưởng có khối **Mono** trên đường này nên cả hai kênh đều là (L+R)/2. Xoá khối đó thì ngõ ra sub thành stereo: trái ra một kênh của DAC thứ hai, phải ra kênh kia. ESP32 đời cũ chỉ có một kênh ở đây và tự trộn thành mono.
+
+**Tên khối** thuộc về hình vẽ: nằm trong bản nháp, preset và file. Trong CLI khối vẫn dùng tên ngắn, `eq3`.
 
 Hai con số cạnh nút zoom là tải của hai nhân. Tải của từng khối hiện trên khối đó.
 
@@ -222,6 +251,21 @@ Hai con số cạnh nút zoom là tải của hai nhân. Tải của từng kh�
 Mức này chỉ đổi cách hiển thị. Ở mức nào band cũng chỉnh được tối đa ±24 dB, band nằm ngoài phạm vi đang xem được vẽ thành mũi tên ở mép. Mức gain và các kích thước do trình duyệt hoặc app nhớ, không lưu trong thiết bị.
 
 Một EQ có 10 band. Khối ISF có một EQ cho mỗi preset của nó và chuyển giữa các preset theo độ lớn của nhạc.
+
+Ô **Filter** phía trên các band chọn cách tính filter của khối, xem [Tham số](./parameter-tuning.md#tiếng-việt).
+
+#### Đồ thị Compander
+
+Chiều ngang là mức đi vào, chiều dọc là mức đi ra. Nằm trên đường chéo đứt nét là không đổi. Chấm trên đường cong là nhạc ngay lúc đó.
+
+| Muốn | Làm |
+|---|---|
+| thêm điểm | bấm đúp vào chỗ trống trên đồ thị, hoặc **Add point**. Tối đa năm điểm |
+| chỉnh level và gain | kéo điểm đó |
+| chỉnh knee | lăn chuột trên điểm đang chọn |
+| đưa điểm về đường chéo | bấm đúp vào điểm |
+| chỉnh hai ratio | kéo ô vuông ở hai đầu đường cong |
+| xoá điểm | × trong hàng của điểm đó |
 
 ### 4. Preset
 
@@ -250,6 +294,8 @@ MM Gain, mute, các cài đặt `sys` và cài đặt WiFi không nằm trong pr
 Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `help eq1` cho biết tham số của khối và phạm vi. Các lệnh thường dùng nằm trong [bảng ở phần tiếng Anh](#5-cli-tab).
 
 - `graph add`, `graph connect`... chỉ là bản nháp, phải có `graph apply`.
+- `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.
+- `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
 - `log on` hiện log của thiết bị, `prof on` hiện thêm số đo CPU.
 

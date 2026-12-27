@@ -15,6 +15,7 @@ Every parameter with its name in the settings panel, its name in the CLI, its ra
 - From the factory all effects are off, and so is the sub output. Only the gains, Pre EQ and the low pass of the sub EQ are on.
 - The sliders of the panel stop earlier in a few places: gain boost of Dynamic Bass at 20 dB, Q of the DRC at 4, release times start at 10 ms.
 - **Lookahead** delays the sound by the time that is set, so that an effect can react before a peak arrives. The sub path is delayed by the same time.
+- **Filter** (`eq1.filter`, `drc.filter` and so on: every block with filters) chooses how they are calculated, `biquad` or `svf`. Both give the same curve. `svf` has far less rounding noise at low frequencies and needs more CPU: try it for low bands with a high Q, and look at the load of the block. Factory: `biquad`.
 
 ### Gain
 
@@ -29,7 +30,7 @@ Pre Gain (`pre_gain`), Post Gain (`post_gain`), Sub Gain (`sub`), added gain blo
 
 - Pre Gain comes before the effects. Lower it when an EQ raises the level much.
 - Post Gain is the last block. There is no limiter after it: what is louder than full scale is cut off.
-- Mono sends (L+R)/2 to both sides.
+- Mono sends (L+R)/2 to both sides. The Mono block of the drawing does the same and has nothing to set.
 - The switch of Sub Gain turns the sub output on and off. Phase invert helps when sub and speakers cancel each other around the crossover: use the setting with more bass.
 - MM Gain is the volume of the display and has no settings here.
 
@@ -94,20 +95,38 @@ Below the low threshold EQ Low works fully, at the normal threshold neither does
 
 ### Compander
 
-`comp`. Changes the dynamics above and below one threshold.
+`comp`. Compressor, limiter and expander in one: a curve says how loud each input level comes out. It has up to five points. Between two points it is a straight line, below the lowest and above the highest one the two ratios go on.
+
+Each point, `comp.k1` to `comp.k5`:
 
 | Panel | CLI | Range | Factory |
 |---|---|---|---|
-| Threshold | `threshold` | -60 to 0 dB | -20 |
+| Level | `level` | -90 to 0 dB | -20 (point 1) |
+| Gain | `gain` | -60 to 24 dB | 0 |
+| Knee | `width` | 0 to 24 dB | 0 |
+| Add point, × | `enabled` | on / off, point 1 is always on | off |
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
 | Ratio below | `ratio_below` | 0.1 to 10 : 1 | 1 |
-| Ratio above | `ratio_above` | 1 to 10 : 1 | 4 |
-| Attack | `attack` | 1 to 2000 ms | 10 |
-| Release | `release` | 1 to 2000 ms | 200 |
+| Ratio above | `ratio_above` | 1 to 100 : 1 | 4 |
+| Detector | `detector` | `peak`, `rms` | `peak` |
+| Attack (peak) | `attack` | 0.01 to 5000 ms | 10 |
+| Release (peak) | `release` | 0.01 to 5000 ms | 200 |
+| Average time (RMS) | `average` | 0.01 to 5000 ms | 100 |
+| Gain attack | `gain_attack` | 0 to 5000 ms | 0 |
+| Gain release | `gain_release` | 0 to 5000 ms | 0 |
+| Make-up gain | `makeup` | ±24 dB | 0 |
 | Lookahead | `lookahead` | 0 to 10 ms | 0 |
 | only in the CLI | `pregain` | 0.01 to 7.99, linear factor | 1 |
 
-- Ratio above makes loud parts quieter. 1 = unchanged.
-- Ratio below: more than 1 makes quiet parts louder, up to 36 dB and noise included, less than 1 makes them quieter. 1 = unchanged.
+- Gain is what a signal at this level gets, so a point with 0 dB lies on the line where nothing changes. Knee rounds the corner over that many dB. `threshold` is another name for the level of point 1.
+- Ratio above makes loud parts quieter. 1 = unchanged, from about 20 on it is a limiter.
+- Ratio below: less than 1 makes quiet parts quieter (expander, noise gate), more than 1 makes them louder, noise included. 1 = unchanged.
+- The peak detector follows every wave, which suits limiting. RMS goes by the average magnitude of both channels and sounds calmer. It reads a sine 3.9 dB below its peak, and music with short peaks further below them, so its points have to lie lower.
+- Gain attack and gain release slow the gain itself down, after the detector. 0 = off.
+- The gain with the make-up gain stays between -96 and +36 dB.
+- Examples: a limiter at -6 dB is one point at -6 dB, ratio above 100, attack 0.1 ms, lookahead 1 ms. To hold back noise as well, add a point at -60 dB with 0 dB gain and set ratio below to 0.5.
 
 ### DRC
 
@@ -167,22 +186,29 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - Boost enhanced adds a wide peak at the cutoff.
 - Clip attack is how fast the boost goes, clip release how fast it comes back.
 
-### Virtual Bass
+### Bass Enhancer
 
-`vbass`. Adds harmonics of the lowest notes. The ear hears the low note even if the speaker cannot play it.
+`bassenh1`, only as an added block. More and denser bass from small speakers: it raises the bass around the two corners, the quieter it is the more, puts the 2nd harmonic in the place of the lowest notes and holds back what the speaker cannot play.
 
 | Panel | CLI | Range | Factory |
 |---|---|---|---|
-| Crossover | `xover` | 40 to 250 Hz | 90 |
-| Intensity | `intensity` | 0 to 100 % | 60 |
-| Harmonic gain | `gain` | ±12 dB | 0 |
-| Even mix | `even_mix` | 0 to 100 % | 50 |
-| Fundamental cut | `fund_cut` | 0 = off, 20 to 200 Hz | 0 |
+| Effect strength | `strength` | 0 to 100 % | 50 |
+| Low-pass corner | `lowpass` | 40 to 400 Hz | 100 |
+| High-pass corner | `highpass` | 20 to 200 Hz | 100 |
+| Harmonic content | `harmonics` | 0 to 100 % | 100 |
+| Crossover | `xover` | 40 to 500 Hz | 200 |
+| Mixing balance | `balance` | 0 to 100 % | 50 |
 
-- Crossover: about the lowest frequency the speaker plays well.
-- Even mix: 0 % gives odd harmonics only, 100 % even ones only.
-- Fundamental cut is a high pass for the original bass. It spares small speakers what they cannot play.
-- On the way to the sub, put it after the low pass. An EQ that comes later removes the harmonics again.
+- Crossover: about the lowest frequency the speaker plays well. It splits the sound into bass and the rest, 18 dB per octave.
+- High-pass corner: the lowest frequency the speaker can still move. Below it the bass falls steeply, whatever the other settings are.
+- Low-pass corner: where the raised part ends at the top. The original bass is let through from there on.
+- Effect strength: up to which level the bass gets the full boost, about 16 dB with the factory corners. At 50 % that is bass up to -47 dBFS, and every 10 % more add 13 dB. Above that level it gets 1 dB less for every 2 dB. From about 87 % on the boost is always complete.
+- Harmonic content: 0 % raises the note itself, 100 % only its 2nd harmonic, one octave higher. The ear completes the low note, and the speaker is spared. In between, both.
+- Mixing balance: 50 % leaves both parts as they are. Towards 100 % the bass gets up to twice as loud and the rest disappears, towards 0 % it is the other way round.
+- With strength 0 % there is less bass than without the block, since the corners still apply. To compare, switch the block off.
+- Bass that is on average below -70 dBFS is not raised. What is raised never goes above full scale.
+- The meters show the peak level of the bass and how much is being added between the corners.
+- Dynamic Bass, in contrast, raises everything below a corner and adds no harmonics.
 
 ---
 
@@ -195,12 +221,13 @@ Các bảng ở phần tiếng Anh cho biết tên trên bảng chỉnh, tên tr
 - Khối thêm vào có tên `eq3`, `comp2`, `isf3`, `gain1`..., khối của đường sub là `sub.eq`, `sub.drc`...
 - Khi xuất xưởng, mọi hiệu ứng và cả ngõ ra sub đều tắt. Chỉ có các gain, Pre EQ và low pass của EQ sub là bật.
 - **Lookahead** làm trễ tiếng đúng bằng thời gian đã đặt, để hiệu ứng kịp phản ứng trước khi đỉnh tín hiệu đến. Đường sub được làm trễ theo.
+- **Filter** (`eq1.filter`, `drc.filter`..., khối nào có filter cũng có) chọn cách tính filter: `biquad` hoặc `svf`. Hai cách cho cùng một đường cong. `svf` có nhiễu làm tròn ở tần số thấp ít hơn nhiều nhưng tốn CPU hơn: nên thử với band thấp có Q cao, và xem tải của khối. Xuất xưởng: `biquad`.
 
 ### [Gain](#gain)
 
 - Pre Gain nằm trước các hiệu ứng, giảm nó khi EQ nâng nhiều.
 - Post Gain là khối cuối. Sau nó không có limiter, phần vượt mức tối đa sẽ bị cắt.
-- Mono đưa (L+R)/2 ra cả hai kênh.
+- Mono đưa (L+R)/2 ra cả hai kênh. Khối Mono trong hình vẽ cũng làm đúng việc đó và không có gì để chỉnh.
 - Công tắc của Sub Gain bật và tắt ngõ ra sub. Phase invert dùng khi sub và loa chính triệt nhau quanh điểm cắt: chọn vị trí nào nghe nhiều bass hơn.
 - MM Gain là âm lượng trên màn hình, không có gì để chỉnh ở đây.
 
@@ -225,8 +252,15 @@ Hai EQ: **EQ Low** cho nhạc nhỏ, **EQ High** cho nhạc lớn. Dưới Low t
 
 ### [Compander](#compander)
 
-- Ratio above làm phần lớn tiếng nhỏ lại. 1 = giữ nguyên.
-- Ratio below lớn hơn 1 làm phần nhỏ tiếng to lên (tối đa 36 dB, kể cả tiếng ồn), nhỏ hơn 1 làm phần đó nhỏ đi. 1 = giữ nguyên.
+Compressor, limiter và expander trong một khối: một đường cong cho biết mỗi mức ngõ vào ra to bao nhiêu. Đường cong có tối đa năm điểm, giữa hai điểm là đoạn thẳng, dưới điểm thấp nhất và trên điểm cao nhất thì đi theo hai ratio.
+
+- Gain của một điểm là lượng tín hiệu ở mức đó được tăng hay giảm, nên điểm có gain 0 dB nằm trên đường "không đổi". Knee bo tròn góc trong khoảng bấy nhiêu dB. `threshold` là tên khác của level điểm 1.
+- Ratio above làm phần lớn tiếng nhỏ lại. 1 = giữ nguyên, từ khoảng 20 trở lên là limiter.
+- Ratio below nhỏ hơn 1 làm phần nhỏ tiếng nhỏ hơn nữa (expander, noise gate), lớn hơn 1 làm phần đó to lên, kể cả tiếng ồn. 1 = giữ nguyên.
+- Detector Peak bám theo từng dao động, hợp để limit. RMS theo biên độ trung bình của cả hai kênh (Average time), nghe êm hơn. Với sóng sin nó đọc thấp hơn đỉnh 3,9 dB, với nhạc có đỉnh ngắn thì thấp hơn nữa, nên các điểm phải đặt thấp hơn.
+- Gain attack và Gain release làm chậm chính lượng gain, sau detector. 0 = tắt.
+- Gain cộng Make-up gain nằm trong khoảng -96 đến +36 dB.
+- Ví dụ limiter ở -6 dB: một điểm ở -6 dB, Ratio above 100, Attack 0.1 ms, Lookahead 1 ms. Muốn ghìm cả tiếng ồn: thêm một điểm ở -60 dB với gain 0 dB, đặt Ratio below 0.5.
 
 ### [DRC](#drc)
 
@@ -245,10 +279,17 @@ Thêm hài âm phía trên Cutoff. Wet là lượng treble thêm vào. Dry dư�
 - Boost enhanced thêm một đỉnh rộng tại Cutoff.
 - Clip attack: rút lại nhanh hay chậm. Clip release: nâng trở lại nhanh hay chậm.
 
-### [Virtual Bass](#virtual-bass)
+### [Bass Enhancer](#bass-enhancer)
 
-- Thêm hài âm của các nốt thấp nhất, tai nghe ra nốt thấp dù loa không phát được nốt đó.
-- Crossover: khoảng tần số thấp nhất mà loa còn phát tốt.
-- Even mix: 0 % chỉ có hài lẻ, 100 % chỉ có hài chẵn.
-- Fundamental cut là high pass cho phần bass gốc, giúp loa nhỏ khỏi phải phát những gì nó không phát được.
-- Trên đường sub, đặt khối này sau low pass. EQ nằm phía sau nó sẽ lọc mất hài âm.
+Chỉ có dạng khối thêm vào (`bassenh1`). Cho loa nhỏ nhiều bass và bass dày hơn: nâng bass quanh hai tần số góc, tiếng càng nhỏ nâng càng nhiều, dùng hài bậc 2 thay cho các nốt thấp nhất, và ghìm phần loa không phát được.
+
+- Crossover: khoảng tần số thấp nhất mà loa còn phát tốt, chia tiếng thành phần bass và phần còn lại, dốc 18 dB/octave.
+- High-pass corner: tần số thấp nhất mà loa còn đáp ứng được. Dưới mức này bass giảm rất nhanh, dù các thông số khác là gì.
+- Low-pass corner: đầu trên của phần được nâng. Bass gốc được cho qua từ tần số này trở lên.
+- Effect strength: bass to đến mức nào thì vẫn được nâng đủ, khoảng 16 dB với hai góc xuất xưởng. Ở 50 % là bass đến -47 dBFS, cứ thêm 10 % thì mức này cao thêm 13 dB. To hơn mức đó thì cứ 2 dB lại nâng ít đi 1 dB. Từ khoảng 87 % trở lên lúc nào cũng nâng đủ.
+- Harmonic content: 0 % nâng chính nốt bass, 100 % chỉ còn hài bậc 2, cao hơn một octave. Tai tự nhận ra nốt thấp, còn loa đỡ phải phát nó. Ở giữa là có cả hai.
+- Mixing balance: 50 % giữ nguyên cả hai phần. Về phía 100 % thì bass to dần đến gấp đôi và phần còn lại mất dần, về phía 0 % thì ngược lại.
+- Ở strength 0 % thì bass ít hơn lúc không có khối, vì hai tần số góc vẫn có tác dụng. Muốn so sánh thì tắt khối.
+- Bass có mức trung bình dưới -70 dBFS thì không được nâng. Phần được nâng không bao giờ vượt full scale.
+- Đồng hồ cho biết đỉnh của phần bass và lúc này đang được thêm bao nhiêu ở giữa hai góc.
+- Dynamic Bass thì khác: nâng mọi thứ dưới một tần số và không thêm hài âm.

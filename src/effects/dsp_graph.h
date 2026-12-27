@@ -12,8 +12,10 @@
  *   - one IN, one OUT and (with a sub output) one OUT_SUB
  *   - IN -> MM Param Gain -> Pre EQ is fixed at the head; OUT is fed by Post Gain, OUT_SUB by Sub Gain
  *   - no loops, no open input on the way to an output (blocks that reach no output are ignored)
- *   - every way from the main path to OUT_SUB goes through one common Mono block (the sub is aligned with the mains
- *     there). A sub path that leaves the main path at a single place does not need one: the compiler puts it there.
+ *   - the sub leaves the main path at a single place, or all its ways go through one common Mono block: the delay that
+ *     aligns it with the mains sits there
+ *
+ * The sub is stereo unless a Mono block is on its way. For an output with one channel the compiler puts one there.
  *
  * Dual core: the steps form two lanes, "main" (everything the main output needs, plus what must come before it) and
  * "sub". Any prefix of the main lane together with a prefix of the sub lane can run on core 0 with the rest one block
@@ -40,16 +42,17 @@ enum BlockType : uint8_t {
     BLOCK_COMPANDER,
     BLOCK_EXCITER,
     BLOCK_DYNAMIC_BASS,
-    BLOCK_VIRTUAL_BASS,
+    BLOCK_OLD_VIRTUAL_BASS,            // removed in December 2026, see graphUnpack()
     BLOCK_DYNAMIC_EQ,
     BLOCK_ISF,
     BLOCK_LEFTRIGHT_EQ,
     BLOCK_DRC,
+    BLOCK_BASS_ENHANCER,
     BLOCK_TYPES                        // one past the last
 };
 
 // Block IDs: the address of a block in commands, presets and the CLI
-//   0x01..0x15  built-in blocks (MODULE_ID_* in config.h), 0x16..0x1F reserved for more of them
+//   0x01..0x14  built-in blocks (MODULE_ID_* in config.h), up to 0x1F reserved for more of them. 0x0F and 0x15 were Virtual Bass.
 #define BLOCK_ID_ADDED       0x20      // ..0x7F: added by the user, any type
 #define BLOCK_ID_PORT        0x80      // ..0xFE: ports, Mono and mixers
 
@@ -64,6 +67,7 @@ uint8_t builtinType(uint8_t id);
 #define GRAPH_KIND_MONO      0x84      // (L+R)/2 on both channels
 
 #define GRAPH_MAX_PINS       4         // inputs of a mixer
+#define GRAPH_NAME_MAX       32        // bytes of a name
 #ifdef CONFIG_IDF_TARGET_ESP32         // static RAM is nearly full there
   #define GRAPH_MAX_NODES    32
   #define GRAPH_MAX_WIRES    40
@@ -89,10 +93,16 @@ uint8_t builtinType(uint8_t id);
 struct GraphNode { uint8_t id, kind, x, y, num; };
 struct GraphWire { uint8_t src, dst, pin, invert; int16_t gainQ88; };   // node IDs; invert and gain (dB*256): mixer inputs only
 
+// What the user calls the blocks, one after another: [ID][length 1..GRAPH_NAME_MAX][UTF-8], not in every graph and not for every
+// block. Only the app shows them.
+#define GRAPH_NAMES_MAX      (GRAPH_MAX_NODES * (2 + GRAPH_NAME_MAX))
+
 struct DspGraph {
     uint8_t   nNodes, nWires;
+    uint16_t  namesSize;
     GraphNode node[GRAPH_MAX_NODES];
     GraphWire wire[GRAPH_MAX_WIRES];
+    uint8_t   names[GRAPH_NAMES_MAX];
 };
 
 enum GraphError : uint8_t {
@@ -117,11 +127,12 @@ struct GraphResult { GraphError err; uint8_t node; };         // node: ID of the
 struct GraphLimits {
     uint8_t  buffers;            // 1..8
     bool     sub;                // firmware has a sub output (and the built-in sub blocks)
+    bool     monoSub;            // it has one channel: a sub path without a Mono block gets one
 };
 
 enum GraphOp : uint8_t {
     GRAPH_OP_MODULE,             // module in place on buffer dst
-    GRAPH_OP_COPY,               // dst = src
+    GRAPH_OP_COPY,               // dst = src (the same buffer: only with `align`)
     GRAPH_OP_MONO,               // dst = (L+R)/2 of src
     GRAPH_OP_GAIN,               // dst = gain * src
     GRAPH_OP_ADD                 // dst += gain * src
@@ -133,7 +144,7 @@ struct GraphStep {
     uint8_t    op, dst, src;
     uint8_t    use;              // GRAPH_USE_*: which outputs need this step
     uint8_t    block;            // block ID (GRAPH_OP_MODULE)
-    uint8_t    align;            // GRAPH_OP_MONO: the sub alignment delay sits here
+    uint8_t    align;            // GRAPH_OP_MONO or GRAPH_OP_COPY: the sub alignment delay sits here
     float      gain;
     DspModule* m;                // filled in by the pipeline
 };
@@ -164,13 +175,19 @@ void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds
 bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub, size_t& tap);
 
 // Storage and transfer format, little-endian:
-//   header 8 bytes  [version][nodes][wires][0][0][0][CRC-16 of all other bytes]
+//   header 8 bytes  [version][nodes][wires][flags][0][0][CRC-16 of all other bytes]
 //   node   5 bytes  [id][kind][x][y][num]
 //   wire   5 bytes  [source][destination][input pin, bit 7 = inverted][gain int16, dB*256]
+//   names           see DspGraph, up to the end: version 3. A graph without names is written as version 2, which has none.
+// A Virtual Bass, which older firmware had, is left out by graphUnpack(): what fed it feeds what it fed.
 // Version 1 is still read. Firmware without added blocks wrote it: nodes of 4 bytes, where the ID is only the place in
 // the list and a kind below 0x80 is a module ID.
-#define GRAPH_BLOB_VERSION 2
-#define GRAPH_BLOB_MAX     (8 + 5 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)
+// Without the flag GRAPH_FLAG_STEREO_SUB the graph is from before the sub output had two channels. The sub was mono then
+// with any drawing, so graphUnpack() adds the Mono block that a sub path without one was played with.
+#define GRAPH_BLOB_VERSION 3
+#define GRAPH_FLAG_STEREO_SUB 1
+#define GRAPH_BLOB_BARE    (8 + 5 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)      // without names
+#define GRAPH_BLOB_MAX     (GRAPH_BLOB_BARE + GRAPH_NAMES_MAX)
 size_t graphPack(const DspGraph& g, uint8_t* out);                       // returns the size, at most GRAPH_BLOB_MAX
 bool   graphUnpack(const uint8_t* in, size_t len, DspGraph& g);          // false: damaged. The graph itself is not checked
 

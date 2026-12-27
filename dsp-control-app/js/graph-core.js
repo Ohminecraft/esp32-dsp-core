@@ -3,37 +3,39 @@
  * @brief The effect graph on the app's side: block names, transfer format (src/control/graph_cmd.h, dsp_graph.h) and edits.
  *        No DOM. Whether a graph is allowed is decided by the device alone; it answers with an error and a block.
  *
- * Graph: { nodes: [{ id, kind, x, y, num, flip }], wires: [{ src, dst, pin, invert, gain }] }
+ * Graph: { nodes: [{ id, kind, x, y, num, flip, label }], wires: [{ src, dst, pin, invert, gain }] }
  *   id:   address of the block in every command. Built-in blocks have their MODULE.* ID, added ones a free one from 0x20 on.
  *   kind: what it does, graphCore.TYPE.* or KIND.*
  *   num:  the 3 of "eq3", up to 63; 0 for built-in blocks
  *   flip: which way it is turned in the drawing, see sides() in schem-core.js; 0 or undefined: not
+ *   label: what the user calls it, for the drawing only; '' or undefined: nothing. Commands and files use nameOf()
  */
 
 import { CMD, MODULE, buildFrame } from './protocol.js';
 
 export const graphCore = (() => {
 const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84 };
-const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, VIRTUAL_BASS: 6, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10 };
-const VERSION = 2, FRAME_DATA = 60;
-const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63;
+const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11 };      // 6 was Virtual Bass
+const PLAIN = 2, WITH_LABELS = 3, FRAME_DATA = 60;      // versions of the transfer format
+const STEREO_SUB = 1;                                   // its flag: a sub path without a Mono block is meant to be stereo
+const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63, MAX_LABEL = 32;      // MAX_LABEL: bytes
 const ADDED = 0x20, PORT = 0x80, MONO_ID = 0x83;        // first ID of added blocks, of ports, of the Mono blocks
 const COLUMN = 10, ROW = 4;                             // spacing of blocks in the drawing
 
 // Built-in blocks: name -> ID. The names that are looked up here are typed or come from a file: nothing inherited (constructor) is one
 const BUILT_IN = {
     __proto__: null, menu_gain: MODULE.MMPARAMGAIN, pre_eq: MODULE.PRE_EQ, pre_gain: MODULE.PRE_GAIN, comp: MODULE.COMPANDER,
-    exciter: MODULE.EXCITER, dynbass: MODULE.DYNAMIC_BASS, vbass: MODULE.VIRTUAL_BASS, dyneq: MODULE.DYNAMIC_EQ,
+    exciter: MODULE.EXCITER, dynbass: MODULE.DYNAMIC_BASS, dyneq: MODULE.DYNAMIC_EQ,
     isf1: MODULE.ISF_1, isf2: MODULE.ISF_2, eq1: MODULE.EQ_DSP_1, eq2: MODULE.EQ_DSP_2, lreq: MODULE.LEFTRIGHT_EQ,
     drc: MODULE.DRC, post_gain: MODULE.POST_GAIN,
-    'sub.dynbass': MODULE.SUB_DYNAMIC_BASS, 'sub.vbass': MODULE.SUB_VIRTUAL_BASS, 'sub.eq': MODULE.SUB_EQ,
+    'sub.dynbass': MODULE.SUB_DYNAMIC_BASS, 'sub.eq': MODULE.SUB_EQ,
     'sub.dyneq': MODULE.SUB_DYNAMIC_EQ, 'sub.drc': MODULE.SUB_DRC, sub: MODULE.SUB_GAIN
 };
 // Added blocks are called by type and number, eq3 or drc2: name -> [type, number of the first one]
 const TYPES = {
     __proto__: null, gain: [TYPE.VOLUME, 1], eq: [TYPE.EQ, 3], comp: [TYPE.COMPANDER, 2], exciter: [TYPE.EXCITER, 2], dynbass: [TYPE.DYNAMIC_BASS, 2],
-    vbass: [TYPE.VIRTUAL_BASS, 2], dyneq: [TYPE.DYNAMIC_EQ, 2], isf: [TYPE.ISF, 3], lreq: [TYPE.LEFTRIGHT_EQ, 2], drc: [TYPE.DRC, 2],
-    mono: [KIND.MONO, 2]
+    dyneq: [TYPE.DYNAMIC_EQ, 2], isf: [TYPE.ISF, 3], lreq: [TYPE.LEFTRIGHT_EQ, 2], drc: [TYPE.DRC, 2],
+    bassenh: [TYPE.BASS_ENHANCER, 1], mono: [KIND.MONO, 2]
 };
 const PORTS = { __proto__: null, in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB, mix: KIND.MIXER };
 const ALIASES = { __proto__: null, 'sub.isf': 'isf2', input: 'in', output: 'out' };
@@ -99,6 +101,20 @@ function meaningOf(name) {
     return id !== undefined || type ? { id, ...type } : undefined;
 }
 
+const bytesOf = (text) => new TextEncoder().encode(text);
+
+/** As much of a text as fits into a label. */
+function cutLabel(text, max = MAX_LABEL) {
+    let out = '', size = 0;
+    for (const c of text.normalize('NFC')) {
+        size += bytesOf(c).length;
+        if (size > max) break;
+        out += c;
+    }
+    return out;
+}
+const cleanLabel = (text, max) => cutLabel(text.replace(/[\s\u0000-\u001F\u007F]+/g, ' ').trim(), max).trim();
+
 // ─── Transfer format ─────────────────────────────────────────────────────────
 
 function crc16(b) {                             // CRC-16/CCITT without the CRC field (bytes 6, 7)
@@ -112,12 +128,13 @@ function crc16(b) {                             // CRC-16/CCITT without the CRC 
 }
 
 function pack(g) {
-    const b = [VERSION, g.nodes.length, g.wires.length, 0, 0, 0, 0, 0];
+    const b = [g.nodes.some(n => n.label) ? WITH_LABELS : PLAIN, g.nodes.length, g.wires.length, STEREO_SUB, 0, 0, 0, 0];
     for (const n of g.nodes) b.push(n.id, n.kind, n.x, n.y, n.num | n.flip << 6);
     for (const w of g.wires) {
         const q = Math.round(w.gain * 256) & 0xFFFF;
         b.push(w.src, w.dst, w.pin | (w.invert ? 0x80 : 0), q & 0xFF, q >> 8);
     }
+    for (const n of g.nodes) if (n.label) { const text = bytesOf(n.label); b.push(n.id, text.length, ...text); }
     const crc = crc16(b);
     b[6] = crc & 0xFF; b[7] = crc >> 8;
     return b;
@@ -125,13 +142,18 @@ function pack(g) {
 
 /** null: damaged, or another version. */
 function unpack(b) {
-    if (b.length < 8 || b[0] !== VERSION || b[1] > MAX_NODES || b[2] > MAX_WIRES || b.length !== 8 + 5 * b[1] + 5 * b[2]) return null;
+    const plain = 8 + 5 * b[1] + 5 * b[2];
+    if (b.length < 8 || b[1] > MAX_NODES || b[2] > MAX_WIRES || !(b[0] === PLAIN ? b.length === plain : b[0] === WITH_LABELS && b.length >= plain)) return null;
     if (crc16(b) !== (b[6] | (b[7] << 8))) return null;
     const g = { nodes: [], wires: [] };
     let o = 8;
     for (let i = 0; i < b[1]; i++, o += 5) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3], num: b[o + 4] & MAX_NUM, flip: b[o + 4] >> 6 });
     for (let i = 0; i < b[2]; i++, o += 5)
         g.wires.push({ src: b[o], dst: b[o + 1], pin: b[o + 2] & 0x7F, invert: b[o + 2] >> 7, gain: (((b[o + 3] | (b[o + 4] << 8)) << 16) >> 16) / 256 });
+    for (; o < b.length; o += 2 + b[o + 1]) {
+        const n = g.nodes.find(n => n.id === b[o]);
+        if (n) n.label = new TextDecoder().decode(Uint8Array.from(b.slice(o + 2, o + 2 + b[o + 1])));
+    }
     return g;
 }
 
@@ -289,6 +311,32 @@ function remove(g, name) {
     below.forEach(b => { b.y -= by; });
 }
 
+/** For a drawing from before the sub output had two channels: the sub was mono without a Mono block on its way, too. Adds the block
+ *  that it was played with and returns its name; undefined: there is nothing to do. The firmware does the same, addSubMono(). */
+function addSubMono(g) {
+    const way = (kind) => {                     // up from an output
+        const out = [];
+        for (let n = g.nodes.find(b => b.kind === kind); n && !out.includes(n);) {
+            out.push(n);
+            const w = inputOf(g, n.id);
+            n = w && g.nodes.find(b => b.id === w.src);
+        }
+        return out;
+    };
+    const main = way(KIND.OUT), sub = way(KIND.OUT_SUB), at = sub.findIndex(n => main.includes(n));
+    if (at < 1 || sub.slice(0, at).some(n => n.kind === KIND.MONO) || g.nodes.length >= MAX_NODES) return undefined;
+    return add(g, 'mono', nameOf(g, sub[at - 1].id));
+}
+
+const hasLabel = (n) => !isPort(n) || n.kind === KIND.MONO;
+
+/** What the user calls a block. An empty text: nothing. */
+function setLabel(g, name, text) {
+    const n = need(g, name), label = cleanLabel(text);
+    if (!hasLabel(n)) refuse(`${name} keeps its name`);
+    if (label) n.label = label; else delete n.label;
+}
+
 // ─── Text ────────────────────────────────────────────────────────────────────
 
 /** Lines for the CLI: both paths read back from their output, and the blocks that are on none. */
@@ -317,6 +365,8 @@ function describe(g) {
     const rest = Object.keys(BUILT_IN).filter(k => (outSub || !ofSub(k)) && ![...used].some(n => n.id === BUILT_IN[k]));
     g.nodes.forEach(n => { if ((isPort(n) || isAdded(n.id)) && !used.has(n)) rest.push(nameOf(g, n.id)); });
     if (rest.length) lines.push('not used: ' + rest.join(', '));
+    const labels = g.nodes.filter(n => n.label).map(n => `${nameOf(g, n.id)} = ${n.label}`);
+    if (labels.length) lines.push('names: ' + labels.join(', '));
     return lines;
 }
 
@@ -327,5 +377,5 @@ const addNames = (g) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(
     .filter(k => hasSub(g) || !ofSub(k));
 
 return { KIND, TYPE, MAX_NODES, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
-         connect, cut, add, move, remove, named, describe, blockNames, addNames };
+         connect, cut, add, move, remove, addSubMono, named, cutLabel, cleanLabel, hasLabel, setLabel, describe, blockNames, addNames };
 })();

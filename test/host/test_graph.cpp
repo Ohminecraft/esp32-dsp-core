@@ -7,14 +7,15 @@
 #include <vector>
 #include "effects/dsp_graph.h"
 #include "control/graph_cmd.h"
+#include "edit_graph.h"
 
 static int fails = 0;
 static void check(bool ok, const char* name) { printf("%s  graph: %s\n", ok ? "PASS" : "FAIL", name); if (!ok) fails++; }
 
 static const uint8_t MAIN[] = { MODULE_ID_MMPARAM_GAIN, MODULE_ID_PRE_EQ, MODULE_ID_PRE_GAIN, MODULE_ID_COMPANDER, MODULE_ID_EXCITER,
-    MODULE_ID_DYNAMIC_BASS, MODULE_ID_VIRTUAL_BASS, MODULE_ID_DYNAMIC_EQ, MODULE_ID_ISF_1, MODULE_ID_EQ_DSP_1, MODULE_ID_EQ_DSP_2,
+    MODULE_ID_DYNAMIC_BASS, MODULE_ID_DYNAMIC_EQ, MODULE_ID_ISF_1, MODULE_ID_EQ_DSP_1, MODULE_ID_EQ_DSP_2,
     MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_DRC, MODULE_ID_POST_GAIN };
-static const uint8_t SUB[] = { MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_VIRTUAL_BASS, MODULE_ID_SUB_EQ, MODULE_ID_SUB_DYNAMIC_EQ,
+static const uint8_t SUB[] = { MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_EQ, MODULE_ID_SUB_DYNAMIC_EQ,
     MODULE_ID_ISF_2, MODULE_ID_SUB_DRC, MODULE_ID_SUB_GAIN };
 
 // ── Drawing helpers ─────────────────────────────────────────────────────────
@@ -22,9 +23,9 @@ struct Draw {
     DspGraph g{};
     uint8_t put(uint8_t id, uint8_t kind) { g.node[g.nNodes++] = { id, kind, 0, 0, 0 }; return id; }
     // A port, Mono or mixer with any free ID, or a built-in block by its ID
-    uint8_t add(uint8_t what) { return what >= 0x80 ? put((uint8_t)(0xC0 + g.nNodes), what) : put(what, builtinType(what)); }
+    uint8_t add(uint8_t what) { return what >= 0x80 ? put((uint8_t)(0xC0 + g.nNodes + left), what) : put(what, builtinType(what)); }
     uint8_t more(uint8_t type) { return put((uint8_t)(BLOCK_ID_ADDED + nMore++), type); }                       // an added block
-    int nMore = 0;
+    int nMore = 0, left = 0;            // left: blocks that another drawing has more, for the same IDs in both
     void wire(uint8_t a, uint8_t b, uint8_t pin = 0, bool inv = false, float db = 0) {
         g.wire[g.nWires++] = { a, b, pin, (uint8_t)inv, (int16_t)lroundf(db * 256) };
     }
@@ -42,8 +43,8 @@ struct Base : Draw {                    // IN -> MM -> Pre EQ, Post Gain -> OUT,
 };
 
 static GraphProgram prog;
-static GraphResult build(const DspGraph& g, int buffers = 4, bool sub = true) {
-    return compileGraph(g, GraphLimits{ (uint8_t)buffers, sub }, prog);
+static GraphResult build(const DspGraph& g, int buffers = 4, bool sub = true, bool monoSub = false) {
+    return compileGraph(g, GraphLimits{ (uint8_t)buffers, sub, monoSub }, prog);
 }
 static void expect(const Draw& d, GraphError err, uint8_t node, const char* name, int buffers = 4, bool sub = true) {
     const GraphResult r = build(d.g, buffers, sub);
@@ -115,8 +116,8 @@ static int rnd(int n) { rs = rs * 1664525u + 1013904223u; return (int)((rs >> 8)
 // Random drawing: every new block takes its input(s) from blocks that exist already
 static DspGraph randomGraph() {
     Base d; std::vector<uint8_t> mods, from{ d.pre };               // mods: built-in IDs, or 0x80 + type for an added block
-    for (int id = 1; id <= 0x15; id++) if (id != MODULE_ID_MMPARAM_GAIN && id != MODULE_ID_PRE_EQ && id != MODULE_ID_POST_GAIN && id != MODULE_ID_SUB_GAIN) mods.push_back(id);
-    for (int i = 0; i < 12; i++) mods.push_back((uint8_t)(0x80 + 1 + rnd(BLOCK_TYPES - 1)));
+    for (int id = 1; id <= 0x15; id++) if (builtinType(id) && id != MODULE_ID_MMPARAM_GAIN && id != MODULE_ID_PRE_EQ && id != MODULE_ID_POST_GAIN && id != MODULE_ID_SUB_GAIN) mods.push_back(id);
+    for (int i = 0; i < 12; i++) mods.push_back((uint8_t)(0x80 + TYPES[rnd(sizeof(TYPES))]));
     for (size_t i = mods.size(); i > 1; i--) std::swap(mods[i - 1], mods[rnd((int)i)]);
     auto grow = [&](int count, std::vector<uint8_t>& src) {
         for (int i = 0; i < count && d.g.nNodes < GRAPH_MAX_NODES - 1 && d.g.nWires < GRAPH_MAX_WIRES - 7; i++) {
@@ -129,7 +130,7 @@ static DspGraph randomGraph() {
     };
     grow(rnd(18), from);
     d.wire(from.back(), d.post);
-    std::vector<uint8_t> sub{ d.after(from[rnd((int)from.size())], GRAPH_KIND_MONO) };
+    std::vector<uint8_t> sub{ rnd(2) ? d.after(from[rnd((int)from.size())], GRAPH_KIND_MONO) : rnd(2) ? from.back() : d.pre };      // mono, or stereo from the main path
     grow(rnd(8), sub);
     d.wire(sub.back(), d.sgain);
     for (int i = d.g.nNodes; i > 1; i--) std::swap(d.g.node[i - 1], d.g.node[rnd(i)]);       // the order of the lists means nothing
@@ -145,7 +146,7 @@ static void testBlob() {
     graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g);
     uint8_t b[GRAPH_BLOB_MAX];
     size_t n = graphPack(g, b);
-    check(n == 253 && b[0] == 2 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 253 bytes, read back equal");
+    check(n == 233 && b[0] == 2 && b[3] == 1 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
     bool ok = true;
     for (int i = 0; i < 300; i++) { const DspGraph r = randomGraph(); const size_t m = graphPack(r, b); ok = ok && m <= GRAPH_BLOB_MAX && graphUnpack(b, m, back) && sameGraph(r, back); }
     check(ok, "blob: random graphs with mixers, gains and polarity read back equal");
@@ -163,16 +164,60 @@ static void testBlob() {
         return rx.push(f, len + 2);
     };
     GraphReceiver rx;
-    auto more = [&](int i) { return send(rx, i, 5) == GraphReceiver::MORE; };
-    ok = more(0) && more(1) && more(2) && more(3) && send(rx, 4, 5) == GraphReceiver::DONE;
-    check(ok && rx.size() == n && !memcmp(rx.data(), b, n), "transfer: five frames give the blob");
-    ok = more(0) && send(rx, 2, 5) == GraphReceiver::BAD && send(rx, 3, 5) == GraphReceiver::BAD;
+    auto more = [&](int i) { return send(rx, i, 4) == GraphReceiver::MORE; };
+    ok = more(0) && more(1) && more(2) && send(rx, 3, 4) == GraphReceiver::DONE;
+    check(ok && rx.size() == n && !memcmp(rx.data(), b, n), "transfer: four frames give the blob");
+    ok = more(0) && send(rx, 2, 4) == GraphReceiver::BAD && send(rx, 3, 4) == GraphReceiver::BAD;
     check(ok, "transfer: a lost frame is refused");
-    ok = more(0) && more(1) && more(0) && more(1) && more(2) && more(3) && send(rx, 4, 5) == GraphReceiver::DONE && rx.size() == n;
+    ok = more(0) && more(1) && more(0) && more(1) && more(2) && send(rx, 3, 4) == GraphReceiver::DONE && rx.size() == n;
     check(ok, "transfer: frame 0 starts again");
     uint8_t big[62] = { 0, 200 };
     ok = rx.push(big, 62) == GraphReceiver::BAD; big[1] = 0; ok = ok && rx.push(big, 62) == GraphReceiver::BAD && rx.push(big, 1) == GraphReceiver::BAD && rx.push(big, 64) == GraphReceiver::BAD;
     check(ok, "transfer: impossible frames are refused");
+}
+
+// ── Names of blocks (blob version 3) ────────────────────────────────────────
+static void testNames() {
+    DspGraph g{}, back{};
+    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g);
+    static uint8_t b[GRAPH_BLOB_MAX + 64], plain[GRAPH_BLOB_MAX];
+    const size_t bare = graphPack(g, plain);
+    setName(g, MODULE_ID_SUB_EQ, "Loa si\xC3\xAAu tr\xE1\xBA\xA7m"); setName(g, MODULE_ID_EQ_DSP_1, "x");
+    size_t n = graphPack(g, b);
+    check(n == bare + 2 + 16 + 2 + 1 && b[0] == 3 && !memcmp(b + 8, plain + 8, bare - 8), "names: a table behind the drawing, version 3");
+    check(graphUnpack(b, n, back) && sameGraph(g, back), "names: read back equal");
+    int missed = 0;
+    for (size_t i = 0; i < n * 8; i++) { b[i / 8] ^= 1 << (i % 8); missed += graphUnpack(b, n, back); b[i / 8] ^= 1 << (i % 8); }
+    check(missed == 0, "names: every single wrong bit is noticed");
+
+    // A table that is not one: the CRC is right
+    auto table = [&](std::vector<uint8_t> t) {
+        const size_t size = bare + t.size();
+        memcpy(b, plain, bare); memcpy(b + bare, t.data(), t.size()); b[0] = 3;
+        uint16_t crc = 0xFFFF;
+        for (size_t i = 0; i < size; i++) if (i != 6 && i != 7) { crc ^= (uint16_t)(b[i] << 8); for (int k = 0; k < 8; k++) crc = (uint16_t)(crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1); }
+        b[6] = (uint8_t)crc; b[7] = (uint8_t)(crc >> 8);
+        return graphUnpack(b, size, back);
+    };
+    check(table({}) && table({ 6, 2, 'a', 'b' }) && table({ 6, 1, 'a', 7, 1, 'a' }), "names: a table by hand is read");
+    std::vector<uint8_t> longest(2 + GRAPH_NAME_MAX, 'a'); longest[0] = 6; longest[1] = GRAPH_NAME_MAX;
+    std::vector<uint8_t> longer = longest; longer[1]++; longer.push_back('a');
+    check(table(longest) && !table(longer), "names: at most 32 bytes");
+    check(!table({ 6 }) && !table({ 6, 0 }) && !table({ 6, 3, 'a', 'b' }) && !table({ 6, 1, 'a', 7 }), "names: a table that ends too early is refused");
+    check(!table({ 0x7E, 1, 'a' }) && !table({ 6, 1, 'a', 6, 1, 'b' }), "names: only blocks of the drawing, and each one once");
+
+    // As many and as long as there can be
+    Draw d;
+    for (int i = 0; i < GRAPH_MAX_NODES; i++) { d.more(BLOCK_EQ); setName(d.g, (uint8_t)(BLOCK_ID_ADDED + i), "abcdefghijklmnopqrstuvwxyz012345"); }
+    for (int i = 0; i < GRAPH_MAX_WIRES; i++) d.wire(BLOCK_ID_ADDED, BLOCK_ID_ADDED + 1);
+    n = graphPack(d.g, b);
+    check(n == GRAPH_BLOB_MAX && graphUnpack(b, n, back) && sameGraph(d.g, back), "names: every block with the longest one");
+    GraphReceiver rx; GraphReceiver::State s = GraphReceiver::BAD;
+    for (size_t i = 0, total = (n + GRAPH_FRAME_DATA - 1) / GRAPH_FRAME_DATA; i < total; i++) {
+        uint8_t f[62] = { (uint8_t)i, (uint8_t)total }; const size_t at = i * GRAPH_FRAME_DATA, part = std::min((size_t)GRAPH_FRAME_DATA, n - at);
+        memcpy(f + 2, b + at, part); s = rx.push(f, part + 2);
+    }
+    check(s == GraphReceiver::DONE && rx.size() == n && !memcmp(rx.data(), b, n), "names: the longest transfer");
 }
 
 // ── Drawings of firmware before added blocks (blob version 1) ────────────────
@@ -201,7 +246,7 @@ static void testOldBlob() {
     uint8_t b[1024]; size_t n = packOld(nodes, wires, b);
     DspGraph g{}, want{};
     graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 2, want);
-    check(n == 228 && graphUnpack(b, n, g) && sameGraph(g, want), "old blob: the factory graph becomes the same drawing with block IDs");
+    check(n == 210 && graphUnpack(b, n, g) && sameGraph(g, want), "old blob: the factory graph becomes the same drawing with block IDs");
     int missed = 0; for (size_t i = 0; i < n * 8; i++) { b[i / 8] ^= 1 << (i % 8); missed += graphUnpack(b, n, g); b[i / 8] ^= 1 << (i % 8); }
     check(missed == 0, "old blob: every single wrong bit is noticed");
 
@@ -216,6 +261,94 @@ static void testOldBlob() {
     check(ok && build(g, 3).err == GRAPH_OK && g.node[3].x == 255, "old blob: compiles, positions stay in range");
     n = packOld({ { GRAPH_KIND_IN, 0, 0 }, { 0x1F, 0, 0 }, { GRAPH_KIND_OUT, 0, 0 } }, { { 0, 1, 0, 0 }, { 1, 2, 0, 0 }, { 1, 9, 0, 0 } }, b);
     check(graphUnpack(b, n, g) && build(g).err != GRAPH_OK, "old blob: an unknown module is refused by the compiler");
+}
+
+// ── Drawings from before the sub output had two channels (no flag in the header) ──
+// The sub was mono whatever the drawing was: a path without a Mono block gets one, so that it sounds as before.
+static bool old(const DspGraph& g, DspGraph& now) {
+    static uint8_t b[GRAPH_BLOB_MAX];
+    const size_t n = graphPack(g, b);
+    b[3] = 0;
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < n; i++) if (i != 6 && i != 7) { crc ^= (uint16_t)(b[i] << 8); for (int k = 0; k < 8; k++) crc = (uint16_t)(crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1); }
+    b[6] = (uint8_t)crc; b[7] = (uint8_t)(crc >> 8);
+    return graphUnpack(b, n, now);
+}
+static void testMonoSub() {
+    static uint8_t b[GRAPH_BLOB_MAX];
+    DspGraph now{};
+    { Base d; const uint8_t c = d.after(d.pre, MODULE_ID_COMPANDER), e = d.after(c, MODULE_ID_SUB_EQ); d.wire(d.after(c, MODULE_ID_DRC), d.post); d.wire(e, d.sgain);
+      auto at = [&](DspGraph& g, uint8_t id) -> GraphNode& { int i = 0; while (g.node[i].id != id) i++; return g.node[i]; };
+      at(d.g, e).x = 30; at(d.g, e).y = 8; at(d.g, d.sgain).x = 30; at(d.g, d.sgain).y = 12; at(d.g, d.sout).x = 30; at(d.g, d.sout).y = 254; at(d.g, d.post).x = 20; at(d.g, d.post).y = 20;
+      setName(d.g, e, "Loa sub");
+      const bool ok = old(d.g, now); uint8_t mono = 0;
+      for (int i = 0; i < now.nNodes; i++) if (now.node[i].kind == GRAPH_KIND_MONO) mono = now.node[i].id;
+      int in = 0, out = 0;
+      for (int i = 0; i < now.nWires; i++) { in += now.wire[i].src == c && now.wire[i].dst == mono; out += now.wire[i].src == mono && now.wire[i].dst == e; }
+      check(ok && mono == 0x83 && in == 1 && out == 1 && now.nNodes == d.g.nNodes + 1 && now.nWires == d.g.nWires + 1 && now.namesSize == d.g.namesSize, "mono sub: an old drawing without a Mono block gets one where the sub leaves the main path");
+      check(ok && mono && at(now, mono).x == 30 && at(now, mono).y == 8 && at(now, e).y == 12 && at(now, d.sgain).y == 16 && at(now, d.sout).y == 255 && at(now, d.post).y == 20, "mono sub: in front of its first block, which moves down");
+      DspGraph again{}; check(ok && graphUnpack(b, graphPack(now, b), again) && sameGraph(now, again), "mono sub: stored again, it stays as it is"); }
+    { Base d; d.wire(d.pre, d.post); d.wire(d.pre, d.sgain); check(old(d.g, now) && now.nNodes == d.g.nNodes + 1 && build(now).err == GRAPH_OK && prog.nSteps == 5 && prog.step[2].op == GRAPH_OP_MONO && prog.step[2].align, "mono sub: also right before Sub Gain"); }
+    { Base d; const uint8_t m = d.after(d.pre, GRAPH_KIND_MONO); d.wire(d.after(m, MODULE_ID_DRC), d.post); d.wire(d.after(m, MODULE_ID_SUB_EQ), d.sgain);
+      check(old(d.g, now) && now.nNodes == d.g.nNodes + 1, "mono sub: a Mono block of the main path does not count"); check(now.node[now.nNodes - 1].id == 0x83 && build(now).err == GRAPH_OK, "mono sub: with an ID of its own"); }
+    { Base d; d.put(0x83, GRAPH_KIND_MONO); d.wire(d.pre, d.post); d.wire(d.pre, d.sgain); check(old(d.g, now) && now.node[now.nNodes - 1].id == 0x84 && build(now).err == GRAPH_OK, "mono sub: the next ID that is free"); }
+    auto stays = [&](const DspGraph& g, const char* name) { check(old(g, now) && sameGraph(g, now), name); };
+    { DspGraph g{}; graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g); stays(g, "mono sub: the factory graph stays as it is");
+      graphFromChains(MAIN, sizeof(MAIN), nullptr, 0, 3, g); stays(g, "mono sub: no sub output, nothing to do"); }
+    { Base d; d.wire(d.pre, d.post); d.wire(d.after(d.after(d.pre, MODULE_ID_SUB_EQ), GRAPH_KIND_MONO), d.sgain); stays(d.g, "mono sub: a Mono block further down is enough"); }
+    { Base d; d.wire(d.pre, d.post); d.wire(d.add(MODULE_ID_SUB_EQ), d.sgain); stays(d.g, "mono sub: an open path stays open"); }
+    { Base d; d.wire(d.pre, d.post); const uint8_t e = d.add(MODULE_ID_SUB_EQ), f = d.after(e, MODULE_ID_SUB_DRC); d.wire(f, e); d.wire(f, d.sgain); stays(d.g, "mono sub: a loop ends"); }
+    { Base d; d.wire(d.pre, d.post); d.wire(d.pre, d.sgain); while (d.g.nNodes < GRAPH_MAX_NODES) d.more(BLOCK_EQ); stays(d.g, "mono sub: no room left in the drawing"); }
+}
+
+// ── Drawings with a Virtual Bass ─────────────────────────────────────────────
+// Older firmware had it: type 6, built in as 0x0F and in the sub as 0x15. It is left out, and what fed it feeds what it fed.
+static void testOldVirtualBass() {
+    static uint8_t b[GRAPH_BLOB_MAX];
+    // `draw` gets a function that puts one into a wire. The drawing with it must become the one without it.
+    auto same = [&](const char* name, auto draw) {
+        Base with, without; DspGraph now{};
+        draw(with, [&](uint8_t at, uint8_t id) { with.put(id, 6); with.wire(at, id); return id; });
+        draw(without, [&](uint8_t at, uint8_t) { without.left++; return at; });
+        check(with.g.nNodes > without.g.nNodes && graphUnpack(b, graphPack(with.g, b), now) && sameGraph(now, without.g), name);
+    };
+    same("virtual bass: taken out of both paths", [](Base& d, auto put) {
+        d.wire(d.after(put(d.after(d.pre, MODULE_ID_DYNAMIC_BASS), 0x0F), MODULE_ID_DYNAMIC_EQ), d.post);
+        d.wire(d.after(put(d.after(d.pre, GRAPH_KIND_MONO), 0x15), MODULE_ID_SUB_EQ), d.sgain); });
+    same("virtual bass: three in a row, two of them added", [](Base& d, auto put) { d.wire(put(put(put(d.pre, 0x20), 0x0F), 0x7F), d.post); d.plainSub(); });
+    same("virtual bass: where the sub leaves the main path", [](Base& d, auto put) { const uint8_t v = put(d.pre, 0x0F); d.wire(v, d.post); d.wire(d.after(v, GRAPH_KIND_MONO), d.sgain); });
+    same("virtual bass: in front of a mixer, which keeps pin, polarity and gain", [](Base& d, auto put) {
+        const uint8_t v = put(d.pre, 0x25), m = d.add(GRAPH_KIND_MIXER); d.wire(v, m, 2, true, 3.5f); d.wire(d.after(v, MODULE_ID_DRC), m, 1, false, -6.0f); d.wire(m, d.post); d.plainSub(); });
+    same("virtual bass: at the end of a loose wire", [](Base& d, auto put) { d.wire(d.pre, d.post); d.plainSub(); put(d.pre, 0x0F); });
+
+    // Nothing in front of it: an open input behind it, as before
+    DspGraph now{};
+    { Base d; d.plainSub(); d.wire(d.pre, d.post); d.put(0x20, 6); d.put(0x0F, 6); d.wire(0x0F, d.add(MODULE_ID_DRC));
+      Base want; want.plainSub(); want.wire(want.pre, want.post); want.add(MODULE_ID_DRC);
+      check(graphUnpack(b, graphPack(d.g, b), now) && sameGraph(now, want.g), "virtual bass: without a wire, or with an open input"); }
+    { Base d; d.plainSub(); d.put(0x20, 6); d.put(0x21, 6); d.wire(0x20, 0x21); d.wire(0x21, 0x20); d.put(0x22, 6); d.wire(0x22, 0x22); d.wire(0x21, d.post);
+      Base want; want.plainSub(); check(graphUnpack(b, graphPack(d.g, b), now) && sameGraph(now, want.g) && build(now).err == GRAPH_ERR_OPEN_INPUT, "virtual bass: loops end"); }
+
+    // Its name goes, those of the others stay
+    { Base d, want; for (Base* x : { &d, &want }) { x->wire(x->pre, x->post); x->plainSub(); setName(x->g, x->pre, "tone"); if (x == &d) { d.put(0x0F, 6); setName(d.g, 0x0F, "warm"); d.put(0x20, 6); setName(d.g, 0x20, "more"); } setName(x->g, x->post, "out"); }
+      check(graphUnpack(b, graphPack(d.g, b), now) && sameGraph(now, want.g), "virtual bass: its name goes, the other names stay"); }
+
+    // From before the stereo sub: the Mono block goes in front of the first block that is left
+    { Base d; d.wire(d.pre, d.post); d.put(0x15, 6); d.wire(d.pre, 0x15); const uint8_t e = d.after(0x15, MODULE_ID_SUB_EQ); d.wire(e, d.sgain);
+      const bool ok = old(d.g, now); int in = 0, out = 0;
+      for (int i = 0; i < now.nWires; i++) { in += now.wire[i].src == d.pre && now.wire[i].dst == 0x83; out += now.wire[i].src == 0x83 && now.wire[i].dst == e; }
+      check(ok && in == 1 && out == 1 && now.nNodes == d.g.nNodes && !graphFindNode(now, 0x15) && build(now).err == GRAPH_OK, "virtual bass: first in an old sub path without Mono"); }
+
+    // The first drawings, where a node is its module ID
+    { const size_t n = packOld({ { GRAPH_KIND_IN, 0, 0 }, { MODULE_ID_MMPARAM_GAIN, 1, 0 }, { MODULE_ID_PRE_EQ, 2, 0 }, { 0x0F, 2, 1 }, { MODULE_ID_POST_GAIN, 2, 2 }, { GRAPH_KIND_OUT, 2, 3 },
+                                 { GRAPH_KIND_MONO, 3, 1 }, { 0x15, 3, 2 }, { MODULE_ID_SUB_GAIN, 3, 3 }, { GRAPH_KIND_OUT_SUB, 3, 4 } },
+                               { { 0, 1, 0, 0 }, { 1, 2, 0, 0 }, { 2, 3, 0, 0 }, { 3, 4, 0, 0 }, { 4, 5, 0, 0 }, { 3, 6, 0, 0 }, { 6, 7, 0, 0 }, { 7, 8, 0, 0 }, { 8, 9, 0, 0 } }, b);
+      check(graphUnpack(b, n, now) && now.nNodes == 8 && now.nWires == 7 && build(now).err == GRAPH_OK && prog.nMain == 3 && prog.nSub == 1, "virtual bass: in a drawing of the first version"); }
+
+    // Nothing else can take its place
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x20, 6); expect(d, GRAPH_ERR_MODULE, 0x20, "virtual bass: its type is not used again"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x0F, BLOCK_EQ); expect(d, GRAPH_ERR_MODULE, 0x0F, "virtual bass: nor its ID"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x15, BLOCK_EQ); expect(d, GRAPH_ERR_MODULE, 0x15, "virtual bass: nor the one in the sub"); }
 }
 
 // ── Two plain chains ────────────────────────────────────────────────────────
@@ -256,7 +389,10 @@ static void testChains() {
 
 int main() {
     testBlob();
+    testNames();
     testOldBlob();
+    testMonoSub();
+    testOldVirtualBass();
     testChains();
 
     // ── The factory graph (sub after Pre Gain) and the one of older presets (sub after Pre EQ) ──
@@ -271,8 +407,8 @@ int main() {
         check(same, "factory chains keep their order in two buffers");
         check(r.err == GRAPH_OK && prog.nSteps == sizeof(MAIN) + sizeof(SUB) + 1 && prog.step[t].op == GRAPH_OP_MONO && prog.step[t].align,
               "factory graph has no copies, only the aligned mono tap");
-        check(r.err == GRAPH_OK && prog.cutMain[t] == (2u << t) - 1 && prog.subNeeds[7] == t && prog.mainBuf == 0, "the tap is on core 0 with the block before it, all sub modules may join it");
-        size_t k = 0, j = 7; graphClampCut(prog, k, j); check(r.err == GRAPH_OK && k == 2 && j == (t == 2 ? 7 : 0), "smallest split is two main modules");
+        check(r.err == GRAPH_OK && prog.cutMain[t] == (2u << t) - 1 && prog.subNeeds[6] == t && prog.mainBuf == 0, "the tap is on core 0 with the block before it, all sub modules may join it");
+        size_t k = 0, j = 6; graphClampCut(prog, k, j); check(r.err == GRAPH_OK && k == 2 && j == (t == 2 ? 6 : 0), "smallest split is two main modules");
         k = 99; j = 99; graphClampCut(prog, k, j); check(r.err == GRAPH_OK && k == sizeof(MAIN) && j == sizeof(SUB), "split is limited to the lanes");
     }
     graphFromChains(MAIN, sizeof(MAIN), nullptr, 0, 3, g);
@@ -322,17 +458,20 @@ int main() {
       for (int i = 0; i < prog.nSteps; i++) if (prog.step[i].op == GRAPH_OP_MONO) { if (prog.step[i].align) { aligned++; first = monos == 0; } monos++; }
       check(monos == 2 && aligned == 1 && first, "the delay sits on the first common Mono"); }
 
-    // Without a Mono block of its own the sub is made mono where it leaves the main path
-    auto twin = [&](const DspGraph& without, const DspGraph& with, const char* name) {     // the same samples as the drawing with a Mono there?
-        const bool ok = build(without).err == GRAPH_OK; const GraphProgram a = prog; int aligned = 0, monos = 0;
+    // A sub path without a Mono block is stereo. It is still delayed at one place: where it leaves the main path.
+    // With one channel at the output it is made mono there, as if the drawing had a Mono block.
+    auto runsAs = [&](const DspGraph& g, const DspGraph& want, bool monoSub, const char* name) {
+        const bool ok = build(g, 4, true, monoSub).err == GRAPH_OK; const GraphProgram a = prog; int aligned = 0, monos = 0;
         for (int i = 0; ok && i < a.nSteps; i++) { aligned += a.step[i].align; monos += a.step[i].op == GRAPH_OP_MONO; }
-        bool same = ok && aligned == 1 && build(with).err == GRAPH_OK && monos == (int)std::count_if(prog.step, prog.step + prog.nSteps, [](const GraphStep& s) { return s.op == GRAPH_OP_MONO; });
-        const Result want = evaluate(with, true);
+        bool same = ok && aligned == 1 && monos == (int)std::count_if(want.node, want.node + want.nNodes, [](const GraphNode& n) { return n.kind == GRAPH_KIND_MONO; });
+        const Result r = evaluate(want, true);
         for (size_t k = 2; same && k <= a.nMain; k++) for (size_t j = 0; same && j <= a.nSub; j++) {
             size_t kk = k, jj = j; graphClampCut(a, kk, jj); if (kk != k || jj != j) continue;
-            const Result got = execute(a, true, k, j); same = got.main == want.main && got.sub == want.sub; }
-        check(same, name);
+            const Result got = execute(a, true, k, j); same = got.main == r.main && got.sub == r.sub; }
+        char text[120]; snprintf(text, sizeof(text), "%s: %s", name, monoSub ? "one channel" : "stereo"); check(same, text);
     };
+    auto twin = [&](const DspGraph& without, const DspGraph& with, const char* name) { runsAs(without, without, false, name); runsAs(without, with, true, name); };
+    { Base d; d.wire(d.pre, d.post); d.wire(d.pre, d.sgain); expect(d, GRAPH_OK, 0xFF, "the sub straight from the main path fits into two buffers", 2); }
     { Base a, b; for (Base* d : { &a, &b }) { const uint8_t c = d->after(d->pre, MODULE_ID_COMPANDER); d->wire(d->after(c, MODULE_ID_DRC), d->post);
         d->wire(d->after(d == &b ? d->after(c, GRAPH_KIND_MONO) : c, MODULE_ID_SUB_EQ), d->sgain); } twin(a.g, b.g, "sub straight after a main effect, without Mono"); }
     { Base a, b; for (Base* d : { &a, &b }) { const uint8_t e = d->after(d->after(d->pre, GRAPH_KIND_MONO), MODULE_ID_SUB_EQ); d->wire(d->after(e, MODULE_ID_DRC), d->post);

@@ -27,7 +27,7 @@ static uint32_t clockSetupRate(int32_t sampleRate) {
 int32_t AudioIO::s_rxBuf[DSP_FRAME_SAMPLES];
 int32_t AudioIO::s_txBuf[DSP_FRAME_SAMPLES];
 #if defined(USING_SUB_OUT) && !defined(USING_SUB_OUT_ASYNC)
-int32_t AudioIO::s_txSubBuf[DSP_FRAME_SIZE];    // for sub out (mono)
+int32_t AudioIO::s_txSubBuf[DSP_FRAME_SIZE * SUB_OUT_CHANNELS];
 #endif
 int32_t AudioIO::s_zeroBuf[DSP_FRAME_SAMPLES] = {0}; // all-zero buffer for underrun muting
 
@@ -86,7 +86,7 @@ void AudioIO::reinit(int32_t sampleRate) {
     for (int i = 0; i < DSP_DMA_BUFFER_COUNT; i++) {
         i2s_channel_preload_data(_txHandle, s_zeroBuf, sizeof(s_zeroBuf), &bytesTxLoaded);
         #ifdef USING_SUB_OUT
-        i2s_channel_preload_data(_txSubHandle, s_zeroBuf, DSP_FRAME_SIZE * sizeof(int32_t), &bytesSubTxLoaded);   // mono: one int32 per frame
+        i2s_channel_preload_data(_txSubHandle, s_zeroBuf, DSP_FRAME_SIZE * SUB_OUT_CHANNELS * sizeof(int32_t), &bytesSubTxLoaded);
         #endif
     }
 
@@ -209,13 +209,13 @@ void AudioIO::initI2S() {
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_rxHandle, &std_cfg));
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txHandle, &std_cfg));
     #ifdef USING_SUB_OUT
-    // Sub out is mono. Rebuild the slot config from the macro: changing only slot_mode would leave
-    // slot_mask at "both" (the stereo default), which is inconsistent for a mono channel.
+    #if SUB_OUT_CHANNELS == 1
     std_cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
         I2S_DATA_BIT_WIDTH_32BIT,
         I2S_SLOT_MODE_MONO
     );
     std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;                 // the mono default is LEFT only: the DAC's right output stayed silent
+    #endif
     std_cfg.gpio_cfg.dout      = (gpio_num_t)I2S_SUB_DATA_OUT_PIN; // separate DOUT pin for sub out (-1 = not connected yet)
     std_cfg.gpio_cfg.din       = I2S_GPIO_UNUSED;                  // TX-only channel: never claim the shared DIN pin
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txSubHandle, &std_cfg));
@@ -388,11 +388,12 @@ size_t IRAM_ATTR AudioIO::writeFrame(const float* __restrict buffer, size_t numS
 }
 
 #ifdef USING_SUB_OUT
-size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_t numSamples) {
+size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict buffer, size_t numSamples) {
     if (!_txSubHandle || numSamples > DSP_FRAME_SIZE) return 0;
 
-    for (size_t i = 0; i < numSamples; i++) {
-        float v = stereoDualMono[2 * i];
+    const size_t totalSamples = numSamples * SUB_OUT_CHANNELS;
+    for (size_t i = 0; i < totalSamples; i++) {
+        float v = buffer[DSP_NUM_CHANNELS / SUB_OUT_CHANNELS * i];
         if (v != v)               v = 0.0f;          // NaN -> silence
         else if (v >  0.9999999f) v =  0.9999999f;
         else if (v < -0.9999999f) v = -0.9999999f;
@@ -405,9 +406,9 @@ size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_
 
     if (!_outputOn || _fadeFrom < FADE_FRAMES) {            // same fade as the main block just written
         #ifdef USING_SUB_OUT_ASYNC
-        fadeBlock(s_txBuf, numSamples, 1);
+        fadeBlock(s_txBuf, numSamples, SUB_OUT_CHANNELS);
         #else
-        fadeBlock(s_txSubBuf, numSamples, 1);
+        fadeBlock(s_txSubBuf, numSamples, SUB_OUT_CHANNELS);
         #endif
     }
 
@@ -419,7 +420,7 @@ size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_
         #else
         s_txSubBuf,
         #endif
-        numSamples * sizeof(int32_t),
+        totalSamples * sizeof(int32_t),
         &bytesWritten,
         pdMS_TO_TICKS(15)
     );
@@ -429,6 +430,6 @@ size_t IRAM_ATTR AudioIO::writeSub(const float* __restrict stereoDualMono, size_
     }
     if (err != ESP_OK) return 0;
     _subLive = true;
-    return bytesWritten / sizeof(int32_t);
+    return bytesWritten / (sizeof(int32_t) * SUB_OUT_CHANNELS);
 }
 #endif

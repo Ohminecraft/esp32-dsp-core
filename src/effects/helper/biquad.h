@@ -1,6 +1,13 @@
 /**
  * @file biquad.h
- * @brief Biquad filter class (Float32) — optimized for esp-dsp
+ * @brief Second-order filter (Float32), calculated in one of two forms with the same curve:
+ *
+ *   FILTER_BIQUAD  transposed direct form II, b0 b1 b2 a1 a2. Its poles are the difference of numbers close to each other, so
+ *                  the lower the frequency and the higher the sample rate, the more rounding noise: a 20 Hz high-pass at
+ *                  96 kHz has it 62 dB below the signal (float32 against float64 on a computer, test/host/test_filter.cpp).
+ *   FILTER_SVF     state-variable filter with trapezoidal integrators (as published by Andrew Simper), transposed: the
+ *                  signal goes in through the mix and comes out through the integrators. Same case: 123 dB below. About
+ *                  twice the multiplications. The transposed one keeps ringing smoothly when the gain changes.
  */
 
 #ifndef BIQUAD_H
@@ -135,6 +142,14 @@ public:
         memset(_state, 0, sizeof(_state));
     }
 
+    /** FilterForm from the next design on. What still rings goes over into the new form. */
+    void setForm(uint8_t form) { _form = form; }
+    bool isSvf() const { return _svf; }         // form of the coefficients that are in use
+
+    // Kernels of the state-variable form, in == out is allowed. c, state: as in getCoeffs(), getState()
+    static void svfStereo(const float* c, float* state, const float* inL, const float* inR, float* outL, float* outR, size_t numFrames);
+    static void svfMono(const float* c, float* state, float* inOut, size_t numFrames);
+
     /**
      * Design coefficients from standard filter parameters.
      * @param type Filter type (EQFilterType)
@@ -158,12 +173,19 @@ public:
     void designAllPass(float f0, float Q, float fs);
 
     /**
+     * 2nd-order high-pass that lets `floor` (0..1, linear) through far below f0. Nothing is left at f0 * sqrt(floor), so below
+     * f0 it is steeper than a plain high-pass.
+     */
+    void designHighPassFloor(float f0, float Q, float floor, float fs);
+
+    /**
      * Process two planar arrays (L and R separated)
      * @param inOutL Left channel buffer (in-place)
      * @param inOutR Right channel buffer (in-place)
      * @param numFrames Number of samples per channel
      */
     inline void IRAM_ATTR processPlanar(float* __restrict inOutL, float* __restrict inOutR, size_t numFrames) {
+        if (_svf) { svfStereo(_coeffs, _state, inOutL, inOutR, inOutL, inOutR, numFrames); return; }
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32) // ESP32 not have SIMD-optimized biquad, so use interleaved processing as fallback
             processPlanarTo(inOutL, inOutR, inOutL, inOutR, numFrames);
         #elif defined(CONFIG_IDF_TARGET_ESP32S3)// Use AES3-optimized biquad for best performance on ESP32-S3
@@ -185,6 +207,7 @@ public:
      * @param numFrames Number of samples per channel
      */
     inline void IRAM_ATTR processPlanarTo(const float* inL, const float* inR, float* outL, float* outR, size_t numFrames) {
+        if (_svf) { svfStereo(_coeffs, _state, inL, inR, outL, outR, numFrames); return; }
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             const float b0 = _coeffs[0], b1 = _coeffs[1], b2 = _coeffs[2];
             const float a1 = _coeffs[3], a2 = _coeffs[4];
@@ -220,6 +243,11 @@ public:
      * @param channel Channel index (0 for Left, 1 for Right)
      */
     static inline void IRAM_ATTR processCascade2(Biquad& a, Biquad& b, float* __restrict buf, size_t numFrames, int channel) {
+        if (a._svf || b._svf) {
+            a.processPlanarChannel(buf, numFrames, channel);
+            b.processPlanarChannel(buf, numFrames, channel);
+            return;
+        }
 #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
         const float a0 = a._coeffs[0], a1 = a._coeffs[1], a2 = a._coeffs[2], a3 = a._coeffs[3], a4 = a._coeffs[4];
         const float b0 = b._coeffs[0], b1 = b._coeffs[1], b2 = b._coeffs[2], b3 = b._coeffs[3], b4 = b._coeffs[4];
@@ -250,6 +278,7 @@ public:
      * @param channel 0 for Left state, 1 for Right state
      */
     inline void IRAM_ATTR processPlanarChannel(float* __restrict inOut, size_t numFrames, int channel) {
+        if (_svf) { svfMono(_coeffs, &_state[channel * 2], inOut, numFrames); return; }
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             const float b0 = _coeffs[0], b1 = _coeffs[1], b2 = _coeffs[2];
             const float a1 = _coeffs[3], a2 = _coeffs[4];
@@ -282,6 +311,11 @@ public:
      */
     static inline void IRAM_ATTR processPlanarPair(Biquad& left, float* __restrict bufL,
                                                    Biquad& right, float* __restrict bufR, size_t numFrames) {
+        if (left._svf || right._svf) {
+            left.processPlanarChannel(bufL, numFrames, 0);
+            right.processPlanarChannel(bufR, numFrames, 1);
+            return;
+        }
 #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
         const float lb0 = left._coeffs[0],  lb1 = left._coeffs[1],  lb2 = left._coeffs[2];
         const float la1 = left._coeffs[3],  la2 = left._coeffs[4];
@@ -315,6 +349,7 @@ public:
      * @param channel 0 for Left state, 1 for Right state
      */
     __attribute__((always_inline)) inline float IRAM_ATTR processSample(float in, int channel) {
+        if (_svf) { svfMono(_coeffs, &_state[channel * 2], &in, 1); return in; }
         #if BQ_USE_TDF2 || defined(CONFIG_IDF_TARGET_ESP32)
             float *s  = &_state[channel * 2];
             float out = _coeffs[0] * in + s[0];
@@ -337,10 +372,22 @@ public:
     const float* getState() const { return _state; }
 
 private:
-    // Coefficients: b0, b1, b2, a1, a2
-    float _coeffs[5];
+    // What a channel still rings with, in terms both forms have: the next sample without new input, and how far the one
+    // after it goes on from there
+    struct Ring { float next[2], sum[2]; };
+    void takeRing(Ring& r) const;
+    void giveRing(const Ring& r);
+    bool designBiquad(EQFilterType type, float f0, float Q, float gain_dB, float fs);
+    void designSvf(EQFilterType type, float f0, float Q, float gain_dB, float fs);
+    void setSvf(float g, float k, float m0, float m1, float m2);
+
+    // Coefficients. Biquad: b0, b1, b2, a1, a2. SVF with g = tan(pi f/fs), a = 1/(1 + g(g + k)): 2ga, 2g*ga, 2g(g + k)a, and
+    // the mix m0, m1/2, m2/2 of the input into output, first and second integrator
+    float _coeffs[6];
     // State: w1L, w2L, w1R, w2R
     float _state[4];
+    uint8_t _form = FILTER_BIQUAD;      // wanted, for the next design
+    bool    _svf  = false;              // form of _coeffs and _state
 };
 
 class BiquadProcess {

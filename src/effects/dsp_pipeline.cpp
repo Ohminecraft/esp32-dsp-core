@@ -22,23 +22,22 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
     _chain[3]  = &_compander;
     _chain[4]  = &_exciter;
     _chain[5]  = &_dynamicBass;
-    _chain[6]  = &_virtualBass;
-    _chain[7]  = &_dynamicEq;
-    _chain[8]  = &_isf1;
+    _chain[6]  = &_dynamicEq;
+    _chain[7]  = &_isf1;
 #ifdef USING_SUB_OUT
     // ISF 2 is run by the sub chain (see below); the rest of the main chain shifts up by one
+    _chain[8]  = &_eqDsp_1;
+    _chain[9]  = &_eqDsp_2;
+    _chain[10] = &_leftRightEq;
+    _chain[11] = &_drc;
+    _chain[12] = &_postGain;
+#else
+    _chain[8]  = &_isf2;
     _chain[9]  = &_eqDsp_1;
     _chain[10] = &_eqDsp_2;
     _chain[11] = &_leftRightEq;
     _chain[12] = &_drc;
     _chain[13] = &_postGain;
-#else
-    _chain[9]  = &_isf2;
-    _chain[10] = &_eqDsp_1;
-    _chain[11] = &_eqDsp_2;
-    _chain[12] = &_leftRightEq;
-    _chain[13] = &_drc;
-    _chain[14] = &_postGain;
 #endif
 
     // Assign module IDs for instances that share a class
@@ -79,15 +78,13 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
 
 #ifdef USING_SUB_OUT
     _subChain[0] = &_subDynBass;
-    _subChain[1] = &_subVBass;
-    _subChain[2] = &_subEq;
-    _subChain[3] = &_subDynEq;
-    _subChain[4] = &_isf2;       // ISF 2 (moved from the main chain; module ID unchanged)
-    _subChain[5] = &_subDrc;
-    _subChain[6] = &_subGain;
+    _subChain[1] = &_subEq;
+    _subChain[2] = &_subDynEq;
+    _subChain[3] = &_isf2;       // ISF 2 (moved from the main chain; module ID unchanged)
+    _subChain[4] = &_subDrc;
+    _subChain[5] = &_subGain;
 
     _subDynBass.setModuleId(MODULE_ID_SUB_DYNAMIC_BASS);
-    _subVBass.setModuleId(MODULE_ID_SUB_VIRTUAL_BASS);
     _subEq.setModuleId(MODULE_ID_SUB_EQ);
     _subDynEq.setModuleId(MODULE_ID_SUB_DYNAMIC_EQ);
     _subDrc.setModuleId(MODULE_ID_SUB_DRC);
@@ -117,7 +114,7 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
     _subGain.disable();
     _subWasActive = false;
     if (_subDelay == nullptr)
-        _subDelay = (float*)PSRAM_MALLOC((SUB_ALIGN_MAX + 1) * sizeof(float));
+        _subDelay = (float*)PSRAM_MALLOC((SUB_ALIGN_MAX + 1) * SUB_OUT_CHANNELS * sizeof(float));
 #endif
 
     // A re-init (sample-rate change) keeps the graph and its blocks
@@ -157,9 +154,9 @@ GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
         if (u.graph.node[i].kind == GRAPH_KIND_MIXER) return { GRAPH_ERR_BUFFERS, u.graph.node[i].id };
 
 #ifdef USING_SUB_OUT
-    const GraphLimits lim = { GRAPH_MAX_BUFFERS, true };
+    const GraphLimits lim = { GRAPH_MAX_BUFFERS, true, SUB_OUT_CHANNELS == 1 };
 #else
-    const GraphLimits lim = { GRAPH_MAX_BUFFERS, false };
+    const GraphLimits lim = { GRAPH_MAX_BUFFERS, false, false };
 #endif
     const GraphResult r = compileGraph(u.graph, lim, u.prog);
     if (r.err != GRAPH_OK) return r;
@@ -399,7 +396,7 @@ void IRAM_ATTR DspPipeline::runSteps(const GraphProgram& p, uint64_t mask, float
         const GraphStep& s = p.step[i];
         if (s.op != GRAPH_OP_MODULE) {
 #ifdef USING_SUB_OUT
-            if (s.align) { tapSub(buf[s.src], numSamples, subDelay, buf[s.dst]); continue; }
+            if (s.align) { tapSub(s, buf, numSamples, subDelay); continue; }
 #endif
             graphRunUtility(s, buf, numSamples);
             continue;
@@ -615,8 +612,8 @@ void DspPipeline::rebalance(size_t numSamples) {
 #endif // DSP_DUAL_CORE
 
 // Enable-mask bit of each module, keyed by module ID (NOT by chain position: the chain can be reordered).
-// Same layout as before: modules that existed before Virtual Bass keep their original bit (older presets and the
-// control app rely on it); Virtual Bass has bit 14. USING_SUB_OUT: ISF 2 runs in the sub chain, bit 8 is never set.
+// The layout never changes: older presets and the control app rely on it. Bit 14 was Virtual Bass.
+// USING_SUB_OUT: ISF 2 runs in the sub chain, bit 8 is never set.
 static int maskBitOf(uint8_t id) {
     switch (id) {
         case MODULE_ID_MMPARAM_GAIN: return 0;
@@ -633,7 +630,6 @@ static int maskBitOf(uint8_t id) {
         case MODULE_ID_LEFTRIGHT_EQ: return 11;
         case MODULE_ID_DRC:          return 12;
         case MODULE_ID_POST_GAIN:    return 13;
-        case MODULE_ID_VIRTUAL_BASS: return 14;
         default:                     return -1;
     }
 }
@@ -678,7 +674,6 @@ uint8_t DspPipeline::getSubEnableMask() const {
     if (_subEq.isEnabled())      m |= 0x04;
     if (_subDynEq.isEnabled())   m |= 0x08;
     if (_subDrc.isEnabled())     m |= 0x10;
-    if (_subVBass.isEnabled())   m |= 0x20;
     if (_isf2.isEnabled())       m |= 0x40;
     return m;
 }
@@ -688,7 +683,6 @@ void DspPipeline::applySubEnableMask(uint8_t m) {
     _subEq.setEnabled((m & 0x04) != 0);
     _subDynEq.setEnabled((m & 0x08) != 0);
     _subDrc.setEnabled((m & 0x10) != 0);
-    _subVBass.setEnabled((m & 0x20) != 0);
     _isf2.setEnabled((m & 0x40) != 0);
     _subGain.setEnabled((m & 0x01) != 0);   // output switch last
 }
@@ -711,24 +705,31 @@ int IRAM_ATTR DspPipeline::subAlignDelay(const GraphProgram& p) const {
 void DspPipeline::resetSubState() {
     // Modules are not run while the sub is off, so their state is stale: start from a clean state.
     resetModules(GRAPH_USE_SUB);
-    if (_subDelay) memset(_subDelay, 0, (SUB_ALIGN_MAX + 1) * sizeof(float));
+    if (_subDelay) memset(_subDelay, 0, (SUB_ALIGN_MAX + 1) * SUB_OUT_CHANNELS * sizeof(float));
     _subDelayW = 0;
 }
 
-void IRAM_ATTR DspPipeline::tapSub(const float* in, size_t numSamples, int delay, float* out) {
+void IRAM_ATTR DspPipeline::tapSub(const GraphStep& s, float* const* buf, size_t numSamples, int delay) {
     // The ring is fed even when the delay is 0, so that a new delay reads real history.
+    static const int CH = SUB_OUT_CHANNELS;         // 1: the compiler has seen to it that the tap is a MONO step
+    const float* in  = buf[s.src];
+    float*       out = buf[s.dst];                  // may be the same buffer
+    const bool   mono = s.op == GRAPH_OP_MONO;
     int w = _subDelayW;
     for (size_t i = 0; i < numSamples; i++) {
-        float m = 0.5f * (in[2 * i] + in[2 * i + 1]);
+        float l = in[2 * i], r = in[2 * i + 1];
+        if (mono) l = r = 0.5f * (l + r);
         if (_subDelay) {
-            _subDelay[w] = m;
-            int r = w - delay;
-            if (r < 0) r += SUB_ALIGN_MAX + 1;
-            m = _subDelay[r];
+            _subDelay[CH * w]          = l;
+            _subDelay[CH * w + CH - 1] = r;
+            int at = w - delay;
+            if (at < 0) at += SUB_ALIGN_MAX + 1;
+            l = _subDelay[CH * at];
+            r = _subDelay[CH * at + CH - 1];
             if (++w > SUB_ALIGN_MAX) w = 0;
         }
-        out[2 * i]     = m;
-        out[2 * i + 1] = m;
+        out[2 * i]     = l;
+        out[2 * i + 1] = r;
     }
     _subDelayW = w;
 }

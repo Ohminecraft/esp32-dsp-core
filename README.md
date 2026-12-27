@@ -45,8 +45,8 @@ The project is experimental.
 ### What it does
 
 - **Effect graph**: add as many blocks of each type as memory and CPU allow (at most 40 effects on the ESP32-S3, 22 on the ESP32), in any order. The output fades out and in when a new graph is applied.
-- **Effects**: 10-band parametric EQ, separate left/right EQ, Dynamic EQ, ISF (an EQ that follows the level), DRC with 1 to 3 bands, Compander, Exciter, Dynamic Bass, Virtual Bass, Gain.
-- **Subwoofer output**: a second DAC with its own chain, taken from any place in the main path.
+- **Effects**: 10-band parametric EQ, separate left/right EQ, Dynamic EQ, ISF (an EQ that follows the level), DRC with 1 to 3 bands, Compander (limiter, compressor and expander on one curve), Exciter, Dynamic Bass, Bass Enhancer, Gain.
+- **Subwoofer output**: a second DAC with its own chain, taken from any place in the main path, mono or stereo.
 - **Both cores**: on the ESP32-S3 the chain is split over both cores, which costs one more block of latency. It can be switched off while running.
 - **Follows the source**: the ESP32 is an I2S slave by default. It measures the clock of the source and restarts at 44.1, 48 or 96 kHz, muted meanwhile.
 - **Control over USB or WiFi**: the same app runs in Electron and in the browser, where the device serves it itself. A CLI tab reaches every parameter.
@@ -58,7 +58,7 @@ The project is experimental.
 | | |
 |---|---|
 | Sample rates | 44.1, 48 and 96 kHz, detected from the source |
-| Channels | stereo in, stereo out, one subwoofer output |
+| Channels | stereo in, stereo out, a second output with two channels for subwoofers |
 | Samples | 32-bit I2S slots, 32-bit float processing |
 | Block size | 256 frames, 2.67 ms at 96 kHz. This is the time to compute one block, not the delay from input to output, which has not been measured |
 | MCU | ESP32-S3 N16R8 (16 MB flash, 8 MB PSRAM). Classic ESP32 with 4 MB flash: one core for audio, no subwoofer output, no display |
@@ -67,9 +67,9 @@ The project is experimental.
 ### Signal path from the factory
 
 ```
-IN → MM Gain → Pre EQ → Pre Gain ┬→ Compander → Exciter → Dynamic Bass → Virtual Bass → Dynamic EQ → ISF 1
+IN → MM Gain → Pre EQ → Pre Gain ┬→ Compander → Exciter → Dynamic Bass → Dynamic EQ → ISF 1
                                  │    → EQ 1 → EQ 2 → Left/Right EQ → DRC → Post Gain → OUT L/R
-                                 └→ Mono → Sub Dynamic Bass → Sub Virtual Bass → Sub EQ → Sub Dynamic EQ
+                                 └→ Mono → Sub Dynamic Bass → Sub EQ → Sub Dynamic EQ
                                       → ISF 2 → Sub DRC → Sub Gain → OUT SUB
 ```
 
@@ -118,8 +118,8 @@ Dự án đang ở giai đoạn thử nghiệm.
 ### Tính năng
 
 - **Sơ đồ hiệu ứng**: thêm bao nhiêu khối mỗi loại cũng được, miễn còn RAM và CPU (tối đa 40 hiệu ứng trên ESP32-S3, 22 trên ESP32), thứ tự tuỳ ý. Khi áp dụng sơ đồ mới, âm thanh nhỏ dần rồi to lại.
-- **Hiệu ứng**: EQ tham số 10 band, EQ riêng trái/phải, Dynamic EQ, ISF (EQ đổi theo mức âm lượng), DRC 1 đến 3 dải, Compander, Exciter, Dynamic Bass, Virtual Bass, Gain.
-- **Ngõ ra subwoofer**: DAC thứ hai với chuỗi xử lý riêng, lấy tín hiệu từ bất kỳ chỗ nào trên đường chính.
+- **Hiệu ứng**: EQ tham số 10 band, EQ riêng trái/phải, Dynamic EQ, ISF (EQ đổi theo mức âm lượng), DRC 1 đến 3 dải, Compander (limiter, compressor và expander trên một đường cong), Exciter, Dynamic Bass, Bass Enhancer, Gain.
+- **Ngõ ra subwoofer**: DAC thứ hai với chuỗi xử lý riêng, lấy tín hiệu từ bất kỳ chỗ nào trên đường chính, mono hoặc stereo.
 - **Dùng cả hai nhân**: trên ESP32-S3 chuỗi xử lý được chia cho hai nhân, đổi lại trễ thêm một block. Tắt được khi đang chạy.
 - **Chạy theo nguồn phát**: mặc định ESP32 là I2S slave. Nó đo clock của nguồn, tự khởi động lại ở 44.1, 48 hoặc 96 kHz và mute trong lúc đó.
 - **Điều khiển qua USB hoặc WiFi**: cùng một app chạy trong Electron và trong trình duyệt (do chính thiết bị phục vụ). Tab CLI chỉnh được mọi tham số.
@@ -131,7 +131,7 @@ Dự án đang ở giai đoạn thử nghiệm.
 | | |
 |---|---|
 | Tần số lấy mẫu | 44.1, 48 và 96 kHz, tự nhận theo nguồn |
-| Kênh | vào stereo, ra stereo, thêm một ngõ ra subwoofer |
+| Kênh | vào stereo, ra stereo, thêm một ngõ ra hai kênh cho subwoofer |
 | Mẫu | slot I2S 32 bit, tính toán float 32 bit |
 | Kích thước block | 256 frame, 2.67 ms ở 96 kHz. Đây là thời gian để tính một block, không phải độ trễ từ ngõ vào đến ngõ ra; độ trễ đó chưa được đo |
 | MCU | ESP32-S3 N16R8 (flash 16 MB, PSRAM 8 MB). ESP32 đời cũ flash 4 MB: một nhân xử lý âm thanh, không có ngõ ra sub, không có màn hình |

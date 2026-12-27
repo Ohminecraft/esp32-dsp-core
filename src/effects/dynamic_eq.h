@@ -116,6 +116,12 @@ public:
     // -------------------------------------------------------------------------
     ParametricEQ& getEqLow()  { return _eqLow;  }
     ParametricEQ& getEqHigh() { return _eqHigh; }
+
+    bool hasFilters() const override { return true; }
+
+protected:
+    void useFilterForm() override { _eqLow.setFilterForm(_filterForm); _eqHigh.setFilterForm(_filterForm); }
+
 private:
     uint8_t _moduleId = MODULE_ID_DYNAMIC_EQ;
     // ---- Inner EQ engines ------------------------------------------------

@@ -16,11 +16,12 @@
 
 import { EQGraph, BAND_COLORS } from './eq-graph.js';
 import { DRCGraph } from './drc-graph.js';
+import { compGraph } from './comp-graph.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
 import { stretch } from './stretch.js';
 import {
-    CMD, MODULE, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildGetModuleMeter, buildSetLookahead,
+    CMD, MODULE, PARAM_FILTER_FORM, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildGetModuleMeter, buildSetLookahead,
     buildSetIsfPreset, buildSetIsfBandParams, buildSetIsfConfig, leToFloat, dbToQ88, qToQ610
 } from './protocol.js';
 
@@ -29,21 +30,19 @@ const TYPE = graphCore.TYPE;
 const BANDS = 10, PRESETS = 10;
 const BAND_TYPES = ['PK', 'LS', 'HS', 'LP', 'HP', 'BP', 'Notch', 'LP1', 'HP1'];
 
-// ─── Plain parameters: [ID, label, min, max, step, unit, scale of the wire] or [ID, label] for a switch ──
+// ─── Plain parameters: [ID, label, min, max, step, unit, scale of the wire, smallest] or [ID, label] for a switch ──
+// smallest: value besides 0 where a logarithmic slider begins, for a range of several decades
 
 const GAIN = [[0, 'Gain', -96, 24, 0.1, 'dB'], [1, 'Mute']];
 const PLAIN = {
-    [TYPE.COMPANDER]: [
-        [0, 'Threshold', -60, 0, 0.1, 'dB'], [1, 'Ratio below', 0.1, 10, 0.1, ':1', 100], [2, 'Ratio above', 1, 10, 0.1, ':1', 100],
-        [3, 'Attack', 1, 2000, 1, 'ms'], [4, 'Release', 10, 2000, 1, 'ms'], [6, 'Lookahead', 0, 10, 0.1, 'ms']],
     [TYPE.EXCITER]: [[0, 'Cutoff', 300, 10000, 100, 'Hz'], [1, 'Dry', 0, 100, 1, '%'], [2, 'Wet', 0, 100, 1, '%']],
     [TYPE.DYNAMIC_BASS]: [
         [0, 'Cutoff', 30, 300, 5, 'Hz'], [1, 'Gain boost', 0, 20, 0.1, 'dB'], [2, 'Boost enhanced'],
         [3, 'Boost threshold', -60, 0, 0.1, 'dB'], [4, 'Neutral threshold', -60, 0, 0.1, 'dB'], [5, 'Clip threshold', -60, 0, 0.1, 'dB'],
         [6, 'Clip attack', 1, 2000, 1, 'ms'], [7, 'Clip release', 1, 2000, 1, 'ms'], [8, 'Lookahead', 0, 10, 0.1, 'ms']],
-    [TYPE.VIRTUAL_BASS]: [
-        [0, 'Crossover', 40, 250, 1, 'Hz'], [1, 'Intensity', 0, 100, 1, '%'], [2, 'Harmonic gain', -12, 12, 0.1, 'dB'],
-        [3, 'Even mix', 0, 100, 1, '%'], [4, 'Fundamental cut', 0, 200, 1, 'Hz']]
+    [TYPE.BASS_ENHANCER]: [
+        [0, 'Effect strength', 0, 100, 1, '%'], [1, 'Low-pass corner', 40, 400, 1, 'Hz'], [2, 'High-pass corner', 20, 200, 1, 'Hz'],
+        [3, 'Harmonic content', 0, 100, 1, '%'], [4, 'Crossover', 40, 500, 1, 'Hz'], [5, 'Mixing balance', 0, 100, 1, '%']]
 };
 const volumeParams = (id) => id === MODULE.SUB_GAIN ? [...GAIN, [2, 'Phase invert']]
                            : [...GAIN, [2, 'Mono'], ...(graphCore.isAdded(id) ? [[3, 'Phase invert']] : [])];
@@ -68,26 +67,37 @@ function button(parent, label, onClick, cls = 'btn btn-outline btn-sm') {
     return b;
 }
 
-function slider(parent, [, label, min, max, step, unit], get, set) {
+/** Range of the bar, and value <-> place on it. */
+function barOf([, , min, max, step, , , lowest]) {
+    if (!lowest) return { range: { min, max, step }, at: (v) => v, value: Number, tidy: (v) => onStep(clamp(v, min, max), step), text: (v) => v.toFixed(step < 1 ? (step < 0.1 ? 2 : 1) : 0) };
+    const first = min < lowest ? 1 : 0, STEPS = 1000, tidy = (v) => v < lowest ? (first && v < lowest / 2 ? min : lowest) : Number(Math.min(v, max).toPrecision(4));
+    return { range: { min: 0, max: STEPS, step: 1 }, tidy, text: String,
+             at: (v) => v < lowest ? 0 : first + Math.log(v / lowest) / Math.log(max / lowest) * (STEPS - first),
+             value: (at) => at < first ? min : Number((lowest * Math.pow(max / lowest, (at - first) / (STEPS - first))).toPrecision(2)) };
+}
+
+function slider(parent, p, get, set) {
+    const [, label, min, , , unit] = p, bar = barOf(p);
     const row = el(parent, 'label', 'param-row');
     el(row, 'span', 'param-label', label);
     const s = el(row, 'input', 'param-slider');
-    Object.assign(s, { type: 'range', min, max, step });
+    Object.assign(s, { type: 'range', ...bar.range });
     const t = el(row, 'input', 'param-input');
     t.type = 'text';
     t.inputMode = 'decimal';
     t.setAttribute('aria-label', label);
     el(row, 'span', 'param-unit', unit);
-    const text = () => { t.value = Number(s.value).toFixed(step < 1 ? (step < 0.1 ? 2 : 1) : 0); };
-    const paint = () => { s.value = get() ?? min; text(); };
+    const text = (v) => { t.value = bar.text(v); };
+    const paint = () => { const v = get() ?? min; s.value = bar.at(v); text(p[7] ? bar.tidy(v) : Number(s.value)); };
     paint();
-    s.addEventListener('input', () => { text(); set(Number(s.value)); });
+    s.addEventListener('input', () => { const v = bar.value(s.value); text(v); set(v); });
     s.addEventListener('change', paint);                // the value it has now: set() may have changed it
     t.addEventListener('change', () => {
         const v = parseFloat(t.value.replace(',', '.'));
         if (Number.isNaN(v)) { paint(); return; }
-        s.value = onStep(clamp(v, min, max), step);
-        set(Number(s.value));
+        const tidy = bar.tidy(v);
+        s.value = bar.at(tidy);
+        set(p[7] ? tidy : Number(s.value));
         paint();
     });
     t.addEventListener('keydown', (e) => { if (e.key === 'Enter') t.blur(); });
@@ -165,16 +175,16 @@ function levelMeter(parent, label, zones) {
     };
 }
 
-/** Gain reduction, a bar for each name. set([dB or undefined]) */
-function reductionMeter(parent, names) {
+/** Gain reduction, a bar for each name. set([dB or undefined]). boost: the bars show what is added instead. */
+function reductionMeter(parent, names, boost = false) {
     const rows = el(el(parent, 'div', 'lm-wrap'), 'div', 'lm-gr-rows');
     const bars = names.map(name => {
         const row = el(rows, 'div', 'lm-gr-row');
         el(row, 'span', 'lm-gr-row-label', name);
-        return { fill: el(el(row, 'div', 'lm-track lm-track-sm'), 'div', 'lm-fill lm-fill-red'), val: el(row, 'span', 'lm-gr-row-val', '0.0') };
+        return { fill: el(el(row, 'div', 'lm-track lm-track-sm'), 'div', `lm-fill ${boost ? 'lm-fill-boost' : 'lm-fill-red'}`), val: el(row, 'span', 'lm-gr-row-val', '0.0') };
     });
     return (db) => bars.forEach((b, i) => {
-        b.fill.style.width = percent(-(db[i] ?? 0) / 24);
+        b.fill.style.width = percent((boost ? 1 : -1) * (db[i] ?? 0) / 24);
         b.val.textContent = (db[i] ?? 0).toFixed(1);
     });
 }
@@ -314,7 +324,6 @@ function plainParams(body, ctx, params) {
             ctx.send(`${ctx.id}:p${id}`, buildSetParam(ctx.id, id, scale === 1 ? v : Math.round(v * scale)));
         };
         if (max === undefined) toggle(body, label, () => !!values[id], (v) => set(v ? 1 : 0));
-        else if (label === 'Fundamental cut') slider(body, p, () => values[id], (v) => set(v > 0 && v < 20 ? 20 : v));    // 0 or 20..200
         else if (unit === 'ms' && label === 'Lookahead') slider(body, p, () => values[id], (v) => { values[id] = v; ctx.send(`${ctx.id}:p${id}`, buildSetLookahead(ctx.id, id, v)); });
         else slider(body, p, () => values[id] === undefined ? undefined : values[id] / scale, set);
     }
@@ -326,10 +335,98 @@ function dynBassPanel(body, ctx) {
     return { meter(d) { const a = leToFloat(d, 4); show(leToFloat(d, 0), [a > 0.05, Math.abs(a) <= 0.05, a < -0.05].map(Number)); } };
 }
 
+function bassEnhancerPanel(body, ctx) {
+    const level = levelMeter(body, 'Bass level', []), boost = reductionMeter(body, ['Boost'], true);
+    plainParams(body, ctx, PLAIN[TYPE.BASS_ENHANCER]);
+    return { meter(d) { level(leToFloat(d, 0), []); boost([leToFloat(d, 4)]); } };
+}
+
+const POINT_COLUMNS = [['level', 'Level', -90, 0], ['gain', 'Gain', -60, 24], ['width', 'Knee', 0, 24]];         // dB
+const EASY_POINT = { enabled: 1, gain: 0, width: 0 };
+
 function companderPanel(body, ctx) {
+    const v = (ctx.model.flat[ctx.id] ||= {}), full = v[0x10] !== undefined;              // older firmware has one point and nothing below
     const show = reductionMeter(body, ['Gain']);
-    plainParams(body, ctx, PLAIN[TYPE.COMPANDER]);
-    return { meter(d) { show([leToFloat(d, 4)]); } };
+    const send = (id, value, scale = 1) => { v[id] = value * scale; ctx.send(`${ctx.id}:p${id}`, buildSetParam(ctx.id, id, scale === 1 ? value : Math.round(value * scale))); };
+
+    // Points of the curve. The first one is always on, and its level is parameter 0
+    const idOf = (i, k) => i === 0 && k === 'level' ? 0 : 0x20 + 4 * i + { enabled: 0, level: 1, gain: 2, width: 3 }[k];
+    const slots = [0, 1, 2, 3, 4].filter(i => !i || v[idOf(i, 'enabled')] !== undefined);        // as many as the device reports
+    const points = () => slots.map(i => ({ enabled: i ? v[idOf(i, 'enabled')] ?? 0 : 1, level: v[idOf(i, 'level')] ?? -20, gain: v[idOf(i, 'gain')] ?? 0, width: v[idOf(i, 'width')] ?? 0 }));
+    const set = (i, changes) => { for (const [k, x] of Object.entries(changes)) if (i || k !== 'enabled') send(idOf(i, k), x); };
+    const used = () => points().map((p, i) => p.enabled ? i : -1).filter(i => i >= 0);
+    const curve = () => ({ points: points().filter(p => p.enabled), below: (v[1] ?? 100) / 100, above: (v[2] ?? 100) / 100 });
+
+    const graph = new compGraph.Graph(graphBox(body, 'eq-graph-container'), {
+        points, fixed: !full, below: () => curve().below, above: () => curve().above, makeup: () => v[0x14] ?? 0,
+        onPoint(i, changes) { set(i, changes); if ('enabled' in changes) list(); else rows[i]?.(); },
+        onRatio(which, r) { send(which === 'below' ? 1 : 2, r, 100); ratios.forEach(paint => paint()); },
+        onSelect: (i) => mark(i)
+    });
+
+    const box = el(body, 'div', 'eq-band-list comp-points'), rows = {};
+    const mark = (i) => { ctx.ui.point = i; box.querySelectorAll('.eq-band-row').forEach(r => r.classList.toggle('selected', Number(r.dataset.point) === i)); };
+    function remove(i) {
+        const last = used().at(-1);
+        if (i === 0) { const { enabled, ...p } = points()[last]; set(0, p); i = last; }     // the first one takes the place of another
+        set(i, { enabled: 0 });
+        graph.select(-1);
+        graph.markDirty();
+        list();
+    }
+    /** A new point in the widest gap, on the curve: nothing is heard until it is moved. */
+    function add() {
+        const now = curve(), at = [-90, ...now.points.map(p => p.level), 0].sort((a, b) => a - b), gap = at.slice(1).map((x, i) => x - at[i]), k = gap.indexOf(Math.max(...gap));
+        const level = onStep((at[k] + at[k + 1]) / 2, 0.1), i = points().findIndex(p => !p.enabled);
+        set(i, { ...EASY_POINT, level, gain: onStep(clamp(compGraph.gain(now, level), -60, 24), 0.1) });
+        list();
+        graph.markDirty();
+        graph.select(i);
+    }
+    function list() {
+        box.textContent = '';
+        for (const i in rows) delete rows[i];
+        const shown = used();
+        const head = el(box, 'div', 'comp-point-head');
+        POINT_COLUMNS.slice(0, full ? 3 : 1).forEach(([, label]) => el(head, 'span', '', label));
+        for (const i of shown) {
+            const r = el(box, 'div', 'eq-band-row');
+            r.dataset.point = i;
+            r.addEventListener('focusin', () => graph.select(i));
+            el(r, 'span', 'band-num', i + 1).style.background = BAND_COLORS[i];
+            const inputs = POINT_COLUMNS.slice(0, full ? 3 : 1).map(([k, label, min, max]) =>
+                [k, number(r, 0, [min, max, 0.5], 'dB', `${label} of point ${i + 1}`, (x) => { set(i, { [k]: x }); graph.markDirty(); }, true)]);
+            if (full) {
+                const del = button(r, '×', () => remove(i), 'btn-del');
+                del.setAttribute('aria-label', `Remove point ${i + 1}`);
+                del.disabled = shown.length < 2;
+            }
+            rows[i] = () => { const p = points()[i]; for (const [k, f] of inputs) if (f !== document.activeElement) f.value = Math.round(p[k] * 10) / 10; };
+            rows[i]();
+        }
+        if (full) button(el(box, 'div', 'eq-actions'), 'Add point', add).disabled = shown.length === slots.length;
+        mark(graph.selected);
+    }
+    if (points()[ctx.ui.point]?.enabled) graph.select(ctx.ui.point);
+    list();
+
+    const row = (parent, p) => slider(parent, p, () => v[p[0]] === undefined ? undefined : v[p[0]] / (p[6] ?? 1), (x) => { send(p[0], x, p[6]); graph.markDirty(); });
+    const ratios = [row(body, [1, 'Ratio below', 0.1, 10, 0.1, ':1', 100]), row(body, [2, 'Ratio above', 1, 100, 0.1, ':1', 100, 1])];
+    const TIME = [0.01, 5000, 0.01, 'ms', 1, 0.01], GAIN_TIME = [0, ...TIME.slice(1)];
+    if (full) select(body, 'Detector', ['Peak', 'RMS'], () => v[0x10], (x) => { send(0x10, x); times(); });
+    const level = el(body, 'div');
+    const times = () => {
+        level.textContent = '';
+        if (v[0x10]) row(level, [0x11, 'Average time', ...TIME]);
+        else for (const [id, label] of [[3, 'Attack'], [4, 'Release']]) row(level, full ? [id, label, ...TIME] : [id, label, 1, 2000, 1, 'ms']);
+    };
+    times();
+    if (full) for (const p of [[0x12, 'Gain attack', ...GAIN_TIME], [0x13, 'Gain release', ...GAIN_TIME], [0x14, 'Make-up gain', -24, 24, 0.1, 'dB']]) row(body, p);
+    row(body, [6, 'Lookahead', 0, 10, 0.1, 'ms']);
+    return {
+        destroy: () => graph.destroy(),
+        meter(d) { const env = leToFloat(d, 0), g = leToFloat(d, 4); show([g]); graph.show(20 * Math.log10(Math.max(env, 1e-9)), g); }
+    };
 }
 
 function dynEqPanel(body, ctx) {
@@ -520,10 +617,11 @@ function panelOf(body, ctx) {
                                        { key: 'r', label: 'Right', color: '#ffa06b', frame: eqFrame(ctx.id, 0x80) }]);
         case TYPE.COMPANDER:    return companderPanel(body, ctx);
         case TYPE.DYNAMIC_BASS: return dynBassPanel(body, ctx);
+        case TYPE.BASS_ENHANCER: return bassEnhancerPanel(body, ctx);
         case TYPE.DYNAMIC_EQ:   return dynEqPanel(body, ctx);
         case TYPE.ISF:          return isfPanel(body, ctx);
         case TYPE.DRC:          return drcPanel(body, ctx);
-        case TYPE.EXCITER: case TYPE.VIRTUAL_BASS:
+        case TYPE.EXCITER:
             plainParams(body, ctx, PLAIN[ctx.type]);
             return {};
         default:
@@ -532,10 +630,22 @@ function panelOf(body, ctx) {
     }
 }
 
-const METERS = { [CMD.REPORT_DYNBASS]: 8, [CMD.REPORT_DYNEQ]: 12, [CMD.REPORT_COMPANDER]: 8, [CMD.REPORT_DRC]: 16 };      // shortest payload
+/** The form of the filters, for a block that has reported one: below the graph of an EQ, or at the end. */
+function filterRow(body, ctx) {
+    const flat = ctx.model.flat[ctx.id];
+    if (flat?.[PARAM_FILTER_FORM] === undefined) return;
+    const row = select(body, 'Filter', ['Biquad', 'SVF'], () => flat[PARAM_FILTER_FORM], (v) => {
+        flat[PARAM_FILTER_FORM] = v;
+        ctx.send(`${ctx.id}:p${PARAM_FILTER_FORM}`, buildSetParam(ctx.id, PARAM_FILTER_FORM, v));
+    });
+    body.insertBefore(row, body.querySelector('.eq-band-list'));
+}
+
+const METERS = { [CMD.REPORT_DYNBASS]: 8, [CMD.REPORT_DYNEQ]: 12, [CMD.REPORT_COMPANDER]: 8, [CMD.REPORT_DRC]: 16, [CMD.REPORT_BASSENH]: 8 };      // shortest payload
 
 function build(body, ctx) {
     const p = panelOf(body, ctx), isf = ctx.type === TYPE.ISF;
+    filterRow(body, ctx);
     // ISF 1 and 2 answer together, with their number; an added one with its ID
     const instance = { [MODULE.ISF_1]: 0, [MODULE.ISF_2]: 1 }[ctx.id] ?? ctx.id;
     return {

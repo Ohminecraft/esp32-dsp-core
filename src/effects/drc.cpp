@@ -213,6 +213,14 @@ void DRC::designCrossover(uint8_t idx) {
     }
 }
 
+void DRC::useFilterForm() {
+    _apComp.setForm(_filterForm);
+    for (int i = 0; i < DRC_MAX_CROSSOVERS; i++) {
+        for (int s = 0; s < 2; s++) { _xoverLp[i][s].setForm(_filterForm); _xoverHp[i][s].setForm(_filterForm); }
+        designCrossover(i);
+    }
+}
+
 // ============================================================================
 // getNumBands — number of bands from mode
 // ============================================================================

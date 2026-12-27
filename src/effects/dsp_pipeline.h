@@ -12,15 +12,15 @@
  *  [03] Compander          [bit 3]
  *  [04] Exciter            [bit 4]
  *  [05] Dynamic Bass       [bit 5]
- *  [06] Virtual Bass       [bit 14]  ← added later: new mask bit, old bits keep their meaning
- *  [07] Dynamic EQ         [bit 6]
- *  [08] ISF 1              [bit 7]
- *  [09] ISF 2              [bit 8]   (USING_SUB_OUT: NOT in this chain, it runs in the sub chain; bit 8 stays unused)
- *  [10] EQ DSP 1           [bit 9]
- *  [11] EQ DSP 2           [bit 10]
- *  [12] Left Right EQ      [bit 11]
- *  [13] DRC                [bit 12]
- *  [14] Post Gain          [bit 13]
+ *  [06] Dynamic EQ         [bit 6]
+ *  [07] ISF 1              [bit 7]
+ *  [08] ISF 2              [bit 8]   (USING_SUB_OUT: NOT in this chain, it runs in the sub chain; bit 8 stays unused)
+ *  [09] EQ DSP 1           [bit 9]
+ *  [10] EQ DSP 2           [bit 10]
+ *  [11] Left Right EQ      [bit 11]
+ *  [12] DRC                [bit 12]
+ *  [13] Post Gain          [bit 13]
+ * Bit 14 was Virtual Bass, which older presets may have set: it stays unused.
  *
  * The enable mask is stored in NVS presets and sent to the control app, so its bit layout must not
  * change when a module is inserted into the chain: use getEnableMask()/applyEnableMask(), never
@@ -34,7 +34,7 @@
 #include "compander.h"
 #include "exciter.h"
 #include "dynamic_bass.h"
-#include "virtual_bass.h"
+#include "bass_enhancer.h"
 #include "eq.h"
 #include "dynamic_eq.h"
 #include "isf.h"          // replaces auto_eq.h
@@ -62,7 +62,8 @@ struct SharedScratchpad {
 #define PIPELINE_MAIN_COUNT DSP_MODULE_COUNT
 #endif
 
-#define PIPELINE_SUB_COUNT 7      // modules in the sub chain
+#define PIPELINE_SUB_COUNT 6      // modules in the sub chain
+static_assert(DSP_MODULE_COUNT == 14, "config.h is from a firmware with other built-in blocks: take over its new list of modules");
 
 #if DSP_DUAL_CORE
 // One block travelling through the two stages of the split pipeline (see dsp_split.h).
@@ -114,7 +115,6 @@ public:
     ParametricEQ&            getPreEq()       { return _preeq; }
     Exciter&                 getExciter()     { return _exciter; }
     DynamicBass&             getDynamicBass() { return _dynamicBass; }
-    VirtualBass&             getVirtualBass() { return _virtualBass; }
     DynamicEQ&               getDynamicEq()   { return _dynamicEq; }
     IndexSelectableFilter&   getIsf1()        { return _isf1; }
     IndexSelectableFilter&   getIsf2()        { return _isf2; }   // USING_SUB_OUT: the sub chain's ISF (module ID is still MODULE_ID_ISF_2)
@@ -149,16 +149,15 @@ public:
     // ── Sub-out chain ─────────────────────────────────────────────────────────
     // Independent of _chain[] (so DSP_MODULE_COUNT and the preset enable mask are unchanged).
     // Signal flow of the factory graph:  mono tap (L+R)/2 after MM Param Gain, Pre EQ and Pre Gain
-    //               -> SubDynamicBass -> SubVirtualBass -> SubEQ (holds the low-pass) -> SubDynamicEQ -> ISF 2 -> SubDRC -> SubGain
+    //               -> SubDynamicBass -> SubEQ (holds the low-pass) -> SubDynamicEQ -> ISF 2 -> SubDRC -> SubGain
     // ISF 2 moved here from the main chain (same class, same MODULE_ID_ISF_2, same ISF commands; its presets
     // are still stored in PresetData::isf2). Its enable flag is bit 6 of the sub mask.
     // The tap is delayed by the lookahead latency of the main chain so that sub and mains stay aligned.
-    // The chain runs as dual-mono (L == R) so the existing stereo modules are reused unchanged;
-    // the output is mono. SubGain's enable flag is the "sub output active" switch: while it is off the
+    // All of it is stereo; with the Mono block of the factory graph both channels are the same.
+    // SubGain's enable flag is the "sub output active" switch: while it is off the
     // whole chain is skipped (no CPU) and all sub modules are reset when it is switched on again.
     VolumeControl& getSubGain()        { return _subGain; }
     DynamicBass&   getSubDynamicBass() { return _subDynBass; }
-    VirtualBass&   getSubVirtualBass() { return _subVBass; }
     ParametricEQ&  getSubEq()          { return _subEq; }
     DynamicEQ&     getSubDynamicEq()   { return _subDynEq; }
     DRC&           getSubDrc()         { return _subDrc; }
@@ -168,14 +167,14 @@ public:
     /**
      * Run the sub chain on the tap captured by the last processFrame() call (call it right after
      * processFrame(), with the same frame length).
-     * @return interleaved dual-mono buffer (use every 2nd float) or nullptr when the sub output is off.
+     * @return interleaved stereo buffer or nullptr when the sub output is off.
      * The returned buffer stays valid until the next call.
      */
     const float* processSub(size_t numSamples);
     uint32_t getSubNanResets() const { return _subNanResets; }
 
     /** Sub enable bits in a FIXED layout (used by presets and the control app, never "1 << chainIndex"):
-     *  bit0 SubGain (output on), bit1 DynBass, bit2 EQ, bit3 DynEQ, bit4 DRC, bit5 VirtualBass, bit6 ISF 2. */
+     *  bit0 SubGain (output on), bit1 DynBass, bit2 EQ, bit3 DynEQ, bit4 DRC, bit6 ISF 2. Bit 5 was Virtual Bass. */
     uint8_t getSubEnableMask() const;
     void    applySubEnableMask(uint8_t mask);   // modules first, the output switch (bit0) last
 
@@ -192,7 +191,7 @@ public:
      *  meters, presets). A queued command does not need it: it looks its block up when it runs. The audio task never takes it. */
     std::recursive_mutex& graphLock() { return _graphLock; }
 
-    struct GraphUpdate {                                            // about 3 KB: allocate it on the heap
+    struct GraphUpdate {                                            // about 4 KB: allocate it on the heap
         DspGraph     graph;
         GraphProgram prog;
         DspModule*   fresh = nullptr;                               // blocks made by prepareGraph() that useGraph() has not taken yet
@@ -251,7 +250,7 @@ public:
     size_t getChainLength()  const { return CHAIN_LENGTH; }
 
 private:
-    // DSP_MODULE_COUNT (config.h) stays 15 = all modules; with USING_SUB_OUT ISF 2 runs in the sub chain instead.
+    // DSP_MODULE_COUNT (config.h) counts all modules; with USING_SUB_OUT ISF 2 runs in the sub chain instead.
     static const size_t CHAIN_LENGTH = PIPELINE_MAIN_COUNT;
 
     bool readChains(const DspGraph& g, uint8_t* mainIds, uint8_t* subIds, size_t& tap) const;
@@ -261,7 +260,7 @@ private:
     bool outputIsBad(const float* samples, size_t total);   // output guard scan, tracks the peak
 #ifdef USING_SUB_OUT
     void resetSubState();                                    // before the sub runs again after being off
-    void tapSub(const float* in, size_t numSamples, int delay, float* out);     // stereo -> delayed dual mono
+    void tapSub(const GraphStep& s, float* const* buf, size_t numSamples, int delay);       // MONO or COPY step, delayed
     int  subAlignDelay(const GraphProgram& p) const;         // frames to delay the tap
     bool guardSub(float* buf, size_t numSamples);            // true: NaN/Inf found, buffer muted
 #endif
@@ -282,15 +281,14 @@ private:
     Compander               _compander;     // [03]
     Exciter                 _exciter;       // [04]
     DynamicBass             _dynamicBass;   // [05]
-    VirtualBass             _virtualBass;   // [06]
-    DynamicEQ               _dynamicEq;     // [07]
-    IndexSelectableFilter   _isf1;          // [08] ISF instance 1
-    IndexSelectableFilter   _isf2;          // [09] ISF instance 2 (USING_SUB_OUT: owned here but run by the sub chain)
-    ParametricEQ            _eqDsp_1;       // [10]
-    ParametricEQ            _eqDsp_2;       // [11]
-    LeftRightEQ             _leftRightEq;   // [12]
-    DRC                     _drc;           // [13]
-    VolumeControl           _postGain;      // [14]
+    DynamicEQ               _dynamicEq;     // [06]
+    IndexSelectableFilter   _isf1;          // [07] ISF instance 1
+    IndexSelectableFilter   _isf2;          // [08] ISF instance 2 (USING_SUB_OUT: owned here but run by the sub chain)
+    ParametricEQ            _eqDsp_1;       // [09]
+    ParametricEQ            _eqDsp_2;       // [10]
+    LeftRightEQ             _leftRightEq;   // [11]
+    DRC                     _drc;           // [12]
+    VolumeControl           _postGain;      // [13]
 
     DspModule* _chain[CHAIN_LENGTH];        // sorted by their place in the graph; blocks that are not in it at the end
     DspModule* _defaultChain[CHAIN_LENGTH]; // factory order
@@ -312,18 +310,17 @@ private:
 #ifdef USING_SUB_OUT
     static const size_t SUB_CHAIN_LENGTH = PIPELINE_SUB_COUNT;
     DynamicBass   _subDynBass;   // [0] MODULE_ID_SUB_DYNAMIC_BASS
-    VirtualBass   _subVBass;     // [1] MODULE_ID_SUB_VIRTUAL_BASS
-    ParametricEQ  _subEq;        // [2] MODULE_ID_SUB_EQ (default: 4th-order Butterworth LP @ 80 Hz)
-    DynamicEQ     _subDynEq;     // [3] MODULE_ID_SUB_DYNAMIC_EQ
-                                 // [4] _isf2 (MODULE_ID_ISF_2)
-    DRC           _subDrc;       // [5] MODULE_ID_SUB_DRC
-    VolumeControl _subGain;      // [6] MODULE_ID_SUB_GAIN (also the sub master switch)
+    ParametricEQ  _subEq;        // [1] MODULE_ID_SUB_EQ (default: 4th-order Butterworth LP @ 80 Hz)
+    DynamicEQ     _subDynEq;     // [2] MODULE_ID_SUB_DYNAMIC_EQ
+                                 // [3] _isf2 (MODULE_ID_ISF_2)
+    DRC           _subDrc;       // [4] MODULE_ID_SUB_DRC
+    VolumeControl _subGain;      // [5] MODULE_ID_SUB_GAIN (also the sub master switch)
     DspModule*    _subChain[SUB_CHAIN_LENGTH];
     DspModule*    _subDefaultChain[SUB_CHAIN_LENGTH];
     float*        _mainIn  = nullptr;           // one core: block of the last processFrame()
     size_t        _subTapN = 0;                 // one core: frames waiting for processSub(), 0 = none
     static const int SUB_ALIGN_MAX = 5 * 960;   // compander, dyn bass, dyn EQ, ISF, DRC: 10 ms each @ 96 kHz
-    float*        _subDelay  = nullptr;         // PSRAM ring, SUB_ALIGN_MAX + 1 floats
+    float*        _subDelay  = nullptr;         // PSRAM ring, SUB_ALIGN_MAX + 1 frames of SUB_OUT_CHANNELS floats
     int           _subDelayW = 0;
     bool          _subWasActive = false;
     volatile uint32_t _subNanResets = 0;

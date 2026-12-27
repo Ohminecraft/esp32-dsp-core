@@ -91,6 +91,12 @@ void ParametricEQ::setBand(uint8_t bandIndex, const EQFilterParams& params) {
     _flatRun = _sampleRate;
 }
 
+void ParametricEQ::useFilterForm() {
+    for (Biquad& f : _filters) f.setForm(_filterForm);
+    for (int b = 0; b < _totalavaliablebands; b++)
+        if (_params[b].enabled) setBand(b, _params[b]);     // the others are designed when somebody switches them on
+}
+
 void ParametricEQ::setNumBand(uint8_t totalband) {
     if (totalband > MAX_EQ_BANDS) {
         _totalavaliablebands = MAX_EQ_BANDS;

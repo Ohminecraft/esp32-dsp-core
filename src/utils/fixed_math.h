@@ -123,6 +123,13 @@ static inline float calc_envelope_coeff(int32_t sample_rate, int32_t time_ms) {
     return 1.0f - expf(-1.0f / tau);
 }
 
+/** The same for a time with a fraction, and for a filter that runs `rate` times a second. 0 ms = at once. */
+static inline float calc_envelope_coeff_f(float rate, float time_ms) {
+    if (!(time_ms > 0.0f)) return 1.0f;
+    const float tau = rate * time_ms / 1000.0f;
+    return 1.0f - expf(-1.0f / tau);
+}
+
 /**
  * Calculate attack/release coefficient for frame-based updates.
  * alpha = 1 - exp(-frame_size / (sample_rate * time_ms / 1000))

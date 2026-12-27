@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <vector>
+#include "dsp_types.h"
 #include "audio/audio_io.h"
 
 static const int RING = DSP_DMA_BUFFER_COUNT;
@@ -79,11 +80,11 @@ static void testClock() {
 }
 
 // ── Output edges ────────────────────────────────────────────────────────────
-static const float  LEVEL  = 0.5f;
+static const float  LEVEL  = 0.5f, RIGHT = -0.25f;  // left and right channel
 static const double SMOOTH = 0.0005;                // largest step between two frames that counts as a fade
 static void play(AudioIO& io, int blocks) {         // what audioTask does per block
     static float b[DSP_FRAME_SAMPLES];
-    for (float& v : b) v = LEVEL;
+    for (size_t i = 0; i < DSP_FRAME_SAMPLES; i++) b[i] = i & 1 ? RIGHT : LEVEL;
     while (blocks--) {
         io.writeFrame(b, DSP_FRAME_SIZE);
 #ifdef USING_SUB_OUT
@@ -106,6 +107,8 @@ static double worstStep(float before) {             // left channel of the mains
     return worst;
 }
 
+static float left() { return g_ch[0]->dac.end()[-2]; }      // of the last frame
+
 static void testEdges() {
     int n;
     g_ch.clear();
@@ -114,7 +117,7 @@ static void testEdges() {
 
     io.setOutputOn(true); play(io, 40);
     check(worstStep(0) < SMOOTH, "start: largest step", worstStep(0));
-    check(g_ch[0]->dac.back() == LEVEL, "playing: samples unchanged", g_ch[0]->dac.back());
+    check(left() == LEVEL, "playing: samples unchanged", left());
 
     clearDac();
     const int blocks = stop(io);
@@ -124,9 +127,11 @@ static void testEdges() {
     check(blocks > 0 && blocks * DSP_FRAME_SIZE < 9600, "rate change: blocks until silent", blocks);
 #ifdef USING_SUB_OUT
     const std::vector<float>&m = g_ch[0]->dac, &s = g_ch[2]->dac;
-    bool same = s.size() * 2 == m.size();
-    for (size_t i = 0; same && i < s.size(); i++) same = s[i] == m[2 * i];
+    const size_t every = DSP_NUM_CHANNELS / SUB_OUT_CHANNELS;       // one channel: the left one
+    bool same = s.size() * every == m.size();
+    for (size_t i = 0; same && i < s.size(); i++) same = s[i] == m[every * i];
     check(same, "sub fades exactly like the mains", (double)s.size());
+    check(s.size() > 2 && s[s.size() - 1] == (SUB_OUT_CHANNELS == 2 ? RIGHT : LEVEL), "sub: channels at the DAC", SUB_OUT_CHANNELS);
 #endif
 
     // The clock stopped: nothing can be faded, and old audio is still in the ring
@@ -134,6 +139,9 @@ static void testEdges() {
     check(io.outputDrained(), "no clock: stops at once", stop(io));
     clearDac();
     io.reinit(96000); idle(30);
+    double old = 0;
+    for (FakeChannel* c : g_ch) for (float v : c->dac) old = std::max(old, (double)fabsf(v));
+    check(old == 0, "restart after a clock gap: only silence in every channel", old);
     io.setOutputOn(true); play(io, 40);
     check(worstStep(0) < SMOOTH, "restart after a clock gap: old audio is not replayed", worstStep(0));
 
@@ -148,7 +156,7 @@ static void testEdges() {
     clearDac();
     io.setOutputOn(false); play(io, 3);
     io.setOutputOn(true);  play(io, 40);
-    check(worstStep(LEVEL) < SMOOTH && g_ch[0]->dac.back() == LEVEL, "on again during the fade-out: no step", worstStep(LEVEL));
+    check(worstStep(LEVEL) < SMOOTH && left() == LEVEL, "on again during the fade-out: no step", worstStep(LEVEL));
 }
 
 int main() {

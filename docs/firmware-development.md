@@ -34,6 +34,7 @@ In [config.h](../include/config.h), or with `-D` in `platformio.ini`. The pins a
 | Define | Effect |
 |---|---|
 | `USING_SUB_OUT` | sub output, needs `I2S_SUB_DATA_OUT_PIN` |
+| `SUB_OUT_CHANNELS` | channels of the sub output: 2 on the ESP32-S3, 1 on the classic ESP32 (`dsp_types.h`) |
 | `USE_MASTER_MODE` | the ESP32 makes the I2S clock, at the fixed rate `DSP_SAMPLE_RATE_DEFAULT` |
 | `DSP_FRAME_SIZE` | stereo frames per block, 256 |
 | `ONLY_SERIAL` | no WiFi |
@@ -103,7 +104,8 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 
 | Test | Checks |
 |---|---|
-| `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks |
+| `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks, mono and stereo sub |
+| `filter`, `compander`, `bassenh` | curves and noise of both kinds of filters, the Compander and the Bass Enhancer against their formulas |
 | `preset`, `slots` | presets, and those of older firmware |
 | `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
 | `cli`, `schematic`, `schem_file`, `ws` | the logic of the app against the firmware code, `schem_file` for Export and Import |

@@ -47,7 +47,6 @@ struct ModuleEntry {
     { DisplayModuleID::COMPANDER,         "Compander",         false, false, false, false }, \
     { DisplayModuleID::EXCITER,           "Exciter",           false, false, false, false }, \
     { DisplayModuleID::DYNAMIC_BASS,      "Dynamic Bass",      false, false, false, false }, \
-    { DisplayModuleID::VIRTUAL_BASS,      "Virtual Bass",      false, false, false, false }, \
     { DisplayModuleID::DYNAMIC_EQ_THRESH, "DynEQ Thresholds",  false, false, false, false }, \
     { DisplayModuleID::DYNAMIC_EQ_LOW,    "DynEQ - Low",       true,  true,  false, false }, \
     { DisplayModuleID::DYNAMIC_EQ_HIGH,   "DynEQ - High",      true,  true,  false, false }, \
@@ -72,7 +71,6 @@ static uint8_t chainIdOf(DisplayModuleID id) {
     case DisplayModuleID::COMPANDER:         return MODULE_ID_COMPANDER;
     case DisplayModuleID::EXCITER:           return MODULE_ID_EXCITER;
     case DisplayModuleID::DYNAMIC_BASS:      return MODULE_ID_DYNAMIC_BASS;
-    case DisplayModuleID::VIRTUAL_BASS:      return MODULE_ID_VIRTUAL_BASS;
     case DisplayModuleID::DYNAMIC_EQ_THRESH:
     case DisplayModuleID::DYNAMIC_EQ_LOW:
     case DisplayModuleID::DYNAMIC_EQ_HIGH:   return MODULE_ID_DYNAMIC_EQ;
@@ -144,7 +142,6 @@ DspModule* Display::getModulePtr(DisplayModuleID id) {
     case DisplayModuleID::COMPANDER:         return &_pipeline->getCompander();
     case DisplayModuleID::EXCITER:           return &_pipeline->getExciter();
     case DisplayModuleID::DYNAMIC_BASS:      return &_pipeline->getDynamicBass();
-    case DisplayModuleID::VIRTUAL_BASS:      return &_pipeline->getVirtualBass();
     case DisplayModuleID::DYNAMIC_EQ_THRESH: return &_pipeline->getDynamicEq();
     case DisplayModuleID::DYNAMIC_EQ_LOW:    return &_pipeline->getDynamicEq();
     case DisplayModuleID::DYNAMIC_EQ_HIGH:   return &_pipeline->getDynamicEq();
@@ -235,18 +232,6 @@ uint8_t Display::getScreenParams(NavEntry nav, UiParam* outParams) {
         return 9;
     }
 
-    case DisplayModuleID::VIRTUAL_BASS: {
-        static const UiParam p[] = {
-            { "Crossover",    "Hz",  40.0f, 250.0f, 1.0f, 0 },
-            { "Intensity",    "%",    0.0f, 100.0f, 1.0f, 0 },
-            { "Harmonic Gain","dB", -12.0f,  12.0f, 0.1f, 1 },
-            { "Even Mix",     "%",    0.0f, 100.0f, 1.0f, 0 },
-            { "Fund. Cut",    "Hz",   0.0f, 200.0f, 1.0f, 0 },   // 0 = off, else 20..200
-        };
-        if (outParams) memcpy(outParams, p, sizeof(p));
-        return 5;
-    }
-
     case DisplayModuleID::DYNAMIC_EQ_THRESH: {
         static const UiParam p[] = {
             { "Low Thresh",    "dB", -96.0f, 0.0f, 1.0f, 1 },
@@ -291,7 +276,7 @@ float Display::getParamValue(NavEntry nav, uint8_t idx) {
     case DisplayModuleID::COMPANDER: {
         Compander& c = _pipeline->getCompander();
         switch (idx) {
-        case 0: return c._thresholdDb;
+        case 0: return c.getKnee(0).level;
         case 1: return (float)c._ratioBelowQ88;
         case 2: return (float)c._ratioAboveQ88;
         case 3: return (float)c._attackMs;
@@ -319,16 +304,6 @@ float Display::getParamValue(NavEntry nav, uint8_t idx) {
         case 6: return (float)b._clipattack;
         case 7: return (float)b._cliprelease;
         case 8: return b._lookaheadMs;
-        } break;
-    }
-    case DisplayModuleID::VIRTUAL_BASS: {
-        VirtualBass& v = _pipeline->getVirtualBass();
-        switch (idx) {
-        case 0: return (float)v._xoverHz;
-        case 1: return (float)v._intensity;
-        case 2: return (float)v._gainDb100 / 100.0f;
-        case 3: return (float)v._evenMix;
-        case 4: return (float)v._fundCutHz;
         } break;
     }
     case DisplayModuleID::DYNAMIC_EQ_THRESH: {
@@ -414,16 +389,6 @@ void Display::setParamValueImpl(NavEntry nav, uint8_t idx, float val, UiParam* p
             if (val > 0 && param) { b.setClipAttack((int32_t)param[6].minVal); b.setClipRelease((int32_t)param[7].minVal); }
             break;
         }
-        } break;
-    }
-    case DisplayModuleID::VIRTUAL_BASS: {
-        VirtualBass& v = _pipeline->getVirtualBass();
-        switch (idx) {
-        case 0: v.setCrossoverFreq((int32_t)val);                  break;
-        case 1: v.setIntensity((int32_t)val);                      break;
-        case 2: v.setHarmonicGain((int32_t)lroundf(val * 100.0f)); break;
-        case 3: v.setEvenMix((int32_t)val);                        break;
-        case 4: v.setFundamentalCut((int32_t)val);                 break;
         } break;
     }
     case DisplayModuleID::DYNAMIC_EQ_THRESH: {

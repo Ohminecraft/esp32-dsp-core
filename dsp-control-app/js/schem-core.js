@@ -22,8 +22,8 @@ const COLUMN = 10, ROW = 4, HEAD = 4, LOOSE_ROWS = 12;  // automatic drawing, as
 const TITLES = {                                        // by the names of the CLI
     in: 'IN', out: 'OUT L/R', out_sub: 'OUT SUB', mono: 'Mono', mix: 'Mixer',
     menu_gain: 'MM Gain', pre_eq: 'Pre EQ', pre_gain: 'Pre Gain', post_gain: 'Post Gain', sub: 'Sub Gain',
-    gain: 'Gain', eq: 'EQ', comp: 'Compander', exciter: 'Exciter', dynbass: 'Dynamic Bass', vbass: 'Virtual Bass',
-    dyneq: 'Dynamic EQ', isf: 'ISF', lreq: 'Left/Right EQ', drc: 'DRC'
+    gain: 'Gain', eq: 'EQ', comp: 'Compander', exciter: 'Exciter', dynbass: 'Dynamic Bass',
+    dyneq: 'Dynamic EQ', isf: 'ISF', lreq: 'Left/Right EQ', drc: 'DRC', bassenh: 'Bass Enhancer'
 };
 
 function titleOf(g, id) {
@@ -32,6 +32,12 @@ function titleOf(g, id) {
     if (name.startsWith('sub.')) return `Sub ${TITLES[name.slice(4)]}`;
     const [, type, rest] = name.match(/^([a-z]+)_?(.*)$/) || [];
     return TITLES[type] ? `${TITLES[type]} ${rest}` : name;
+}
+
+/** For messages: also what the user calls the block. */
+function labelOf(g, id) {
+    const label = g.nodes.find(n => n.id === id)?.label;
+    return label ? `${label} (${titleOf(g, id)})` : titleOf(g, id);
 }
 
 // ─── Ways through the graph ──────────────────────────────────────────────────
@@ -77,12 +83,12 @@ function arrange(g) {
 /** The factory graph, as DspPipeline::factoryGraph() of the firmware builds it. */
 function factory(withSub) {
     const M = MODULE, g = { nodes: [], wires: [] };
-    const main = [M.MMPARAMGAIN, M.PRE_EQ, M.PRE_GAIN, M.COMPANDER, M.EXCITER, M.DYNAMIC_BASS, M.VIRTUAL_BASS, M.DYNAMIC_EQ, M.ISF_1,
+    const main = [M.MMPARAMGAIN, M.PRE_EQ, M.PRE_GAIN, M.COMPANDER, M.EXCITER, M.DYNAMIC_BASS, M.DYNAMIC_EQ, M.ISF_1,
                   ...(withSub ? [] : [M.ISF_2]), M.EQ_DSP_1, M.EQ_DSP_2, M.LEFTRIGHT_EQ, M.DRC, M.POST_GAIN];
-    const sub = [M.SUB_DYNAMIC_BASS, M.SUB_VIRTUAL_BASS, M.SUB_EQ, M.SUB_DYNAMIC_EQ, M.ISF_2, M.SUB_DRC, M.SUB_GAIN];
+    const sub = [M.SUB_DYNAMIC_BASS, M.SUB_EQ, M.SUB_DYNAMIC_EQ, M.ISF_2, M.SUB_DRC, M.SUB_GAIN];
     const kindOf = {
         [M.PRE_EQ]: TYPE.EQ, [M.EQ_DSP_1]: TYPE.EQ, [M.EQ_DSP_2]: TYPE.EQ, [M.SUB_EQ]: TYPE.EQ, [M.COMPANDER]: TYPE.COMPANDER, [M.EXCITER]: TYPE.EXCITER,
-        [M.DYNAMIC_BASS]: TYPE.DYNAMIC_BASS, [M.SUB_DYNAMIC_BASS]: TYPE.DYNAMIC_BASS, [M.VIRTUAL_BASS]: TYPE.VIRTUAL_BASS, [M.SUB_VIRTUAL_BASS]: TYPE.VIRTUAL_BASS,
+        [M.DYNAMIC_BASS]: TYPE.DYNAMIC_BASS, [M.SUB_DYNAMIC_BASS]: TYPE.DYNAMIC_BASS,
         [M.DYNAMIC_EQ]: TYPE.DYNAMIC_EQ, [M.SUB_DYNAMIC_EQ]: TYPE.DYNAMIC_EQ, [M.ISF_1]: TYPE.ISF, [M.ISF_2]: TYPE.ISF, [M.LEFTRIGHT_EQ]: TYPE.LEFTRIGHT_EQ,
         [M.DRC]: TYPE.DRC, [M.SUB_DRC]: TYPE.DRC
     };
@@ -232,8 +238,8 @@ function distance(way, x, y) {
 /** The drawing on the page: the graph of the device (base), the edits that are not applied yet, and what came with a file:
  *  { settings: { block ID: { ... } }, notes }. Settings wait for Apply like the drawing, and go with their block. */
 function createDraft(steps = 100) {
-    let base = null, list = [], now = 0;                // list: { graph, file }
-    const push = (graph, file) => { list = [...list.slice(0, now + 1), { graph, file }].slice(-steps); now = list.length - 1; };
+    let base = null, list = [], now = 0;                // list: { graph, file, key }
+    const push = (graph, file, key) => { list = [...list.slice(0, now + 1), { graph, file, key }].slice(-steps); now = list.length - 1; };
     const only = (file, g) => file && { ...file, settings: Object.fromEntries(Object.entries(file.settings).filter(([id]) => g.nodes.some(n => n.id === Number(id)))) };
     const draft = {
         get graph()   { return list[now]?.graph ?? null; },
@@ -244,10 +250,13 @@ function createDraft(steps = 100) {
         get canRedo() { return now < list.length - 1; },
         undo() { if (draft.canUndo) now--; },
         redo() { if (draft.canRedo) now++; },
-        /** fn changes the graph it is given. It throws: nothing has happened. Returns what fn returns. */
-        edit(fn) {
-            const g = clone(draft.graph), r = fn(g);
-            if (!same(g, draft.graph)) push(g, only(draft.file, g));
+        /** fn changes the graph it is given. It throws: nothing has happened. Returns what fn returns.
+         *  key: edits with the same one in a row are one step. */
+        edit(fn, key) {
+            const g = clone(draft.graph), r = fn(g), file = draft.file;
+            if (same(g, draft.graph)) return r;
+            if (key !== undefined && list[now].key === key && now) list.length = now--;
+            if (!same(g, draft.graph)) push(g, only(file, g), key);
             return r;
         },
         /** Another drawing, from a file. */
@@ -269,5 +278,5 @@ function createDraft(steps = 100) {
     return draft;
 }
 
-return { UNIT, WIDTH, HEIGHT, titleOf, paths, arrange, factory, warnings, sides, turn, rect, settle, spread, shift, pinAt, route, distance, createDraft };
+return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, sides, turn, rect, settle, spread, shift, pinAt, route, distance, createDraft };
 })();

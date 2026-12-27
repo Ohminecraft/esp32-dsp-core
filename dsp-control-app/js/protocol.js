@@ -63,6 +63,7 @@ export const CMD = {
     REPORT_DYNEQ:     0x46, // energyDb(f32) + alphaLow(f32) + alphaHigh(f32)
     REPORT_COMPANDER: 0x47, // envLinear(f32, 0..1) + gainDb(f32)
     REPORT_DRC:       0x48, // gainDb(f32) × 4 bands
+    REPORT_BASSENH:   0x62, // Bass Enhancer: levelDb(f32) + boostDb(f32)
     GET_MODULE_METER: 0x49, // Request one meter report; data[0]=moduleId
     GET_BATTERY_STATUS: 0x4C, // Request battery status report
     REPORT_BATTERY: 0x4D,      // Push battery status (SoC, mAh, voltage, current, state)
@@ -93,6 +94,9 @@ export const CMD = {
     ERROR: 0xFF
 };
 
+// SET_PARAM: the same for every type of block that has filters. 0 = biquad, 1 = state-variable filter
+export const PARAM_FILTER_FORM = 0x40;
+
 export const MODULE = {
     PRE_GAIN: 0x01,
     COMPANDER: 0x02,
@@ -108,14 +112,13 @@ export const MODULE = {
     ISF_2: 0x0C,   // Index Selectable Filter instance 2
     PRE_EQ: 0x0D,  // Pre EQ (3-band tone control: Bass/Mid/Treble)
     MMPARAMGAIN: 0x0E,
-    VIRTUAL_BASS: 0x0F,  // Psychoacoustic bass (NLD harmonics); enable-mask bit 14
+    // 0x0F and 0x15 were Virtual Bass
     // Sub-out chain (firmware built with USING_SUB_OUT)
     SUB_GAIN: 0x10,
     SUB_DYNAMIC_BASS: 0x11,
     SUB_EQ: 0x12,
     SUB_DYNAMIC_EQ: 0x13,
     SUB_DRC: 0x14,
-    SUB_VIRTUAL_BASS: 0x15,
     SYSTEM: 0xF0
 };
 

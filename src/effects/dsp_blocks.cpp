@@ -81,14 +81,42 @@ struct BlockParams {
 
     // ── Compander ──
     template <class F> static void head(F& f, Compander& c) {
-        f.f32(c._thresholdDb,  -20.0f, [&](float v)   { c.setThreshold(v); });
+        f.f32(c._knees[0].level, -20.0f, [&](float v) { c.setThreshold(v); });
         f.i32(c._ratioBelowQ88, 100,   [&](int32_t v) { c.setRatioBelow(v); });
         f.i32(c._ratioAboveQ88, 400,   [&](int32_t v) { c.setRatioAbove(v); });
-        f.i32(c._attackMs,      10,    [&](int32_t v) { c.setAttackTime(v); });
-        f.i32(c._releaseMs,     200,   [&](int32_t v) { c.setReleaseTime(v); });
+        f.i32((int32_t)c._attackMs,  10,  [&](int32_t v) { c.setAttackTime(v < 1 ? 1 : v); });       // whole ms, see below
+        f.i32((int32_t)c._releaseMs, 200, [&](int32_t v) { c.setReleaseTime(v < 1 ? 1 : v); });
         f.i32(c._pregainQ412,   4096,  [&](int32_t v) { c.setPregain(v); });
         f.f32(c._lookaheadMs,   0.0f,  [&](float v)   { c.setLookahead(v); });
+        // From here on not in older records. The times again, with their fraction: without one the whole ms count.
+        f.f32(c._attackMs,      c._attackMs,  [&](float v) { c.setAttackTime(v); });
+        f.f32(c._releaseMs,     c._releaseMs, [&](float v) { c.setReleaseTime(v); });
+        f.u8 (c._rms,           0,      [&](uint8_t v) { c.setRms(v != 0); });
+        f.f32(c._averageMs,     100.0f, [&](float v)   { c.setAverageTime(v); });
+        f.f32(c._gainAttackMs,  0.0f,   [&](float v)   { c.setGainAttack(v); });
+        f.f32(c._gainReleaseMs, 0.0f,   [&](float v)   { c.setGainRelease(v); });
+        f.f32(c._makeupDb,      0.0f,   [&](float v)   { c.setMakeup(v); });
     }
+    // An item is a point of the curve. The level of the first one is in the head, too: that of older records.
+    template <class F> static void item(F& f, Compander& c, int i) {
+        CompanderKnee k = c._knees[i];
+        const CompanderKnee none;
+        f.u8 (k.enabled, i == 0,                      [&](uint8_t v) { k.enabled = v != 0; });
+        f.f32(k.level,   i ? none.level : k.level,    [&](float v)   { k.level = v; });
+        f.f32(k.gain,    none.gain,                   [&](float v)   { k.gain = v; });
+        f.f32(k.width,   none.width,                  [&](float v)   { k.width = v; });
+        if (F::READS) c.setKnee(i, k);
+    }
+    static int count(Compander& c) {
+        const CompanderKnee none;
+        int n = COMP_KNEES;
+        for (; n > 0; n--) {
+            const CompanderKnee& k = c._knees[n - 1];
+            if (k.gain != none.gain || k.width != none.width || (n > 1 && (k.enabled || k.level != none.level))) break;
+        }
+        return n;
+    }
+    static int room(Compander&) { return COMP_KNEES; }
 
     // ── Exciter ──
     template <class F> static void head(F& f, Exciter& e) {
@@ -110,13 +138,14 @@ struct BlockParams {
         f.f32(b._lookaheadMs,         0.0f,  [&](float v)   { b.setLookahead(v); });
     }
 
-    // ── Virtual Bass ──
-    template <class F> static void head(F& f, VirtualBass& b) {
-        f.i32(b.getCrossoverFreq(),  90, [&](int32_t v) { b.setCrossoverFreq(v); });
-        f.i32(b.getIntensity(),      60, [&](int32_t v) { b.setIntensity(v); });
-        f.i32(b.getEvenMix(),        50, [&](int32_t v) { b.setEvenMix(v); });
-        f.i32(b.getHarmonicGain(),   0,  [&](int32_t v) { b.setHarmonicGain(v); });
-        f.i32(b.getFundamentalCut(), 0,  [&](int32_t v) { b.setFundamentalCut(v); });
+    // ── Bass Enhancer ──
+    template <class F> static void head(F& f, BassEnhancer& b) {
+        f.i32(b.getStrength(),  50,  [&](int32_t v) { b.setStrength(v); });
+        f.i32(b.getLowPass(),   100, [&](int32_t v) { b.setLowPass(v); });
+        f.i32(b.getHighPass(),  100, [&](int32_t v) { b.setHighPass(v); });
+        f.i32(b.getHarmonics(), 100, [&](int32_t v) { b.setHarmonics(v); });
+        f.i32(b.getCrossover(), 200, [&](int32_t v) { b.setCrossover(v); });
+        f.i32(b.getBalance(),   50,  [&](int32_t v) { b.setBalance(v); });
     }
 
     // ── Dynamic EQ: an item is band i of the low EQ and of the high EQ ──
@@ -205,11 +234,11 @@ template <class F> static bool withType(DspModule& m, F f) {
         case BLOCK_COMPANDER:    f(static_cast<Compander&>(m));             return true;
         case BLOCK_EXCITER:      f(static_cast<Exciter&>(m));               return true;
         case BLOCK_DYNAMIC_BASS: f(static_cast<DynamicBass&>(m));           return true;
-        case BLOCK_VIRTUAL_BASS: f(static_cast<VirtualBass&>(m));           return true;
         case BLOCK_DYNAMIC_EQ:   f(static_cast<DynamicEQ&>(m));             return true;
         case BLOCK_ISF:          f(static_cast<IndexSelectableFilter&>(m)); return true;
         case BLOCK_LEFTRIGHT_EQ: f(static_cast<LeftRightEQ&>(m));           return true;
         case BLOCK_DRC:          f(static_cast<DRC&>(m));                   return true;
+        case BLOCK_BASS_ENHANCER: f(static_cast<BassEnhancer&>(m));         return true;
         default:                 return false;
     }
 }
@@ -228,7 +257,7 @@ size_t packBlock(DspModule& m, uint8_t* out, size_t cap) {
     if (w.full) return 0;
     out[0] = m.getModuleId();
     out[1] = m.getBlockType();
-    out[2] = m.isEnabled() ? 1 : 0;
+    out[2] = (uint8_t)((m.isEnabled() ? 1 : 0) | m.filterForm() << 1);
     out[3] = (uint8_t)(items - out - BLOCK_RECORD_HEADER);
     out[4] = (uint8_t)n;
     out[5] = n ? (uint8_t)((w.p - items) / n) : 0;
@@ -242,6 +271,7 @@ void applyBlock(DspModule& m, const uint8_t* rec, size_t len) {
     const uint8_t* const start = rec + BLOCK_RECORD_HEADER;
     const uint8_t* const items = (size_t)(end - start) < rec[3] ? end : start + rec[3];
     const size_t n = rec[4], size = rec[5];
+    m.setFilterForm((rec[2] >> 1) & 1);
     withType(m, [&](auto& b) {
         RecordReader h = { start, items };
         BlockParams::head(h, b);
@@ -324,11 +354,11 @@ DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate) {
         case BLOCK_COMPANDER:    m = make<Compander>(id, sampleRate);             break;
         case BLOCK_EXCITER:      m = make<Exciter>(id, sampleRate);               break;
         case BLOCK_DYNAMIC_BASS: m = make<DynamicBass>(id, sampleRate);           break;
-        case BLOCK_VIRTUAL_BASS: m = make<VirtualBass>(id, sampleRate);           break;
         case BLOCK_DYNAMIC_EQ:   m = make<DynamicEQ>(id, sampleRate);             break;
         case BLOCK_ISF:          m = make<IndexSelectableFilter>(id, sampleRate); break;
         case BLOCK_LEFTRIGHT_EQ: m = make<LeftRightEQ>(id, sampleRate);           break;
         case BLOCK_DRC:          m = make<DRC>(id, sampleRate);                   break;
+        case BLOCK_BASS_ENHANCER: m = make<BassEnhancer>(id, sampleRate);         break;
     }
     if (!m) return nullptr;
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < BLOCK_HEAP_RESERVE) { destroyBlock(m); return nullptr; }

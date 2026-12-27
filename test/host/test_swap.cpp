@@ -54,6 +54,7 @@ static const float FS = 96000, HZ = 50, LEVEL = 0.25f;
 
 struct Player {
     AudioIO io; DspPipeline* p; DspSplit* s; bool dual, on = true; long t = 0; float level = LEVEL;
+    bool twoTones = false;                          // another signal on the right
     explicit Player(bool d) : dual(d) {
         g_ch.clear();
         p = new (calloc(1, sizeof(DspPipeline))) DspPipeline;
@@ -67,7 +68,10 @@ struct Player {
         p->serviceGraph(io.silent());
         static float mono[DSP_FRAME_SAMPLES];
         float* in = dual ? s->inputBuffer() : mono;
-        for (int i = 0; i < N; i++, t++) in[2 * i] = in[2 * i + 1] = level * sinf((float)(2 * M_PI * fmod(HZ * (double)t / FS, 1.0)));
+        for (int i = 0; i < N; i++, t++) {
+            in[2 * i] = in[2 * i + 1] = level * sinf((float)(2 * M_PI * fmod(HZ * (double)t / FS, 1.0)));
+            if (twoTones) in[2 * i + 1] = 0.5f * level * sinf((float)(2 * M_PI * fmod(3 * HZ * (double)t / FS, 1.0)));
+        }
         const float *m, *sub = nullptr;
         if (dual) { const DspSplit::Out o = s->process(N); m = o.main; sub = o.sub; }
         else {
@@ -83,7 +87,7 @@ struct Player {
     }
     void run(int blocks) { while (blocks--) block(); }
     static double step(int ch) {                    // largest step between two frames since clear()
-        const std::vector<float>& d = g_ch[ch]->dac; const size_t w = ch == 0 ? 2 : 1; double worst = 0;
+        const std::vector<float>& d = g_ch[ch]->dac; const size_t w = ch == 0 ? 2 : SUB_OUT_CHANNELS; double worst = 0;
         for (size_t i = w; i < d.size(); i += w) worst = std::max(worst, (double)fabsf(d[i] - d[i - w]));
         return worst;
     }
@@ -288,9 +292,10 @@ static void blocks(bool dual) {
 
     // Every type at once, on both paths (as many blocks as a graph can have), then another sample rate
     const bool all = draw([&](DspGraph& g) {
-        for (uint8_t t = 1; t < BLOCK_TYPES; t++) insert(g, 0x30 + t, t, MODULE_ID_EQ_DSP_2);
+        for (uint8_t t : TYPES) insert(g, 0x30 + t, t, MODULE_ID_EQ_DSP_2);
 #ifdef USING_SUB_OUT
-        for (uint8_t t = 2; t < BLOCK_TYPES; t++) insert(g, 0x40 + t, t, MODULE_ID_SUB_EQ);
+        for (uint8_t t : TYPES) insert(g, 0x40 + t, t, MODULE_ID_SUB_EQ);
+        insert(g, 0x4F, BLOCK_EQ, MODULE_ID_SUB_EQ);
 #endif
     });
     if (!all) { check(false, mode, "a graph with every type is accepted", 0); return; }
@@ -301,13 +306,13 @@ static void blocks(bool dual) {
     int ran = 0;
     for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) ran += m->loadCyc > 0;
     Player::clear(); a.run(100);
-    check(have >= 10 && ran == have && Player::step(0) > 0.2 * normal && Player::step(0) < 20 * normal && !p.getNanResets(), mode, "all ten types on every path: blocks that ran", ran);
+    check(have >= (int)sizeof(TYPES) && ran == have && Player::step(0) > 0.2 * normal && Player::step(0) < 20 * normal && !p.getNanResets(), mode, "all types on every path: blocks that ran", ran);
     if (dual) { a.s->waitIdle(); a.s->flush(); }
     p.init(48000, 2);
     int rate = 0;
     for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) rate += m->_sampleRate == 48000;
     a.run(50);
-    check(rate >= 10 && rate == have && !p.graphBusy(), mode, "a new sample rate reaches the added blocks", rate);
+    check(rate >= (int)sizeof(TYPES) && rate == have && !p.graphBusy(), mode, "a new sample rate reaches the added blocks", rate);
     if (dual) { a.s->waitIdle(); a.s->flush(); }
     p.init((int32_t)FS, 2);
 
@@ -316,11 +321,11 @@ static void blocks(bool dual) {
     int refused = 0;
     for (int i = 0; i < 400; i++) {
         uint8_t ids[2][GRAPH_MAX_MODULES], type[0x80] = {}; size_t count[2] = {};
-        static const uint8_t mainIds[] = { 0x02, 0x03, 0x04, 0x0F, 0x05, 0x0B, 0x06, 0x07, 0x0A, 0x08 }, subIds[] = { 0x11, 0x15, 0x12, 0x13, 0x0C, 0x14 };
+        static const uint8_t mainIds[] = { 0x02, 0x03, 0x04, 0x05, 0x0B, 0x06, 0x07, 0x0A, 0x08 }, subIds[] = { 0x11, 0x12, 0x13, 0x0C, 0x14 };
         for (int s = 0; s < 2; s++) {
             const uint8_t* have = s ? subIds : mainIds; const size_t nHave = s ? sizeof(subIds) : sizeof(mainIds);
             for (size_t k = 0; k < nHave; k++) if (r.pick(100) < 70) ids[s][count[s]++] = have[k];
-            for (int k = r.pick(5); k > 0; k--) { const uint8_t x = 0x20 + 8 * s + r.pick(8); if (!type[x]) { type[x] = 1 + r.pick(BLOCK_TYPES - 1); ids[s][count[s]++] = x; } }
+            for (int k = r.pick(5); k > 0; k--) { const uint8_t x = 0x20 + 8 * s + r.pick(8); if (!type[x]) { type[x] = TYPES[r.pick(sizeof(TYPES))]; ids[s][count[s]++] = x; } }
             for (size_t k = count[s]; k > 1; k--) std::swap(ids[s][k - 1], ids[s][r.pick((int)k)]);
         }
         uint8_t m[GRAPH_MAX_MODULES] = { MODULE_ID_MMPARAM_GAIN, MODULE_ID_PRE_EQ, MODULE_ID_PRE_GAIN };
@@ -348,6 +353,44 @@ static void blocks(bool dual) {
 
     if (dual) { a.s->flush(); a.s->~DspSplit(); }
 }
+
+#ifdef USING_SUB_OUT
+// What the sub output plays without a Mono block on its way, next to a main path with lookahead
+static void stereoSub(bool dual) {
+    const char* mode = dual ? "two cores" : "one core";
+    Player a(dual);
+    DspPipeline& p = *a.p;
+    a.twoTones = true;
+    p.getSubGain().enable(); p.getSubEq().disable();
+    p.getCompander().setRatioBelow(100); p.getCompander().setRatioAbove(100); p.getCompander().setLookahead(5.0f); p.getCompander().enable();       // 1:1, 480 frames late
+    auto u = std::make_unique<Update>();
+    // Largest difference between the sub DAC and the mains, or their middle
+    auto compare = [&](bool middle) {
+        for (FakeChannel* c : g_ch) c->dac.clear();
+        a.run(60);
+        const std::vector<float> &m = g_ch[0]->dac, &s = g_ch[2]->dac; double worst = s.size() == m.size() / 2 * SUB_OUT_CHANNELS ? 0 : 9;
+        for (size_t i = 0; i < m.size() / 2 && worst < 9; i++) for (int c = 0; c < SUB_OUT_CHANNELS; c++)
+            worst = std::max(worst, (double)fabsf(s[SUB_OUT_CHANNELS * i + c] - (middle ? 0.5f * (m[2 * i] + m[2 * i + 1]) : m[2 * i + c])));
+        return worst;
+    };
+    a.run(100);
+    check(compare(true) < 1e-5, mode, "sub with a Mono block: (L+R)/2 in step with the mains", compare(true));
+    auto use = [&](auto edit) { u->graph = *p.getGraph(); edit(u->graph); const bool ok = p.prepareGraph(*u).err == GRAPH_OK; if (dual) a.s->waitIdle(); if (ok) p.useGraph(*u); a.run(100); return ok; };
+    const bool all = use([](DspGraph& g) { removeNode(g, 0x83); });
+    const bool oneChannel = SUB_OUT_CHANNELS == 1;                  // nothing changes there
+    check(all && compare(oneChannel) < 1e-5, mode, "sub without one: left and right in step with the mains", compare(oneChannel));
+    p.getCompander().setLookahead(10.0f); a.run(100);
+    check(compare(oneChannel) < 1e-5, mode, "and after the lookahead has changed", compare(oneChannel));
+    // Straight from the main path into Sub Gain, and the lookahead on the shared part
+    const bool bare = use([](DspGraph& g) { for (uint8_t id : { MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_EQ, MODULE_ID_SUB_DYNAMIC_EQ, MODULE_ID_ISF_2, MODULE_ID_SUB_DRC }) removeNode(g, id);
+        for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == MODULE_ID_SUB_GAIN) g.wire[i].src = MODULE_ID_COMPANDER; });
+    check(bare && compare(oneChannel) < 1e-5, mode, "sub straight from the Compander", compare(oneChannel));
+    const bool back = use([&](DspGraph& g) { p.factoryGraph(g); });
+    p.getSubEq().disable(); a.run(100);                             // it came back with its low pass
+    check(back && compare(true) < 1e-5, mode, "the factory graph again: mono", compare(true));
+    if (dual) { a.s->flush(); a.s->~DspSplit(); }
+}
+#endif
 
 #if DSP_DUAL_CORE
 // While the two cores work on two blocks, no effect may be in both parts
@@ -389,5 +432,9 @@ int main() {
     test(true);
     blocks(false);
     blocks(true);
+#ifdef USING_SUB_OUT
+    stereoSub(false);
+    stereoSub(true);
+#endif
     return fails ? 1 : 0;
 }

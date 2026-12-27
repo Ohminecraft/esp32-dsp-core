@@ -3,13 +3,14 @@
  * @brief What the device reported about its blocks, by block ID and in real units. Built-in and added blocks alike.
  *        No DOM. The CLI and the Schematic tab each keep a model of their own.
  *
- *   model.flat[id][param]      plain parameters           model.eq[`${id}:${side}`] = { pregain, bands[] }
+ *   model.flat[id][param]      plain parameters, and the form of the filters of any block (PARAM_FILTER_FORM)
+ *                                      model.eq[`${id}:${side}`] = { pregain, bands[] }
  *   model.dyneq[id]            Dynamic EQ thresholds      model.drcG[id], model.drcB[id][band]     DRC
  *   model.isf[id]              { presets[], rms, ... }    model.graph, model.blocks[id]            graph, state and load
  *   side of an EQ: m = the only one or left, r = right, lo / hi = low and high of a Dynamic EQ
  */
 
-import { CMD, MODULE, leToFloat } from './protocol.js';
+import { CMD, MODULE, PARAM_FILTER_FORM, leToFloat } from './protocol.js';
 import { graphCore } from './graph-core.js';
 
 export const blockModel = (() => {
@@ -18,6 +19,7 @@ const DRC_GLOBAL = ['mode', 'xover', 'fc1', 'q_lp', 'fc2', 'q_hp'];             
 const DRC_BAND = ['threshold', 'ratio', 'attack', 'release', 'pregain', 'lookahead'];
 
 const emptyBand = () => ({ enabled: 0, type: 0, freq: 1000, gain: 0, q: 0.707 });
+const emptyKnee = () => ({ enabled: 0, level: -40, gain: 0, width: 0 });                         // point of the curve of a Compander
 const emptyEq = () => ({ pregain: 0, bands: [] });
 
 function empty() {
@@ -48,7 +50,7 @@ function update(model, frame) {
         case CMD.SET_PARAM: {
             if (d.length < 5) return;
             const p = d[0], v = f(1);
-            if (isDrc(model, mod)) {
+            if (p !== PARAM_FILTER_FORM && isDrc(model, mod)) {
                 // report layout: 0 mode, 1 xover, 2 fc1, 3 Q(LP) Q6.10, 4 fc2, 5 Q(HP) Q6.10, 0x20.. bands
                 if (p >= 0x20 && p <= 0x3F) {
                     const bands = (model.drcB[mod] ||= []);
@@ -151,5 +153,5 @@ function createDevice() {
     return dev;
 }
 
-return { empty, update, createDevice, emptyBand, emptyEq };
+return { empty, update, createDevice, emptyBand, emptyKnee, emptyEq };
 })();

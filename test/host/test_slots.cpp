@@ -1,7 +1,7 @@
 // Preset slots of firmware v20 in this firmware: same parameters, switches and chain orders as after a load in v20.
 //   test_slots write <file> <seeds>   built with v20: saves random settings and writes the slots to the file
 //   test_slots read <file>            built with this firmware
-// Both load every slot and print the state; run.sh compares.
+// Both load every slot and print the state; run.sh compares. print() leaves out the Virtual Bass, which only v20 has.
 #include "fake_control.h"
 
 // Slot 0 is never saved by the user: v20 fills it with factory values at its first start

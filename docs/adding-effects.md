@@ -80,6 +80,7 @@ void IRAM_ATTR StereoWidth::process(float* __restrict samples, size_t numSamples
 - `process()` must not allocate, lock, wait, log, access the flash or calculate filter coefficients. No large arrays on the stack either.
 - Allocate in `init()`, check the result, free it in the destructor. `init()` runs again after a change of the sample rate. For long delay lines there is `PSRAM_MALLOC()`. If there is no memory, the effect has to work without.
 - The object itself takes internal memory, for every block of this type. For work buffers use `_scratchpad->buf1` to `buf6`, one block of samples each. Their contents are lost when the next effect runs, and an EQ inside your effect uses `buf5` and `buf6`.
+- Filters are objects of `Biquad` (`helper/biquad.h`), which can calculate as biquad or as SVF. So that the user can choose, override `hasFilters()` to return true and `useFilterForm()` to hand `_filterForm` to each of them with `setForm()` and to set their coefficients again, as `exciter.cpp` does. The base class, presets and command `40` do the rest; in the app add `filters: true` to the entry in `TYPE_GROUPS`.
 - An effect that delays the sound overrides `latencySamples()`. The sub path is then delayed by the same time.
 - The audio task calls the setters between two blocks, so they need no lock. Limit every value there: it comes from outside.
 
@@ -148,7 +149,7 @@ All in `dsp-control-app/js/`. The name of the block (`width`) may only have smal
 
 | File | Add |
 |---|---|
-| `graph-core.js`, `TYPE` | `STEREO_WIDTH: 11`, the number from the firmware |
+| `graph-core.js`, `TYPE` | `STEREO_WIDTH: 12`, the number from the firmware |
 | `graph-core.js`, `TYPES` | `width: [TYPE.STEREO_WIDTH, 1]`, name, type and number of the first one |
 | `cli-core.js`, `TYPE_GROUPS` | `[TYPE.STEREO_WIDTH]: { kind: 'flat', params: { width: { ...num(0, 200, '%'), id: 0 } }, title: 'Stereo Width' }` |
 | `block-panels.js`, `PLAIN` | `[TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%']]` |
@@ -164,7 +165,7 @@ Raise the number after `?v=` in `index.html`.
 
 ### 6. Tests
 
-- `test/host/test_blocks.cpp`: a line in `edits()` with one call of every setter, and one in `builtin()`:
+- `test/host/test_blocks.cpp`: a line in `edits()` with one call of every setter, and one in `builtin()`. An effect with filters also goes into the list in `filters()`:
 
 ```cpp
         case BLOCK_STEREO_WIDTH: e = { EDIT(StereoWidth, b.setWidth(150.0f)) }; break;
@@ -209,6 +210,7 @@ Trước khi viết hãy nghĩ đến thời gian: ở 96 kHz, một block 256 f
 - Trong `process()` không cấp phát bộ nhớ, không khoá, không chờ, không ghi log, không đụng đến flash, không tính hệ số filter, không để mảng lớn trên stack.
 - Cấp phát trong `init()`, kiểm tra kết quả, giải phóng trong destructor. `init()` chạy lại khi đổi tần số lấy mẫu. Đường trễ dài dùng `PSRAM_MALLOC()`. Không có bộ nhớ thì hiệu ứng vẫn phải chạy được mà không cần phần đó.
 - Mỗi khối chiếm bộ nhớ trong bằng kích thước đối tượng. Vùng đệm tạm dùng `_scratchpad->buf1` đến `buf6`, mỗi cái chứa một block. Nội dung mất khi hiệu ứng kế tiếp chạy, và một EQ nằm trong hiệu ứng của bạn dùng `buf5` và `buf6`.
+- Filter là các đối tượng `Biquad` (`helper/biquad.h`), tính được theo kiểu biquad hoặc SVF. Muốn người dùng chọn được thì cho `hasFilters()` trả về true, và trong `useFilterForm()` chuyển `_filterForm` cho từng filter bằng `setForm()` rồi đặt lại hệ số, như trong `exciter.cpp`. Preset và lệnh `40` đã có sẵn trong lớp cơ sở; phía app thêm `filters: true` vào mục trong `TYPE_GROUPS`.
 - Hiệu ứng có độ trễ phải khai báo `latencySamples()`, đường sub sẽ được làm trễ theo.
 - Task Audio gọi các setter giữa hai block nên không cần khoá. Phải giới hạn giá trị trong setter vì nó đến từ bên ngoài.
 - Thay đổi gain phải chạy dần trong một block, không nhảy đột ngột, để không có tiếng lách tách.
@@ -235,7 +237,7 @@ Nhớ tăng số sau `?v=` trong `index.html`.
 
 ### 6. [Test](#6-tests)
 
-Thêm hai dòng vào `test_blocks.cpp`, một mục vào `test_cli_graph.mjs`, rồi chạy test và build cả hai môi trường. Sau đó nghe thử trên board: 44.1, 48 và 96 kHz, một nhân và hai nhân, im lặng và mức tối đa, bật tắt, lưu và nạp preset. So sánh ở cùng độ lớn, vì cái nào to hơn thì luôn nghe có vẻ hay hơn.
+Thêm hai dòng vào `test_blocks.cpp` (effect có filter thì thêm cả vào danh sách trong `filters()`), một mục vào `test_cli_graph.mjs`, rồi chạy test và build cả hai môi trường. Sau đó nghe thử trên board: 44.1, 48 và 96 kHz, một nhân và hai nhân, im lặng và mức tối đa, bật tắt, lưu và nạp preset. So sánh ở cùng độ lớn, vì cái nào to hơn thì luôn nghe có vẻ hay hơn.
 
 ### [Thêm tham số cho hiệu ứng có sẵn](#a-new-parameter-for-an-existing-effect)
 

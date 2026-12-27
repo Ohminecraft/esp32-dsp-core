@@ -1,11 +1,13 @@
 /**
  * Runs the whole pipeline through random settings, orders and events and writes one line of hashes per block.
  * run.sh builds this file twice, against firmware v20 and against the working tree: the two outputs must be equal,
- * i.e. every sample of the main and the sub output is bit-identical.
+ * i.e. every sample of the main and the sub output is bit-identical. v20 has a Virtual Bass, too: it stays off and at the end
+ * of both chains, in front of the last gain.
  *
  *   test_pipeline <single|dual> <sampleRate> <seeds>
  */
 #include <Arduino.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <new>
@@ -53,9 +55,12 @@ static void randomDrc(DRC& d, Rng& r) {
 
 static void shuffle(uint8_t* a, size_t n, Rng& r) { for (size_t i = n; i > 1; i--) std::swap(a[i - 1], a[r.pick((int)i)]); }
 
+template <class P> static constexpr bool hasVirtualBass(P&) { return requires(P& p) { p.getVirtualBass(); }; }
+static bool isVirtualBass(uint8_t id) { return id == 0x0F || id == 0x15; }
+
 // v20 has setChainOrder() and the like; later versions change the graph. serviceGraph() switches once per block as in
 // main.cpp, but the output counts as silent, so there is no fade.
-template <class P> static size_t getOrder(P& p, uint8_t* ids, bool sub) {
+template <class P> static size_t readOrder(P& p, uint8_t* ids, bool sub) {
     if constexpr (requires { p.getChainOrder(ids, 32); }) {
 #ifdef USING_SUB_OUT
         if (sub) return p.getSubChainOrder(ids, 32);
@@ -63,17 +68,19 @@ template <class P> static size_t getOrder(P& p, uint8_t* ids, bool sub) {
         return p.getChainOrder(ids, 32);
     } else return p.getOrder(*p.getGraph(), sub, ids);
 }
+template <class P> static size_t getOrder(P& p, uint8_t* ids, bool sub) {
+    return (size_t)(std::remove_if(ids, ids + readOrder(p, ids, sub), isVirtualBass) - ids);
+}
 template <class P> static void useNow(P& p, typename P::GraphUpdate& u) {
     if (p.prepareGraph(u).err) printf("graph refused\n");
     p.useGraph(u);
 }
 static const size_t V20_TAP = 2;                 // the sub leaves the main chain after Pre EQ
-template <class P> static void likeV20(P& p) {
-    if constexpr (requires { p.getGraph(); }) { typename P::GraphUpdate u; p.factoryGraph(u.graph, V20_TAP); useNow(p, u); }
-}
 template <class P> static void service(P& p) { if constexpr (requires { p.serviceGraph(true); }) p.serviceGraph(true); }
-template <class P> static void setOrder(P& p, const uint8_t* ids, size_t n, bool sub) {
+// `ids` has room for one more
+template <class P> static void setOrder(P& p, uint8_t* ids, size_t n, bool sub) {
     bool ok;
+    if (hasVirtualBass(p)) ids[n++] = sub ? 0x15 : 0x0F;
     if constexpr (requires { p.setChainOrder(ids, n); }) {
         ok = !sub && p.setChainOrder(ids, n);
 #ifdef USING_SUB_OUT
@@ -87,7 +94,7 @@ template <class P> static void setOrder(P& p, const uint8_t* ids, size_t n, bool
     }
     if (!ok) printf("order refused\n");
 }
-template <class P> static void resetOrder(P& p, bool sub) {
+template <class P> static void factoryOrder(P& p, bool sub) {
     if constexpr (requires { p.resetChainOrder(); }) {
 #ifdef USING_SUB_OUT
         if (sub) { p.resetSubChainOrder(); return; }
@@ -101,6 +108,34 @@ template <class P> static void resetOrder(P& p, bool sub) {
         useNow(p, u);
     }
 }
+
+template <class P> static void resetOrder(P& p, bool sub) {
+    factoryOrder(p, sub);
+    uint8_t ids[32]; const size_t n = getOrder(p, ids, sub);
+    if (hasVirtualBass(p) && n) setOrder(p, ids, n, sub);
+}
+template <class P> static void likeV20(P& p) {
+    if constexpr (requires { p.getGraph(); }) { typename P::GraphUpdate u; p.factoryGraph(u.graph, V20_TAP); useNow(p, u); }
+    resetOrder(p, false);
+#ifdef USING_SUB_OUT
+    resetOrder(p, true);
+#endif
+}
+static void setMask(DspPipeline& p, uint32_t bits) { p.applyEnableMask((uint16_t)((bits | 0x2007) & (hasVirtualBass(p) ? ~0x4000u : ~0u))); }       // MM gain, Pre EQ, Pre Gain, Post Gain stay on
+#ifdef USING_SUB_OUT
+static void setSubMask(DspPipeline& p, uint32_t bits) { p.applySubEnableMask((uint8_t)(bits & (hasVirtualBass(p) ? ~0x20u : ~0u))); }
+#endif
+// Cores: the number of blocks on core 0, not counting a Virtual Bass. `all`: how many there are, 0 = no sub.
+template <class P> static size_t mainBlocks(P& p) { return p.getChainLength() - hasVirtualBass(p); }
+template <class P> static size_t subBlocks(P& p) {
+#ifdef USING_SUB_OUT
+    return p.getSubChainLength() - hasVirtualBass(p);
+#else
+    return 0;
+#endif
+}
+template <class P> static size_t with(P& p, size_t k, size_t all)    { return hasVirtualBass(p) && all && k >= all ? k + 1 : k; }
+template <class P> static size_t without(P& p, size_t k, size_t all) { return hasVirtualBass(p) && all && k >= all ? k - 1 : k; }
 
 static void shuffleChain(DspPipeline& p, Rng& r, bool sub) {
     uint8_t ids[32]; const size_t n = getOrder(p, ids, sub);
@@ -123,10 +158,9 @@ static void lookaheads(DspPipeline& p, Rng& r) {
 }
 
 static void configure(DspPipeline& p, Rng& r) {
-    p.applyEnableMask((uint16_t)(r.next() | 0x2007));           // MM gain, Pre EQ, Pre Gain, Post Gain stay on
+    setMask(p, r.next());
     p.getMMParamGain().setGainDb((int16_t)(-r.pick(6) * 256));
     p.getExciter().setDry(r.chance(50) ? 100 : 60);
-    p.getVirtualBass().setIntensity(20 + r.pick(80));
     p.getCompander().setThreshold(r.range(-40, -10));
     randomEq(p.getPreEq(), r, 3);
     randomEq(p.getEqDsp_1(), r, 6);
@@ -136,7 +170,7 @@ static void configure(DspPipeline& p, Rng& r) {
     randomEq(p.getDynamicEq().getEqHigh(), r, 2);
     randomDrc(p.getDrc(), r);
 #ifdef USING_SUB_OUT
-    p.applySubEnableMask((uint8_t)(r.next() | (r.chance(80) ? 1 : 0)));
+    { const uint32_t bits = r.next(); setSubMask(p, bits | (r.chance(80) ? 1 : 0)); }
     p.getSubGain().setInvert(r.chance(50));
     randomEq(p.getSubDynamicEq().getEqLow(), r, 2);
     randomDrc(p.getSubDrc(), r);
@@ -149,13 +183,13 @@ static void event(DspPipeline& p, Rng& r) {
     switch (r.pick(9)) {
         case 0: shuffleMain(p, r); break;
         case 1: resetOrder(p, false); break;
-        case 2: p.applyEnableMask((uint16_t)(r.next() | 0x2007)); break;
+        case 2: setMask(p, r.next()); break;
         case 3: lookaheads(p, r); break;
 #ifdef USING_SUB_OUT
         case 4: shuffleSub(p, r); shuffleMain(p, r); break;      // several changes between two blocks
         case 5: resetOrder(p, true); break;
         case 6: p.getSubGain().setEnabled(!p.getSubGain().isEnabled()); break;
-        case 7: p.applySubEnableMask((uint8_t)r.next()); break;
+        case 7: setSubMask(p, r.next()); break;
 #endif
         case 8: configure(p, r); shuffleMain(p, r); break;       // like a preset load
         default: break;
@@ -206,7 +240,8 @@ int main(int argc, char** argv) {
         // events and no NaN: a change made between two blocks reaches the modules on core 1 one block earlier than those
         // on core 0, so the output would depend on where the split is at that moment.
         const bool fixedSplit = seed % 2 == 0;
-        if (dual) { if (fixedSplit) p->setFixedSplit(2 + cfg.pick(12), cfg.pick(8)); s->begin(p); }
+        const size_t mains = mainBlocks(*p), subs = subBlocks(*p);
+        if (dual) { if (fixedSplit) { const size_t k = 2 + cfg.pick((int)mains - 1), j = cfg.pick((int)subs + 1); p->setFixedSplit(with(*p, k, mains), with(*p, j, subs)); } s->begin(p); }
         for (int f = 0; f < 200; f++) {
             if (dual) s->waitIdle();
             const bool repeatable = !dual || fixedSplit;
@@ -237,14 +272,15 @@ int main(int argc, char** argv) {
         for (int i = 0; dual && i < 50; i++) {
             if (cfg.chance(30)) shuffleMain(*p, cfg);
             service(*p);
-            p->applyEnableMask((uint16_t)(cfg.next() | 0x2007));
-            for (size_t m = 0; m < p->getChainLength(); m++) p->getChain()[m]->loadCyc = cfg.pick(170000);
+            setMask(*p, cfg.next());
+            const auto load = [&](DspModule& m) { m.loadCyc = isVirtualBass(m.getModuleId()) ? 0 : cfg.pick(170000); };
+            for (size_t m = 0; m < p->getChainLength(); m++) load(*p->getChain()[m]);
 #ifdef USING_SUB_OUT
-            p->applySubEnableMask((uint8_t)cfg.next());
-            for (size_t m = 0; m < p->getSubChainLength(); m++) p->getSubChain()[m]->loadCyc = cfg.pick(170000);
+            setSubMask(*p, cfg.next());
+            for (size_t m = 0; m < p->getSubChainLength(); m++) load(*p->getSubChain()[m]);
 #endif
             p->rebalance(N);
-            printf("seed %d split %d: %d main %d sub\n", seed, i, (int)p->getSplit(), (int)p->getSubSplit());
+            printf("seed %d split %d: %d main %d sub\n", seed, i, (int)without(*p, p->getSplit(), mains), (int)without(*p, p->getSubSplit(), subs));
         }
         printf("seed %d nan main %u peak %.6f mask %04x\n", seed, (unsigned)p->getNanResets(), p->takePeak(), p->getEnableMask());
         s->~DspSplit(); free(s);           // stops the worker thread

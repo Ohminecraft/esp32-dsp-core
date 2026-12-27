@@ -30,6 +30,19 @@ class AsyncWebSocketClient;
 #define UART_MAX_DATA_LEN 64
 #define BATCH_CAPACITY    2048
 
+// CMD_SET_PARAM: the same for every type of block that has filters. Value: FilterForm
+#define PARAM_FILTER_FORM 0x40
+// Parameters of the Compander besides 0 to 6. Point k of its curve, 0 to 4: + 4 * k + (0 on, 1 level, 2 gain, 3 width of the
+// knee). The first point is always on, and its level is parameter 0.
+#define PARAM_COMP_RMS          0x10
+#define PARAM_COMP_AVERAGE      0x11
+#define PARAM_COMP_GAIN_ATTACK  0x12
+#define PARAM_COMP_GAIN_RELEASE 0x13
+#define PARAM_COMP_MAKEUP       0x14
+#define PARAM_COMP_KNEE         0x20
+// Meter of a Bass Enhancer: level of its band dBFS f32, what is added to it dB f32
+#define CMD_REPORT_BASSENH 0x62
+
 struct UartCommand {
   uint8_t cmd;
   uint8_t moduleId;

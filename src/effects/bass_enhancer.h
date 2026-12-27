@@ -1,0 +1,112 @@
+/**
+ * @file bass_enhancer.h
+ * @brief Bass Enhancer: more and denser bass on small speakers. ESP32 Float32
+ *
+ * For a speaker that is weak below its cut-off frequency. The sound is split there, and the bass goes two ways:
+ *
+ *   in --+-- high part ------------------------------------------------------------> x wHigh ----------------+--> out
+ *        +-- bass --+-- HP1(high) --[direct] HP2 ----------------------------------> x wBass ----------------+
+ *                   +-- HP1(low) --+-----------------------> x (1 - c) --+                                   |
+ *                                  +-- LP1² -- x n -- ( )² -- HP1(low) --+-- x c --+-- x raise -- LP1²(high) -- HP2 -- guard
+ *
+ *   low, high: the corners of what is raised. c: harmonic content. Every channel has its own path; only raise and the guard are
+ *   common, so that the image does not move.
+ *
+ * - Crossover: Butterworth of 3rd order, made of two all-passes whose sum and difference are its two outputs.
+ * - Raise: the bass gets up to 5 x (1 + low/high)², +16 dB around the corners. Full up to a level that the strength moves, 1.27 dB
+ *   for each step; above that half a dB less for each dB more, so it stays audible at low volume and spares the speaker at high.
+ * - Harmonics: the bass is brought to the same level first (n = 1/sqrt(level), quick when it gets louder, slow when quieter) and
+ *   squared. The square of a sine is its 2nd harmonic and DC, and its level follows the sine again. It takes the place of the note
+ *   itself, by c: the ear completes the low note from its harmonic, and the speaker does not have to play it.
+ * - What the speaker cannot play is taken away: HP2 is a high-pass of 2nd order at the lower corner with a zero at 0.35 of it, and
+ *   the direct way begins at the upper corner. So with strength 0 there is less bass than without the block.
+ * - Nothing is raised below -70 dBFS on average: noise of a pause stays as it is, and the first note after it comes in softly.
+ *
+ * Its own code and structure. Compare: DynamicBass raises everything below a corner in three zones and adds no harmonics.
+ */
+
+#pragma once
+
+#include "dsp_module.h"
+#include "helper/biquad.h"
+#include "helper/headroom_guard.h"
+#include "../utils/fixed_math.h"
+
+class BassEnhancer : public DspModule {
+    friend struct BlockParams;
+
+public:
+    void init(int32_t sampleRate, int32_t numChannels) override;
+    void process(float* __restrict samples, size_t numSamples) override;
+    void reset() override;
+
+    const char* getName()     const override { return "BassEnhancer"; }
+    uint8_t     getModuleId() const override { return _moduleId; }
+    void        setModuleId(uint8_t id) { _moduleId = id; }
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_BASS_ENHANCER;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
+
+    void setStrength (int32_t percent);     // 0..100: up to which level the bass is raised in full, 100 = always
+    void setLowPass  (int32_t hz);          // 40..400: upper corner of what is raised
+    void setHighPass (int32_t hz);          // 20..200: lower corner
+    void setHarmonics(int32_t percent);     // 0..100: 0 = the bass itself, 100 = only its 2nd harmonic
+    void setCrossover(int32_t hz);          // 40..500: cut-off frequency of the speaker
+    void setBalance  (int32_t percent);     // 50 = both parts as they are, 0 = only the high part, 100 = only the bass, twice as loud
+
+    int32_t getStrength()  const { return _strength; }
+    int32_t getLowPass()   const { return _lowPassHz; }
+    int32_t getHighPass()  const { return _highPassHz; }
+    int32_t getHarmonics() const { return _harmonics; }
+    int32_t getCrossover() const { return _xoverHz; }
+    int32_t getBalance()   const { return _balance; }
+    float   getLevelDb()   const;                           // peak of the bass, the louder channel
+    float   getBoostDb()   const;                           // what raising adds in the middle between the corners
+
+    bool    hasFilters() const override { return true; }
+
+protected:
+    void    useFilterForm() override;
+
+private:
+    static constexpr int   CHUNK       = 16;        // frames between two values of level and gains, straight lines between them
+    static constexpr float MAX_RAISE   = 5.0f;      // x (1 + low/high)²
+    static constexpr float HARM_GAIN   = 43.0f;     // the square as loud as the bass at the corners
+    static constexpr float FLOOR       = 0.125f;    // of HP2, far below its corner
+    static constexpr float MAX_LEVELLING = 1930.0f; // Hz: / lower corner. Below -54 dBFS (corner of 87 Hz) the level counts as that
+    static constexpr float FALL        = 1.035f;    // of n in a second, x lower corner x (level x n² - 1)
+    static constexpr float RISE        = 236.0f;    // of n in a second, / lower corner
+    static constexpr float SILENCE     = 3.162e-4f; // average of the bass, -70 dBFS
+    static constexpr float AVERAGE_MS = 500.0f, START_MS = 40.0f, RAISE_MS = 21.0f, CHANGE_MS = 10.0f, GUARD_MS = 40.0f, METER_MS = 150.0f;
+
+    void design();
+    void targets();
+
+    uint8_t _moduleId = 0;
+
+    // Parameters
+    int32_t _strength = 50, _lowPassHz = 100, _highPassHz = 100, _harmonics = 100, _xoverHz = 200, _balance = 50;
+
+    // Filters. Those of 1st order are written out in process(): coefficients here, states below
+    Biquad _split, _directHp, _raisedHp;
+    float  _splitCoef = 0.0f, _lowCoef = 0.0f, _halfCoef = 0.0f, _highCoef = 0.0f;      // crossover, lower corner, half of it, upper corner
+    struct Channel {
+        float split;                                // all-pass of 1st order
+        float direct;                               // low-passes; their high-pass is input - state
+        float band, even1, even2, square;
+        float up1, up2;
+        float n;                                    // levelling: 1 / sqrt(level)
+    } _ch[2] = {};
+
+    // Targets, and where the gains are now
+    float _toBass = 1.0f, _toHigh = 1.0f, _toContent = 1.0f;
+    float _bass = 1.0f,   _high = 1.0f,   _content = 1.0f;
+    float _maxRaise = 0.0f, _reach = 0.0f, _maxN = 1.0f, _riseStep = 0.0f, _fallStep = 0.0f;
+    float _shareRe = 0.0f, _shareIm = 0.0f;         // raised against direct way in the middle between the corners, without the gain
+    float _raise = 0.0f;
+    float _awake = 0.0f, _average = 0.0f;           // 0..1, and what decides it
+    float _guard = 1.0f;
+    float _peak  = 0.0f;
+
+    // Coefficients. All but the one of the guard are for one step per CHUNK
+    float _averageCoef = 0.0f, _startCoef = 0.0f, _raiseCoef = 0.0f, _changeCoef = 0.0f, _guardCoef = 0.0f, _meterCoef = 0.0f;
+};

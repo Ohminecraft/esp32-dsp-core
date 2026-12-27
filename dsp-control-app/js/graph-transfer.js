@@ -85,7 +85,7 @@ function create(io, { replyMs = 3000, ackMs = 1000 } = {}) {
             await io.send(f);
             const a = await take(m => m.from === MODULE.SYSTEM, replyMs);
             if (!a) throw failure(NO_ANSWER);
-            if (a.data[0] !== 0) throw failure(graphCore.errorText(graph, a.data, schemCore.titleOf), a.data[2]);
+            if (a.data[0] !== 0) throw failure(graphCore.errorText(graph, a.data, schemCore.labelOf), a.data[2]);
         }
     }
 
@@ -149,7 +149,7 @@ function create(io, { replyMs = 3000, ackMs = 1000 } = {}) {
                 const rest = missing(graph, settings);
                 if (!rest.length) return;
                 if (count(rest) < least) { least = count(rest); vain = 0; }
-                else if (++vain === TRIES) throw failure(`The device does not take all settings of ${rest.map(b => schemCore.titleOf(graph, b.n.id)).join(', ')}`, rest[0].n.id);
+                else if (++vain === TRIES) throw failure(`The device does not take all settings of ${rest.map(b => schemCore.labelOf(graph, b.n.id)).join(', ')}`, rest[0].n.id);
                 await mute();
                 await sendAll(rest.flatMap(b => b.frames));
             }

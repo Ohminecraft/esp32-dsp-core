@@ -38,6 +38,11 @@ public:
     void setEqLeft (uint8_t band, const EQFilterParams& params);
     void setEqRight(uint8_t band, const EQFilterParams& params);
 
+    bool hasFilters() const override { return true; }
+
+protected:
+    void useFilterForm() override { _eqLeft.setFilterForm(_filterForm); _eqRight.setFilterForm(_filterForm); }
+
 private:
     uint8_t _moduleId = MODULE_ID_LEFTRIGHT_EQ;
 

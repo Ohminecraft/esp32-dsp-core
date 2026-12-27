@@ -99,6 +99,11 @@ public:
 
     static constexpr int MAX_BANDS = DRC_MAX_BANDS;  // For friend class access
 
+    bool hasFilters() const override { return true; }
+
+protected:
+    void useFilterForm() override;
+
 private:
     uint8_t _moduleId = MODULE_ID_DRC;
     DRCMode          _mode;

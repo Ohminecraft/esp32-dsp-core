@@ -31,6 +31,11 @@ public:
     void setDry(int32_t dry_percent);
     void setWet(int32_t wet_percent);
 
+    bool hasFilters() const override { return true; }
+
+protected:
+    void useFilterForm() override;
+
 private:
     uint8_t _moduleId = MODULE_ID_EXCITER;
     // 3-band crossover filters

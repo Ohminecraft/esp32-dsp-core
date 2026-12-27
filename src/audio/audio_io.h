@@ -36,6 +36,7 @@
 //#include "driver/i2s.h" // testing with old API
 #include "config.h"
 #include "pin_config.h"
+#include "dsp_types.h"
 #include "utils/debug_log.h"
 
 // ---------------------------------------------------------------------------
@@ -87,13 +88,13 @@ public:
 
 #ifdef USING_SUB_OUT
     /**
-     * @brief Write one mono frame to the sub DAC (I2S_OUTPUT_SUB_PORT, left slot).
-     * @param stereoDualMono Interleaved buffer as produced by DspPipeline::processSub (only even
-     *                       indices are used).
-     * @param numSamples     Frames to write.
+     * @brief Write one DSP frame to the sub DAC (I2S_OUTPUT_SUB_PORT).
+     * @param buffer      Input float buffer (interleaved stereo). SUB_OUT_CHANNELS 1: only the left
+     *                    channel is used, the DAC gets it on both.
+     * @param numSamples  Frames to write.
      * @return Frames written, or 0 on timeout/error. Call after writeFrame() each audio loop.
      */
-    size_t writeSub(const float* __restrict stereoDualMono, size_t numSamples);
+    size_t writeSub(const float* __restrict buffer, size_t numSamples);
     uint32_t getSubWriteTimeouts() const { return _subWriteTimeouts; }
 #endif
 
@@ -161,7 +162,7 @@ private:
     static int32_t s_rxBuf[DSP_FRAME_SAMPLES];
     static int32_t s_txBuf[DSP_FRAME_SAMPLES];
     #if defined(USING_SUB_OUT) && !defined(USING_SUB_OUT_ASYNC)
-    static int32_t s_txSubBuf[DSP_FRAME_SIZE];    // sub out: mono, one int32 per frame
+    static int32_t s_txSubBuf[DSP_FRAME_SIZE * SUB_OUT_CHANNELS];
     #endif
     static int32_t s_zeroBuf[DSP_FRAME_SAMPLES]; // all-zero buffer 
 };

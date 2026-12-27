@@ -54,6 +54,11 @@ public:
 
     void processInternal(float* __restrict samples, size_t numSamples);
 
+    bool hasFilters() const override { return true; }
+
+protected:
+    void useFilterForm() override;
+
 private:
     // A peaking or shelf band at 0 dB leaves the signal unchanged.
     bool isFlat(uint8_t b) const {

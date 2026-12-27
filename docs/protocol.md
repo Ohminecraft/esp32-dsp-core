@@ -61,7 +61,7 @@ The answer is an ACK if nothing else is said.
 | `0C` | SET_ISF_BAND_PARAMS | `[preset 0-9][band 0-9][enabled][type][frequency Hz f32][gain dB x 256 f32][Q x 1024 f32]` |
 | `0D` | GET_ISF_STATE | none. Answer: `41` |
 | `0E` | SET_ISF_CONFIG | `[number of presets u8][RMS window ms f32][slew ms f32][override dB f32][lookahead ms f32]`, override -9999 = follow the signal |
-| `49` | GET_MODULE_METER | module `F0`, `[block ID]`. Answer: `45` to `48`, or nothing while the block does not run |
+| `49` | GET_MODULE_METER | module `F0`, `[block ID]`. Answer: `45` to `48` or `62`, or nothing while the block does not run |
 
 An EQ band has 19 bytes: `[pregain dB f32][band u8][enabled u8][type u8][frequency Hz f32][gain f32][Q f32]`.
 
@@ -81,8 +81,9 @@ In a state dump the device sends `01` and `04` to `07` itself, with the values t
 | `44` | REPORT_ISF_BAND_PER_PRESET | as `0C`, gain and Q as real values |
 | `45` | REPORT_DYNBASS | `[bass level dB f32][zone f32]`, zone 1 = boost, 0 = neutral, -1 = protect |
 | `46` | REPORT_DYNEQ | `[level dB f32][share of the low EQ f32][share of the high EQ f32]` |
-| `47` | REPORT_COMPANDER | `[envelope, linear f32][gain dB f32]` |
+| `47` | REPORT_COMPANDER | `[envelope, linear f32][gain dB f32]`, the gain without the make-up gain |
 | `48` | REPORT_DRC | 4 x f32, gain in dB of the bands 0 to 3 |
+| `62` | REPORT_BASSENH | `[bass level dB f32][boost dB f32]` of a Bass Enhancer |
 
 #### State and presets (module `F0`)
 
@@ -94,8 +95,8 @@ In a state dump the device sends `01` and `04` to `07` itself, with the values t
 | `4A` | CURRENT_PRESET_INDEX | only from the device, in the state dump: `[slot]` |
 | `4B` | REPORT_ENABLE_MASK | only from the device, in the state dump. Module `F0`: main blocks, u16. Module `10`: sub blocks, u8 |
 
-Bits of the main mask: 0 MM Gain, 1 Pre EQ, 2 Pre Gain, 3 Compander, 4 Exciter, 5 Dynamic Bass, 6 Dynamic EQ, 7 ISF 1, 8 ISF 2 (not used with a sub output), 9 EQ 1, 10 EQ 2, 11 Left/Right EQ, 12 DRC, 13 Post Gain, 14 Virtual Bass.
-Bits of the sub mask: 0 sub output, 1 Dynamic Bass, 2 EQ, 3 Dynamic EQ, 4 DRC, 5 Virtual Bass, 6 ISF 2.
+Bits of the main mask: 0 MM Gain, 1 Pre EQ, 2 Pre Gain, 3 Compander, 4 Exciter, 5 Dynamic Bass, 6 Dynamic EQ, 7 ISF 1, 8 ISF 2 (not used with a sub output), 9 EQ 1, 10 EQ 2, 11 Left/Right EQ, 12 DRC, 13 Post Gain.
+Bits of the sub mask: 0 sub output, 1 Dynamic Bass, 2 EQ, 3 Dynamic EQ, 4 DRC, 6 ISF 2.
 Added blocks have no bit. Their state is in the list of blocks (`5F`).
 
 #### Effect graph (module `F0`)
@@ -145,17 +146,20 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | Type | Parameters |
 |---|---|
 | Gain | 0 gain dB, 1 mute, 2 mono, 3 invert (only added blocks). Sub Gain: 2 = invert |
-| Compander | 0 threshold dB, 1 ratio below x 100, 2 ratio above x 100, 3 attack ms, 4 release ms, 5 pregain (linear factor), 6 lookahead ms |
+| Compander | 0 threshold dB (the level of point 0), 1 ratio below x 100, 2 ratio above x 100, 3 attack ms, 4 release ms, 5 pregain (linear factor), 6 lookahead ms, `10` detector (0 peak, 1 RMS: average magnitude), `11` average time ms, `12` gain attack ms, `13` gain release ms, `14` make-up gain dB. Times can have a fraction |
+| Compander, point k of the curve | `20` + 4 k + (0 on, 1 level dB, 2 gain dB, 3 width of the knee dB), k = 0 to 4. Point 0 is always on and its level is parameter 0: `20` and `21` are refused |
 | Exciter | 0 cutoff Hz, 1 dry %, 2 wet % |
 | Dynamic Bass | 0 cutoff Hz, 1 boost dB, 2 enhanced, 3 boost threshold dB, 4 neutral threshold dB, 5 clip threshold dB, 6 clip attack ms, 7 clip release ms, 8 lookahead ms |
-| Virtual Bass | 0 crossover Hz, 1 intensity %, 2 harmonic gain dB, 3 even mix %, 4 fundamental cut Hz (0 = off, otherwise 20-200) |
+| Bass Enhancer | 0 strength %, 1 low-pass corner Hz, 2 high-pass corner Hz, 3 harmonics % (0-100), 4 crossover Hz, 5 balance % |
 | DRC, common | 0 mode (0 full, 1 two bands, 2 three bands), 1 crossover (0 Butterworth 1st order, 1 Linkwitz-Riley 2nd, 2 Linkwitz-Riley 4th, 3 Q-controlled 2nd) |
 | DRC, common, SET | 2 frequency 1 Hz, 3 frequency 2 Hz, 4 Q 1, 5 Q 2 |
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
+| Every type with filters | `40` how they are calculated: 0 biquad, 1 SVF. All types but Gain and Compander |
 | DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
 
+Parameter numbers from `10` on are hexadecimal.
 DRC bands: b = 0 in full mode; 1 low, 2 high with two bands; 1 low, 2 mid, 3 high with three.
-EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu and refuses `01`.
+Apart from `40`, EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu and refuses `01`.
 Ranges and factory values: [Parameters](./parameter-tuning.md).
 
 ### 5. Block IDs
@@ -165,16 +169,18 @@ Ranges and factory values: [Parameters](./parameter-tuning.md).
 | `01` | Pre Gain | `0C` | ISF 2 |
 | `02` | Compander | `0D` | Pre EQ |
 | `03` | Exciter | `0E` | MM Gain |
-| `04` | Dynamic Bass | `0F` | Virtual Bass |
+| `04` | Dynamic Bass | `0F` | none, see below |
 | `05` | Dynamic EQ | `10` | Sub Gain |
 | `06` | EQ 1 | `11` | Sub Dynamic Bass |
 | `07` | EQ 2 | `12` | Sub EQ |
 | `08` | DRC | `13` | Sub Dynamic EQ |
 | `09` | Post Gain | `14` | Sub DRC |
-| `0A` | Left/Right EQ | `15` | Sub Virtual Bass |
+| `0A` | Left/Right EQ | `15` | none, see below |
 | `0B` | ISF 1 | `F0` | System |
 
 `16`-`1F` are reserved. `20`-`7F` are blocks added to the graph; the app picks the IDs. `80`-`FE` are ports, Mono blocks and mixers inside a graph.
+
+Firmware before this one had a Virtual Bass. Its numbers are not used again: blocks `0F` and `15`, effect kind 6, bit 14 of the main mask and bit 5 of the sub mask. The device takes such a block out of every graph it receives or loads, and connects what came before it with what came after it. Commands for `0F` and `15` get ACK 1.
 
 ### 6. System settings
 
@@ -196,18 +202,22 @@ Keys from `70` on are hexadecimal.
 ### 7. Graph format
 
 ```
-header   8 bytes   [2][number of nodes][number of wires][0][0][0][CRC-16 of all other bytes]
+header   8 bytes   [version][number of nodes][number of wires][flags][0][0][CRC-16 of all other bytes]
 node     5 bytes   [ID][kind][x][y][number]
 wire     5 bytes   [from ID][to ID][input, bit 7 = inverted][gain dB x 256 i16]
+name     2 to 34   [ID][length 1-32][UTF-8]
 ```
 
+- Version 2 has no names, version 3 has them behind the wires, up to the end: only for blocks that have one, and each once. The device stores names and sends them back, it does not use them.
+- Bit 0 of the flags: the sub is stereo unless a Mono block is on its way. Always set it. Without it the graph counts as one from before the sub output had two channels, and the device adds the Mono block that a sub path without one was played with.
+
 - The CRC-16 is that of `src/utils/crc16.h`.
-- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 6 Virtual Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC.
+- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer.
 - Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono. Mixers are still refused.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
 - Input, inversion and gain of a wire only matter for mixers.
 
-Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice, 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 sub path without a common Mono block, 11 too many parallel branches, 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
+Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice, 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 the sub leaves the main path at several places without a common Mono block, 11 too many parallel branches, 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
 
 ### 8. HTTP
 
@@ -256,6 +266,7 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 
 ### 3. Những chỗ dễ nhầm
 
+- **Số của tham số** từ `10` trở lên trong bảng là số hex. Của Compander: `10`-`14` là detector, thời gian trung bình, attack/release của gain và make-up gain, `20` trở đi là năm điểm của đường cong. Tham số `40` chọn cách tính filter (0 biquad, 1 SVF) cho mọi khối có filter.
 - **Band EQ**: gửi đi thì gain là dB x 256, Q là Q x 1024; thiết bị báo về thì là giá trị thật.
 - **Ratio**: của Compander luôn là x 100. Của DRC gửi đi x 100, báo về giá trị thật.
 - **Tham số chung của DRC**: số 3 và 4 khi gửi và khi báo về khác nhau, xem [bảng tham số](#4-parameters-of-command-01).
@@ -267,6 +278,8 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 ### 4. Gửi một sơ đồ hiệu ứng
 
 1. Ghép header, các node và các wire theo [định dạng](#7-graph-format), tính CRC-16.
+   - Luôn đặt bit 0 của byte flags. Thiếu nó thì thiết bị coi đây là sơ đồ từ thời ngõ ra sub chỉ có một kênh, và tự thêm khối Mono nếu đường sub chưa có.
+   - Khối có tên thì version là 3 và bảng tên nằm sau các dây, không có tên thì là 2. Thiết bị chỉ lưu tên rồi gửi trả lại.
 2. Chia thành phần tối đa 60 byte, gửi lần lượt bằng `5B`, chờ ACK của từng phần.
 3. Phần cuối có ACK 0 là sơ đồ được nhận. Sau đó thiết bị báo lại sơ đồ, tham số của các khối mới và danh sách khối.
 4. Bị từ chối thì ACK là `[1][mã lỗi][ID khối, FF = không có]`, sơ đồ đang chạy giữ nguyên.

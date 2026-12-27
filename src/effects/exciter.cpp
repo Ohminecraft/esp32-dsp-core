@@ -96,6 +96,11 @@ void Exciter::recalcCoeffs() {
     _trebleHpf.design(EQ_FILTER_TYPE_HIGH_PASS, fCutF,  0.707f, 0, fs);
 }
 
+void Exciter::useFilterForm() {
+    for (Biquad* f : { &_bassLpf, &_midLpf, &_trebleHpf }) f->setForm(_filterForm);
+    recalcCoeffs();
+}
+
 void Exciter::setCutoffFreq(int32_t freq) {
     _fCut = freq;
     recalcCoeffs();

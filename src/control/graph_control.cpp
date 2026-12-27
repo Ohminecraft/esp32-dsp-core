@@ -70,7 +70,10 @@ void GraphControl::setOrder(bool sub, const uint8_t* ids, size_t n, UartProtocol
         Update u(new (std::nothrow) DspPipeline::GraphUpdate);
         if (u && g) {
             u->graph = *g;
-            ok = _pipeline->setOrder(u->graph, sub, ids, n) && use(u.get()).err == GRAPH_OK;
+            ok = _pipeline->setOrder(u->graph, sub, ids, n);
+            u->graph.namesSize = g->namesSize;          // a drawing from the chain order has none
+            memcpy(u->graph.names, g->names, g->namesSize);
+            ok = ok && use(u.get()).err == GRAPH_OK;
         }
     }
     if (!ok) LOG_WARN(TAG, "Chain order rejected (%d ids)", (int)n);
@@ -90,13 +93,14 @@ static void sendFrames(UartProtocol& out, uint8_t cmd, const uint8_t* data, size
 }
 
 void GraphControl::report(UartProtocol& out) {
-    uint8_t blob[GRAPH_BLOB_MAX];
+    std::unique_ptr<uint8_t[]> blob(new (std::nothrow) uint8_t[GRAPH_BLOB_MAX]);
+    if (!blob) { LOG_ERROR(TAG, "Graph not reported: no memory"); return; }
     size_t  size = 0;
     {
         Hold lock(_pipeline->graphLock());
-        if (const DspGraph* g = _pipeline->getGraph()) size = graphPack(*g, blob);
+        if (const DspGraph* g = _pipeline->getGraph()) size = graphPack(*g, blob.get());
     }
-    sendFrames(out, CMD_REPORT_GRAPH, blob, size);
+    sendFrames(out, CMD_REPORT_GRAPH, blob.get(), size);
 }
 
 void GraphControl::reportBlocks(UartProtocol& out) {

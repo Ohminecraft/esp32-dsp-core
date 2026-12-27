@@ -469,6 +469,10 @@ void ParamController::sendParam(uint8_t id, uint8_t param, float value) {
     _uart->sendFrame(CMD_SET_PARAM, id, pkt, sizeof(pkt));
 }
 
+void ParamController::sendFilterForm(const DspModule& m) {
+    if (m.hasFilters()) sendParam(m.getModuleId(), PARAM_FILTER_FORM, m.filterForm());
+}
+
 void ParamController::sendEq(uint8_t cmd, uint8_t id, const ParametricEQ& eq, uint8_t flag) {
     for (uint8_t i = 0; i < MAX_EQ_BANDS; i++) {
         // Layout: pregainDb(f32) + band(1) + enabled(1) + type(1) + freq(f32) + gainDb(f32) + Q(f32) = 19 bytes
@@ -540,13 +544,25 @@ void ParamController::sendBlock(uint8_t id) {
             break;
         case BLOCK_COMPANDER: {
             const Compander& c = static_cast<const Compander&>(*m);
-            sendParam(id, 0, c._thresholdDb);
+            sendParam(id, 0, c._knees[0].level);
             sendParam(id, 1, (float)c._ratioBelowQ88);
             sendParam(id, 2, (float)c._ratioAboveQ88);
-            sendParam(id, 3, (float)c._attackMs);
-            sendParam(id, 4, (float)c._releaseMs);
+            sendParam(id, 3, c._attackMs);
+            sendParam(id, 4, c._releaseMs);
             sendParam(id, 5, (float)c._pregainQ412 / 4096.0f);
             sendParam(id, 6, c._lookaheadMs);
+            sendParam(id, PARAM_COMP_RMS, c._rms);
+            sendParam(id, PARAM_COMP_AVERAGE, c._averageMs);
+            sendParam(id, PARAM_COMP_GAIN_ATTACK, c._gainAttackMs);
+            sendParam(id, PARAM_COMP_GAIN_RELEASE, c._gainReleaseMs);
+            sendParam(id, PARAM_COMP_MAKEUP, c._makeupDb);
+            for (uint8_t i = 0; i < COMP_KNEES; i++) {
+                const CompanderKnee& k = c._knees[i];
+                const uint8_t base = (uint8_t)(PARAM_COMP_KNEE + 4 * i);
+                if (i) { sendParam(id, base, k.enabled); sendParam(id, base + 1, k.level); }
+                sendParam(id, base + 2, k.gain);
+                sendParam(id, base + 3, k.width);
+            }
             break;
         }
         case BLOCK_EXCITER: {
@@ -569,13 +585,14 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 8, b._lookaheadMs);
             break;
         }
-        case BLOCK_VIRTUAL_BASS: {
-            const VirtualBass& v = static_cast<const VirtualBass&>(*m);
-            sendParam(id, 0, (float)v.getCrossoverFreq());
-            sendParam(id, 1, (float)v.getIntensity());
-            sendParam(id, 2, (float)v.getHarmonicGain() / 100.0f);
-            sendParam(id, 3, (float)v.getEvenMix());
-            sendParam(id, 4, (float)v.getFundamentalCut());
+        case BLOCK_BASS_ENHANCER: {
+            const BassEnhancer& b = static_cast<const BassEnhancer&>(*m);
+            sendParam(id, 0, (float)b.getStrength());
+            sendParam(id, 1, (float)b.getLowPass());
+            sendParam(id, 2, (float)b.getHighPass());
+            sendParam(id, 3, (float)b.getHarmonics());
+            sendParam(id, 4, (float)b.getCrossover());
+            sendParam(id, 5, (float)b.getBalance());
             break;
         }
         case BLOCK_DRC: {
@@ -622,6 +639,7 @@ void ParamController::sendBlock(uint8_t id) {
             sendIsfState(static_cast<const IndexSelectableFilter&>(*m));
             break;
     }
+    sendFilterForm(*m);
 }
 
 /** Live values of a block that runs; no answer for one that does not. */
@@ -656,6 +674,13 @@ void ParamController::sendMeter(uint8_t id) {
                 put(c.getGainDb());
                 break;
             }
+            case BLOCK_BASS_ENHANCER: {
+                const BassEnhancer& b = static_cast<const BassEnhancer&>(*m);
+                cmd = CMD_REPORT_BASSENH;
+                put(b.getLevelDb());
+                put(b.getBoostDb());
+                break;
+            }
             case BLOCK_DRC:             // bands 0 (low), 1 (mid), 2 (high), 3
                 cmd = CMD_REPORT_DRC;
                 for (uint8_t b = 0; b < 4; b++) put(static_cast<const DRC&>(*m).getBandGainDb(b));
@@ -682,20 +707,20 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     // Built-in blocks, whether they are in the graph or not
     const IndexSelectableFilter* isf[2] = { &_pipeline->getIsf1(), &_pipeline->getIsf2() };
     for (const IndexSelectableFilter* f : isf) sendIsfPresets(*f);
-    for (const IndexSelectableFilter* f : isf) sendIsfState(*f);
+    for (const IndexSelectableFilter* f : isf) { sendIsfState(*f); sendFilterForm(*f); }
     static const uint8_t BUILT_IN[] = {
-        MODULE_ID_POST_GAIN, MODULE_ID_PRE_GAIN, MODULE_ID_COMPANDER, MODULE_ID_EXCITER, MODULE_ID_DYNAMIC_BASS, MODULE_ID_VIRTUAL_BASS,
+        MODULE_ID_POST_GAIN, MODULE_ID_PRE_GAIN, MODULE_ID_COMPANDER, MODULE_ID_EXCITER, MODULE_ID_DYNAMIC_BASS,
         MODULE_ID_DRC, MODULE_ID_PRE_EQ, MODULE_ID_EQ_DSP_1, MODULE_ID_EQ_DSP_2, MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_DYNAMIC_EQ,
 #ifdef USING_SUB_OUT
         // The app shows the "Sub Out" tab once it receives these frames
-        MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_VIRTUAL_BASS, MODULE_ID_SUB_EQ, MODULE_ID_SUB_DYNAMIC_EQ, MODULE_ID_SUB_DRC, MODULE_ID_SUB_GAIN,
+        MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_EQ, MODULE_ID_SUB_DYNAMIC_EQ, MODULE_ID_SUB_DRC, MODULE_ID_SUB_GAIN,
 #endif
     };
     for (uint8_t id : BUILT_IN) sendBlock(id);
 
 #ifdef USING_SUB_OUT
     {
-        // Sub enable mask (1 byte): bit0 = sub output (SubGain), bit1 = DynBass, bit2 = EQ, bit3 = DynEQ, bit4 = DRC, bit5 = VirtualBass, bit6 = ISF 2 (module ID 0x0C, its ISF frames are sent with the other ISF reports above).
+        // Sub enable mask (1 byte): bit0 = sub output (SubGain), bit1 = DynBass, bit2 = EQ, bit3 = DynEQ, bit4 = DRC, bit6 = ISF 2 (module ID 0x0C, its ISF frames are sent with the other ISF reports above).
         // 1-byte payload on purpose: older apps only accept the 2-byte main mask and ignore this.
         uint8_t subMask = _pipeline->getSubEnableMask();
         _uart->sendFrame(CMD_REPORT_ENABLE_MASK, MODULE_ID_SUB_GAIN, &subMask, 1);
@@ -874,6 +899,12 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
 
     DspModule* m = _pipeline->getModuleById(cmd.moduleId);
     if (cmd.moduleId == MODULE_ID_MMPARAM_GAIN) m = nullptr;        // belongs to the TFT menu
+    if (paramId == PARAM_FILTER_FORM) {
+        const bool ok = m && m->hasFilters() && (fValue == 0.0f || fValue == 1.0f);         // FilterForm
+        if (ok) m->setFilterForm((uint8_t)iValue);
+        ack(cmd.moduleId, ok ? 0 : 1);
+        return;
+    }
     switch (m ? m->getBlockType() : 0) {
         case BLOCK_VOLUME: {
             VolumeControl& v = static_cast<VolumeControl&>(*m);
@@ -886,15 +917,34 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
         }
         case BLOCK_COMPANDER: {
             Compander& c = static_cast<Compander&>(*m);
+            const float was = c.gainNow();
+            const int   knee = (paramId - PARAM_COMP_KNEE) >> 2;
+            if (paramId >= PARAM_COMP_KNEE && knee < COMP_KNEES) {
+                CompanderKnee k = c.getKnee(knee);
+                switch (paramId & 3) {
+                    case 0:  k.enabled = iValue != 0; break;
+                    case 1:  k.level = fValue; break;
+                    case 2:  k.gain  = fValue; break;
+                    default: k.width = fValue; break;
+                }
+                if (knee == 0 && (paramId & 3) < 2) { ack(cmd.moduleId, 1); return; }      // see uart_protocol.h
+                c.setKnee(knee, k);
+            }
             switch (paramId) {
                 case 0: c.setThreshold(fValue); break; // dB
                 case 1: c.setRatioBelow((int16_t)(fValue)); break;
                 case 2: c.setRatioAbove((int16_t)(fValue)); break;
-                case 3: c.setAttackTime(iValue);  break;
-                case 4: c.setReleaseTime(iValue); break;
+                case 3: c.setAttackTime(fValue);  break;
+                case 4: c.setReleaseTime(fValue); break;
                 case 5: c.setPregain((int16_t)(fValue * 4096.0f)); break; // dB → Q4.12
                 case 6: c.setLookahead(fValue); break; // ms direct
+                case PARAM_COMP_RMS:          c.setRms(iValue != 0);     break;
+                case PARAM_COMP_AVERAGE:      c.setAverageTime(fValue);  break;
+                case PARAM_COMP_GAIN_ATTACK:  c.setGainAttack(fValue);   break;
+                case PARAM_COMP_GAIN_RELEASE: c.setGainRelease(fValue);  break;
+                case PARAM_COMP_MAKEUP:       c.setMakeup(fValue);       break;
             }
+            c.glideFrom(was);
             break;
         }
         case BLOCK_EXCITER: {
@@ -921,14 +971,15 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
             }
             break;
         }
-        case BLOCK_VIRTUAL_BASS: {
-            VirtualBass& v = static_cast<VirtualBass&>(*m);
+        case BLOCK_BASS_ENHANCER: {
+            BassEnhancer& b = static_cast<BassEnhancer&>(*m);
             switch (paramId) {
-                case 0: v.setCrossoverFreq(iValue);                    break; // Hz
-                case 1: v.setIntensity(iValue);                        break; // %
-                case 2: v.setHarmonicGain((int32_t)(fValue * 100.0f)); break; // dB -> x100
-                case 3: v.setEvenMix(iValue);                          break; // %
-                case 4: v.setFundamentalCut(iValue);                   break; // Hz, 0=off
+                case 0: b.setStrength(iValue);  break; // %
+                case 1: b.setLowPass(iValue);   break; // Hz
+                case 2: b.setHighPass(iValue);  break; // Hz
+                case 3: b.setHarmonics(iValue); break; // %
+                case 4: b.setCrossover(iValue); break; // Hz
+                case 5: b.setBalance(iValue);   break; // %
             }
             break;
         }

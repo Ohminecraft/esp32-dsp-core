@@ -9,12 +9,12 @@
  *   get [<group|path>]                 set <path> <value>          set <group> key=value key=value ...
  *   enable|disable <module>            save <1-5>   load <1-5>
  *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> |
- *          apply | revert | factory]
+ *          name <block> [<text>] | apply | revert | factory]
  *   atcmd <AT command>                 sys   wifi on|off   reboot   help [<group>|set]   log on|off   prof on|off   clear
  */
 
 import {
-    CMD, MODULE, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds,
+    CMD, MODULE, PARAM_FILTER_FORM, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds,
     buildSetIsfPreset, buildSetIsfBandParams, buildSetIsfConfig,
     buildEnableModule, buildDisableModule, buildBtAtSend, buildBtAtProbe, floatToLE, leToFloat
 } from './protocol.js';
@@ -38,7 +38,6 @@ const AT_IDLE_MS = 150, AT_REPLY_MS = 2000;
 // num(min,max,unit) | int(min,max,unit) | flag() | pick([...names]).  More about a parameter:
 //   id      in SET_PARAM                         scale   it is sent multiplied by this, as a whole number
 //   grid    steps per unit that the device keeps; without it a num is a float there
-//   lowest  smallest value besides 0
 
 const num  = (min, max, unit = '', extra = {}) => ({ kind: 'num', min, max, unit, ...extra });
 const int  = (min, max, unit = '', extra = {}) => ({ kind: 'int', min, max, unit, ...extra });
@@ -48,14 +47,25 @@ const pick = (names, extra = {}) => ({ kind: 'pick', names, ...extra });
 const GAIN_PARAMS = {
     gain: { ...num(-96, 24, 'dB', { grid: 256 }), id: 0 }, mute: { ...flag(), id: 1 }, mono: { ...flag(), id: 2 }
 };
+/** Point k of the curve of a Compander, from 0. The first one is always on, and its level is `threshold`. */
+const kneeParams = (k, id = 0x20 + 4 * k) => ({
+    ...(k && { enabled: { ...flag(), id }, level: { ...num(-90, 0, 'dB'), id: id + 1 } }),
+    gain: { ...num(-60, 24, 'dB'), id: id + 2 }, width: { ...num(0, 24, 'dB'), id: id + 3 }
+});
 const COMP_PARAMS = {
-    threshold:   { ...num(-60, 0, 'dB'), id: 0 },
-    ratio_below: { ...num(0.1, 10, ':1'), id: 1, scale: 100 },
-    ratio_above: { ...num(1, 10, ':1'), id: 2, scale: 100 },
-    attack:      { ...int(1, 2000, 'ms'), id: 3 },
-    release:     { ...int(1, 2000, 'ms'), id: 4 },
-    pregain:     { ...num(0.01, 7.99, 'x linear', { grid: 4096 }), id: 5 },
-    lookahead:   { ...num(0, 10, 'ms'), id: 6 }
+    threshold:    { ...num(-90, 0, 'dB'), id: 0 },
+    ratio_below:  { ...num(0.1, 10, ':1'), id: 1, scale: 100 },
+    ratio_above:  { ...num(1, 100, ':1'), id: 2, scale: 100 },
+    attack:       { ...num(0.01, 5000, 'ms'), id: 3 },
+    release:      { ...num(0.01, 5000, 'ms'), id: 4 },
+    pregain:      { ...num(0.01, 7.99, 'x linear', { grid: 4096 }), id: 5 },
+    lookahead:    { ...num(0, 10, 'ms'), id: 6 },
+    detector:     { ...pick(['peak', 'rms']), id: 0x10 },
+    average:      { ...num(0.01, 5000, 'ms'), id: 0x11 },
+    gain_attack:  { ...num(0, 5000, 'ms'), id: 0x12 },
+    gain_release: { ...num(0, 5000, 'ms'), id: 0x13 },
+    makeup:       { ...num(-24, 24, 'dB'), id: 0x14 },
+    k1: kneeParams(0), k2: kneeParams(1), k3: kneeParams(2), k4: kneeParams(3), k5: kneeParams(4)
 };
 const EXCITER_PARAMS = {
     cutoff: { ...int(300, 10000, 'Hz'), id: 0 }, dry: { ...int(0, 100, '%'), id: 1 }, wet: { ...int(0, 100, '%'), id: 2 }
@@ -71,12 +81,12 @@ const DYNBASS_PARAMS = {
     clip_release: { ...int(1, 2000, 'ms'), id: 7 },
     lookahead:    { ...num(0, 10, 'ms'), id: 8 }
 };
-const VBASS_PARAMS = {
-    xover:     { ...int(40, 250, 'Hz'), id: 0 },
-    intensity: { ...int(0, 100, '%'), id: 1 },
-    gain:      { ...num(-12, 12, 'dB', { grid: 100 }), id: 2 },
-    even_mix:  { ...int(0, 100, '%'), id: 3 },
-    fund_cut:  { ...int(0, 200, 'Hz', { hint: '0 = off, else 20..200', lowest: 20 }), id: 4 }
+const BASSENH_PARAMS = {
+    strength:  { ...int(0, 100, '%'), id: 0 },
+    lowpass:   { ...int(40, 400, 'Hz'), id: 1 }, highpass: { ...int(20, 200, 'Hz'), id: 2 },
+    harmonics: { ...int(0, 100, '%'), id: 3 },
+    xover:     { ...int(40, 500, 'Hz'), id: 4 },
+    balance:   { ...int(0, 100, '%'), id: 5 }
 };
 const DYNEQ_PARAMS = {
     low_thr:    num(-60, 0, 'dB', { grid: 100 }), normal_thr: num(-60, 0, 'dB', { grid: 100 }), high_thr: num(-60, 0, 'dB', { grid: 100 }),
@@ -105,6 +115,7 @@ const ISF_PARAMS = {
     rms:       int(10, 30000, 'ms'), slew: int(10, 30000, 'ms'), lookahead: num(0, 10, 'ms'),
     override:  num(-96, 0, 'dB', { auto: true })
 };
+const FILTER_PARAM = { ...pick(['biquad', 'svf']), id: PARAM_FILTER_FORM };          // <group>.filter, see hasFilters()
 const ISF_PRESET_PARAMS = { threshold: num(-96, 0, 'dB', { grid: 256 }), pregain: num(-24, 24, 'dB', { grid: 256 }) };
 
 const SYS_PARAMS = {
@@ -118,15 +129,16 @@ const SYS_PARAMS = {
 };
 
 // ─── Groups ──────────────────────────────────────────────────────────────────
-// kind: flat (SET_PARAM) | eq | lr (two EQs) | dyneq | drc | isf | sys.  mod = module that receives the frames.
+// kind: flat (SET_PARAM; a table in its table is a part with parameters of its own, <group>.k2.gain) | eq | lr (two EQs) | dyneq | drc |
+// isf | sys.  mod = module that receives the frames.
+// filters: a flat one that has some; all the other kinds do.
 
 const GROUPS = {
     pre_gain:  { kind: 'flat', mod: MODULE.PRE_GAIN, params: GAIN_PARAMS, locked: true, title: 'Pre Gain' },
     pre_eq:    { kind: 'eq', mod: MODULE.PRE_EQ, bands: 3, locked: true, title: 'Pre EQ (tone)' },
     comp:      { kind: 'flat', mod: MODULE.COMPANDER, params: COMP_PARAMS, title: 'Compander' },
-    exciter:   { kind: 'flat', mod: MODULE.EXCITER, params: EXCITER_PARAMS, title: 'Exciter' },
-    dynbass:   { kind: 'flat', mod: MODULE.DYNAMIC_BASS, params: DYNBASS_PARAMS, title: 'Dynamic Bass' },
-    vbass:     { kind: 'flat', mod: MODULE.VIRTUAL_BASS, params: VBASS_PARAMS, title: 'Virtual Bass' },
+    exciter:   { kind: 'flat', mod: MODULE.EXCITER, params: EXCITER_PARAMS, filters: true, title: 'Exciter' },
+    dynbass:   { kind: 'flat', mod: MODULE.DYNAMIC_BASS, params: DYNBASS_PARAMS, filters: true, title: 'Dynamic Bass' },
     dyneq:     { kind: 'dyneq', mod: MODULE.DYNAMIC_EQ, title: 'Dynamic EQ' },
     isf1:      { kind: 'isf', mod: MODULE.ISF_1, title: 'ISF 1' },
     isf2:      { kind: 'isf', mod: MODULE.ISF_2, title: 'ISF 2' },
@@ -140,8 +152,7 @@ const GROUPS = {
 
     'sub':         { kind: 'flat', mod: MODULE.SUB_GAIN, sub: true, title: 'Sub output (enable = on/off)',
                      params: { gain: GAIN_PARAMS.gain, mute: { ...flag(), id: 1 }, invert: { ...flag(), id: 2 } } },
-    'sub.dynbass': { kind: 'flat', mod: MODULE.SUB_DYNAMIC_BASS, sub: true, params: DYNBASS_PARAMS, title: 'Sub Dynamic Bass' },
-    'sub.vbass':   { kind: 'flat', mod: MODULE.SUB_VIRTUAL_BASS, sub: true, params: VBASS_PARAMS, title: 'Sub Virtual Bass' },
+    'sub.dynbass': { kind: 'flat', mod: MODULE.SUB_DYNAMIC_BASS, sub: true, params: DYNBASS_PARAMS, filters: true, title: 'Sub Dynamic Bass' },
     'sub.eq':      { kind: 'eq', mod: MODULE.SUB_EQ, sub: true, title: 'Sub EQ' },
     'sub.dyneq':   { kind: 'dyneq', mod: MODULE.SUB_DYNAMIC_EQ, sub: true, title: 'Sub Dynamic EQ' },
     'sub.drc':     { kind: 'drc', mod: MODULE.SUB_DRC, sub: true, title: 'Sub DRC' },
@@ -156,14 +167,20 @@ const TYPE_GROUPS = {
     [TYPE.VOLUME]:       { kind: 'flat', params: { ...GAIN_PARAMS, invert: { ...flag(), id: 3 } }, title: 'Gain' },
     [TYPE.EQ]:           { kind: 'eq', title: 'Parametric EQ' },
     [TYPE.COMPANDER]:    { kind: 'flat', params: COMP_PARAMS, title: 'Compander' },
-    [TYPE.EXCITER]:      { kind: 'flat', params: EXCITER_PARAMS, title: 'Exciter' },
-    [TYPE.DYNAMIC_BASS]: { kind: 'flat', params: DYNBASS_PARAMS, title: 'Dynamic Bass' },
-    [TYPE.VIRTUAL_BASS]: { kind: 'flat', params: VBASS_PARAMS, title: 'Virtual Bass' },
+    [TYPE.EXCITER]:      { kind: 'flat', params: EXCITER_PARAMS, filters: true, title: 'Exciter' },
+    [TYPE.DYNAMIC_BASS]: { kind: 'flat', params: DYNBASS_PARAMS, filters: true, title: 'Dynamic Bass' },
     [TYPE.DYNAMIC_EQ]:   { kind: 'dyneq', title: 'Dynamic EQ' },
     [TYPE.ISF]:          { kind: 'isf', title: 'ISF' },
     [TYPE.LEFTRIGHT_EQ]: { kind: 'lr', title: 'Left/Right EQ' },
-    [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' }
+    [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' },
+    [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, filters: true, title: 'Bass Enhancer' }
 };
+
+const isSpec = (s) => typeof s?.kind === 'string';
+/** What is behind a path in a group of kind flat: a parameter, a part of the block or nothing. */
+const flatSpec = (g, rest) => rest.reduce((at, k) => at && !isSpec(at) && Object.hasOwn(at, k) ? at[k] : undefined, g.params);
+
+const hasFilters = (g) => g.kind !== 'sys' && (g.kind !== 'flat' || !!g.filters);
 
 // Groups with two EQs: the side in a path -> the side in the model
 const EQ_SIDES = { dyneq: { low: 'lo', high: 'hi' }, lr: { left: 'm', right: 'r' } };
@@ -180,11 +197,11 @@ function eqOf(name, g, rest) {
 const MASK_BIT = {
     [MODULE.PRE_EQ]: 1, [MODULE.PRE_GAIN]: 2, [MODULE.COMPANDER]: 3, [MODULE.EXCITER]: 4, [MODULE.DYNAMIC_BASS]: 5,
     [MODULE.DYNAMIC_EQ]: 6, [MODULE.ISF_1]: 7, [MODULE.ISF_2]: 8, [MODULE.EQ_DSP_1]: 9, [MODULE.EQ_DSP_2]: 10,
-    [MODULE.LEFTRIGHT_EQ]: 11, [MODULE.DRC]: 12, [MODULE.POST_GAIN]: 13, [MODULE.VIRTUAL_BASS]: 14
+    [MODULE.LEFTRIGHT_EQ]: 11, [MODULE.DRC]: 12, [MODULE.POST_GAIN]: 13
 };
 const SUB_MASK_BIT = {
     [MODULE.SUB_GAIN]: 0, [MODULE.SUB_DYNAMIC_BASS]: 1, [MODULE.SUB_EQ]: 2, [MODULE.SUB_DYNAMIC_EQ]: 3,
-    [MODULE.SUB_DRC]: 4, [MODULE.SUB_VIRTUAL_BASS]: 5, [MODULE.ISF_2]: 6
+    [MODULE.SUB_DRC]: 4, [MODULE.ISF_2]: 6
 };
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
@@ -202,7 +219,7 @@ function describe(spec) {
     if (spec.kind === 'flag') return 'on|off';
     if (spec.kind === 'pick') return spec.names.join('|');
     const range = `${spec.min}..${spec.max}${spec.unit ? ' ' + spec.unit : ''}`;
-    return spec.auto ? `auto | ${range}` : (spec.hint ? `${range} (${spec.hint})` : range);
+    return spec.auto ? `auto | ${range}` : range;
 }
 
 function parseValue(spec, text, path) {
@@ -359,6 +376,18 @@ function createCli(io, opts = {}) {
         return spec.scale ? raw / spec.scale : raw;
     };
 
+    /** false: the block has reported others, but not this one: older firmware. */
+    const reported = (g, spec) => !model.flat[g.mod] || Object.values(isSpec(spec) ? [spec] : spec).some(s => model.flat[g.mod][s.id] !== undefined);
+
+    /** A parameter, or a part of a block with all of its own on one line. */
+    function showFlat(g, path, spec) {
+        if (isSpec(spec)) return print(`${path} = ${formatValue(spec, flatValue(g, spec))}`);
+        const { enabled, ...own } = spec;
+        if (enabled && !flatValue(g, enabled)) return print(`${path}  off`);
+        return print(`${path}  ` + Object.entries(own).map(([k, s]) => { const v = flatValue(g, s); return `${k}=${v === undefined ? '?' : fmtNum(v)}`; }).join(' '));
+    }
+
+    const filterOf = (g) => model.flat[g.mod]?.[FILTER_PARAM.id];           // undefined: older firmware, or no filters
     const isfOf = (g) => (model.isf[g.mod] ||= { presets: [] });
 
     function isfValue(g, key) {
@@ -397,11 +426,12 @@ function createCli(io, opts = {}) {
     function showGroup(name) {
         const g = groupOf(name);
         if (g.kind === 'sys') return showSys();
-        const on = enabledOf(g);
-        print(`# ${g.title}${g.locked ? '  (always on)' : `  — ${on === undefined ? '?' : on ? 'ENABLED' : 'disabled'}`}` +
+        const on = enabledOf(g), label = model.graph?.nodes.find(n => n.id === g.mod)?.label;
+        print(`# ${g.title}${label ? ` "${label}"` : ''}${g.locked ? '  (always on)' : `  — ${on === undefined ? '?' : on ? 'ENABLED' : 'disabled'}`}` +
               (model.graph && !model.graph.nodes.some(n => n.id === g.mod) ? '  (not in the effect graph)' : ''), 'cli-dim');
+        if (filterOf(g) !== undefined) print(`${name}.filter = ${formatValue(FILTER_PARAM, filterOf(g))}`);
         if (g.kind === 'flat') {
-            for (const [k, spec] of Object.entries(g.params)) print(`${name}.${k} = ${formatValue(spec, flatValue(g, spec))}`);
+            for (const [k, spec] of Object.entries(g.params)) if (reported(g, spec)) showFlat(g, `${name}.${k}`, spec);
         } else if (g.kind === 'eq') {
             showEq(name, eqOf(name, g, []).key, g.bands || NUM_BANDS);
         } else if (EQ_SIDES[g.kind]) {
@@ -471,7 +501,9 @@ function createCli(io, opts = {}) {
         const parts = path.toLowerCase().split('.');
         let name = parts[0], rest = parts.slice(1);
         if (name === 'sub' && rest.length && GROUPS[`sub.${rest[0]}`]) { name = `sub.${rest[0]}`; rest = rest.slice(1); }
-        return { name, g: groupOf(name), rest };
+        const g = groupOf(name);
+        if (g.params?.k1 && rest.join('.') === 'k1.level') rest = ['threshold'];
+        return { name, g, rest };
     }
 
     function getCommand(args) {
@@ -491,6 +523,7 @@ function createCli(io, opts = {}) {
                 continue;
             }
             if (rest.length === 1 && key === 'enable') { print(`${name}.enable = ${enabledOf(g) ? 'on' : 'off'}`); continue; }
+            if (rest.length === 1 && key === 'filter' && hasFilters(g)) { print(`${name}.filter = ${formatValue(FILTER_PARAM, filterOf(g))}`); continue; }
             const eq = eqOf(name, g, rest);
             if (eq) {
                 const bands = g.bands || NUM_BANDS, bm = eq.rest[0]?.match(/^b(\d+)$/);
@@ -499,8 +532,9 @@ function createCli(io, opts = {}) {
                 else if (bm && Number(bm[1]) >= 1 && Number(bm[1]) <= bands) showEq(eq.prefix, eq.key, bands, Number(bm[1]) - 1);
                 else fail(`unknown parameter ${path}`);
             } else if (g.kind === 'flat') {
-                if (rest.length !== 1 || !g.params[key]) fail(`unknown parameter ${path}`);
-                print(`${name}.${key} = ${formatValue(g.params[key], flatValue(g, g.params[key]))}`);
+                const spec = flatSpec(g, rest);
+                if (!spec) fail(`unknown parameter ${path}`);
+                showFlat(g, path.toLowerCase(), spec);
             } else if (g.kind === 'lr') {
                 fail(`${path}: use ${name}.left or ${name}.right`);
             } else if (g.kind === 'dyneq') {
@@ -524,7 +558,7 @@ function createCli(io, opts = {}) {
 
     /**
      * "set a.b 1" or "set a.b c=1 d=2 on" → [[fullPath, valueText], ...]
-     * A bare on/off after a prefix means <prefix>.enabled (EQ band) or <prefix>.enable (module).
+     * A bare on/off after a prefix means <prefix>.enabled (EQ band, point of a curve) or <prefix>.enable (module).
      */
     function assignments(args) {
         if (!args.length) fail('usage: set <path> <value>   or   set <group> key=value key=value');
@@ -546,7 +580,7 @@ function createCli(io, opts = {}) {
             const i = a.indexOf('=');
             if (i < 0) {
                 if (!['on', 'off'].includes(a.toLowerCase())) fail(`"${a}": expected key=value`);
-                out.push([`${prefix}.${/\.b\d+$/.test(prefix) ? 'enabled' : 'enable'}`, a]);
+                out.push([`${prefix}.${/\.[bk]\d+$/.test(prefix) ? 'enabled' : 'enable'}`, a]);
             } else {
                 if (i === 0 || i === a.length - 1) fail(`"${a}": expected key=value`);
                 out.push([`${prefix}.${a.slice(0, i).toLowerCase()}`, a.slice(i + 1)]);
@@ -636,16 +670,32 @@ function createCli(io, opts = {}) {
                 continue;
             }
 
+            if (rest.length === 1 && key === 'filter' && hasFilters(g)) {
+                if (filterOf(g) === undefined) fail(`this firmware has no ${path} (update the firmware)`);
+                const id = FILTER_PARAM.id, v = model.flat[g.mod][id] = parseValue(FILTER_PARAM, value, path);
+                job(`p#${g.mod}#${id}`, () => buildSetParam(g.mod, id, model.flat[g.mod][id]));
+                changed.push([path, FILTER_PARAM, v]);
+                continue;
+            }
+
             const eq = eqOf(name, g, rest);
             if (eq) {
                 eqWrite(g, eq, path, value);
             } else if (g.kind === 'lr') {
                 fail(`${path}: use ${name}.left or ${name}.right`);
             } else if (g.kind === 'flat') {
-                const spec = g.params[key];
-                if (!spec || rest.length !== 1) fail(`unknown parameter ${path} (help ${name})`);
+                const part = flatSpec(g, rest);
+                if (part?.enabled && /^(on|off)$/i.test(value)) { rest = [...rest, 'enabled']; path = `${path}.enabled`; }        // set comp.k2 on
+                const spec = flatSpec(g, rest);
+                if (!isSpec(spec)) fail(`unknown parameter ${path} (help ${name})`);
+                if (!reported(g, spec)) fail(`this firmware has no ${path} (update the firmware)`);
+                const on = rest.length > 1 && flatSpec(g, rest.slice(0, -1)).enabled, own = `${name}.${rest[0]}`;
+                if (on && spec !== on && !flatValue(g, on) && !list.some(([p]) => p === own || p === `${own}.enabled`)) {
+                    model.flat[g.mod][on.id] = 1;
+                    job(`p#${g.mod}#${on.id}`, () => buildSetParam(g.mod, on.id, 1));
+                    notes.push(`${own} was off: turned on`);
+                }
                 const v = parseValue(spec, value, path);
-                if (v > 0 && v < spec.lowest) fail(`${path}: 0 (off) or ${spec.lowest}..${spec.max} ${spec.unit}`);
                 const wire = spec.scale ? Math.round(v * spec.scale) : v;
                 (model.flat[g.mod] ||= {})[spec.id] = wire;
                 job(`p#${g.mod}#${spec.id}`, () => buildSetParam(g.mod, spec.id, wire));
@@ -822,7 +872,8 @@ function createCli(io, opts = {}) {
         const key = rest[rest.length - 1];
         if (g.kind === 'sys') return model.sys[SYS_PARAMS[rest[0]].key];
         if (rest.length === 1 && key === 'enable') return enabledOf(g);
-        if (g.kind === 'flat') return flatValue(g, g.params[key]);
+        if (rest.length === 1 && key === 'filter') return filterOf(g);
+        if (g.kind === 'flat') return flatValue(g, flatSpec(g, rest));
         const at = eqOf(name, g, rest);
         if (at) {
             const eq = model.eq[at.key], [what, field = 'enabled'] = at.rest;
@@ -843,7 +894,7 @@ function createCli(io, opts = {}) {
     // ── Effect graph ───────────────────────────────────────────────────────
 
     const GRAPH_USAGE = 'graph add <block> [before <block>]   graph move <block> before <block>   graph remove <block>   ' +
-                        'graph connect <a> <b>   graph cut <a> <b>   graph apply | revert | factory';
+                        'graph connect <a> <b>   graph cut <a> <b>   graph name <block> [<text>]   graph apply | revert | factory';
 
     /** What the blocks of the graph in use need, the largest first. */
     function showLoad() {
@@ -889,6 +940,10 @@ function createCli(io, opts = {}) {
                 if (names.length === 3 && names[1] !== 'before') fail(`usage: ${GRAPH_USAGE}`);
                 if (word === 'add') edit = (g) => print(`added: ${graphCore.add(g, names[0], names[2], model.graph)}`);
                 else                edit = (g) => graphCore.move(g, names[0], names[2]);
+                break;
+            case 'name':                                        // as it was typed, in quotation marks or not
+                if (!names.length) count(1);
+                edit = (g) => graphCore.setLabel(g, names[0], args.slice(1).join(' ').replace(/^"(.*)"$/, '$1'));
                 break;
             case 'revert': count(0); draft = null; return showGraph();
             case 'factory':
@@ -959,6 +1014,7 @@ function createCli(io, opts = {}) {
         'graph                             show the effect graph, and what its blocks need',
         'graph add <block> [before <block>]    e.g. graph add eq before drc    (it gets its own name, eq3, and starts switched off)',
         'graph move <block> before <block>     graph remove <block>     graph connect|cut <a> <b>',
+        'graph name <block> [<text>]       what you call it    e.g. graph name eq3 Front speakers',
         'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
         'wifi on|off      sys defaults      reboot',
@@ -975,7 +1031,7 @@ function createCli(io, opts = {}) {
         if (name === 'graph') {
             HELP.filter(l => l.startsWith('graph')).forEach(l => print(l));
             if (model.graph) print('blocks to add: ' + graphCore.addNames(draft ? draft.graph : model.graph).join(' '), 'cli-dim');
-            print('sub source: graph connect <block> mono', 'cli-dim');
+            print('sub source: graph connect <block> mono     stereo sub: graph remove mono', 'cli-dim');
             return;
         }
         const g = allGroups()[name];
@@ -983,8 +1039,11 @@ function createCli(io, opts = {}) {
         print(`# ${g.title}`, 'cli-dim');
         const table = (prefix, params) => Object.entries(params).forEach(([k, s]) => print(`${prefix}.${k}   ${describe(s)}`));
         if (!g.locked && g.kind !== 'sys') print(`${name}.enable   on|off`);
-        if (g.kind === 'flat') table(name, g.params);
-        else if (g.kind === 'eq') { print(`${name}.pregain   ${describe(EQ_PREGAIN)}`); table(`${name}.b1..b${g.bands || NUM_BANDS}`, EQ_BAND_PARAMS); }
+        if (hasFilters(g)) print(`${name}.filter   ${describe(FILTER_PARAM)}`);
+        if (g.kind === 'flat') {
+            table(name, Object.fromEntries(Object.entries(g.params).filter(([, s]) => isSpec(s))));
+            if (g.params.k1) { table(`${name}.k1`, g.params.k1); table(`${name}.k2..k5`, g.params.k2); }
+        } else if (g.kind === 'eq') { print(`${name}.pregain   ${describe(EQ_PREGAIN)}`); table(`${name}.b1..b${g.bands || NUM_BANDS}`, EQ_BAND_PARAMS); }
         else if (EQ_SIDES[g.kind]) {
             const [a, b] = Object.keys(EQ_SIDES[g.kind]);
             if (g.kind === 'dyneq') table(name, DYNEQ_PARAMS);
@@ -1100,14 +1159,15 @@ function createCli(io, opts = {}) {
         else if (words[0].toLowerCase() === 'atcmd') list = [];
         else if (words[0].toLowerCase() === 'graph') {
             const g = draft ? draft.graph : model.graph;
-            if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'apply', 'revert', 'factory'];
+            if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'name', 'apply', 'revert', 'factory'];
+            else if (words.length > 3 && words[1] === 'name') list = [];
             else if (words.length === 4 && /^(add|move)$/.test(words[1])) list = ['before'];
             else list = !g ? [] : words.length === 3 && words[1] === 'add' ? graphCore.addNames(g) : graphCore.blockNames(g);
         } else {
             list = [];
             for (const [name, g] of Object.entries(allGroups())) {
                 list.push(name);
-                const add = (o, at = name) => Object.keys(o).forEach(k => list.push(`${at}.${k}`));
+                const add = (o, at = name) => Object.entries(o).forEach(([k, s]) => { list.push(`${at}.${k}`); if (!isSpec(s)) add(s, `${at}.${k}`); });
                 const addEq = (at) => { list.push(`${at}.pregain`); for (let i = 1; i <= (g.bands || NUM_BANDS); i++) list.push(`${at}.b${i}`); };
                 if (g.kind === 'flat') add(g.params);
                 else if (g.kind === 'eq') addEq(name);
@@ -1116,6 +1176,7 @@ function createCli(io, opts = {}) {
                 else if (g.kind === 'isf') add(ISF_PARAMS);
                 else add(SYS_PARAMS);
                 if (!g.locked && g.kind !== 'sys') list.push(`${name}.enable`);
+                if (hasFilters(g)) list.push(`${name}.filter`);
             }
         }
         return list.filter(c => c.startsWith(last));
@@ -1125,7 +1186,7 @@ function createCli(io, opts = {}) {
 }
 
 return { createCli, tables: { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS,
-                              NUM_BANDS, NUM_PRESETS, DUMP_FRAMES, flag } };
+                              FILTER_PARAM, hasFilters, NUM_BANDS, NUM_PRESETS, DUMP_FRAMES, flag } };
 })();
 
 export const createCli = cliModule.createCli;

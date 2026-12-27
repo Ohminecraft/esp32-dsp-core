@@ -88,7 +88,7 @@ static void test(bool dual) {
     pl->getEqDsp_1().enable();
     for (uint8_t id = 0x20; id < 0x22 + subs; id++) pl->getModuleById(id)->enable();
     pl->getModuleById(0x21)->setEnabled(false);
-    pl->setFixedSplit(5, 2);                                 // core 0: up to the exciter; sub: Dynamic Bass, Virtual Bass
+    pl->setFixedSplit(5, 1);                                 // core 0: up to the exciter; sub: Dynamic Bass
 
     std::map<int, Line> p = profile();
     bool all = true;

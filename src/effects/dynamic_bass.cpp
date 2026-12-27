@@ -82,6 +82,11 @@ void DynamicBass::setEnhanced(bool enhanced) {
     recalcFilters();
 }
 
+void DynamicBass::useFilterForm() {
+    for (Biquad* f : { &_flp1, &_fshelf, &_fenh, &_fextra, &_fsub }) f->setForm(_filterForm);
+    recalcFilters();
+}
+
 // Threshold setters
 void DynamicBass::setBoostFullThreshold(int32_t db_001) { _boostFullDb = db_001; updateThresholds(); }
 void DynamicBass::setNeutralThreshold  (int32_t db_001) { _neutralDb   = db_001; updateThresholds(); }

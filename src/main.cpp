@@ -294,7 +294,7 @@ void IRAM_ATTR audioTask(void* param) {
         uint32_t startUs = micros();
         const float* mainOut = g_pipeline.processFrame(g_audioBuf, sampleReadSize);
 #ifdef USING_SUB_OUT
-        // Sub out: mono tap taken after MM Param Gain + Pre EQ (inside processFrame) -> sub chain. Done BEFORE the blocking writes so
+        // Sub out: tap where the graph takes it from the main path (inside processFrame) -> sub chain. Done BEFORE the blocking writes so
         // main and sub are written back to back (aligned), and its CPU counts in the frame time below.
         // processSub() returns nullptr while the sub output is switched off (no CPU, no write).
         const float* subOut = g_pipeline.processSub(sampleReadSize);

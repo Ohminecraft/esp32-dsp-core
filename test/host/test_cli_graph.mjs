@@ -40,28 +40,30 @@ function connect({ filter = () => true, timeoutMs = 2000, slow = false } = {}) {
 const has = (out, ...parts) => parts.every(p => out.some(l => l.includes(p)));
 
 const { run, write, cli, close } = connect();
-const MAIN = 'main: in > [menu_gain] > [pre_eq] > pre_gain > comp > exciter > dynbass > vbass > dyneq > isf1 > eq1 > eq2 > lreq > drc > [post_gain] > out';
-const SUB = 'sub: pre_gain > mono > sub.dynbass > sub.vbass > sub.eq > sub.dyneq > isf2 > sub.drc > [sub] > out_sub';
+const MAIN = 'main: in > [menu_gain] > [pre_eq] > pre_gain > comp > exciter > dynbass > dyneq > isf1 > eq1 > eq2 > lreq > drc > [post_gain] > out';
+const SUB = 'sub: pre_gain > mono > sub.dynbass > sub.eq > sub.dyneq > isf2 > sub.drc > [sub] > out_sub';
 let o = await run('graph');
 check(has(o, MAIN, SUB) && !has(o, 'draft'), 'graph shows the factory graph', o);
 o = await run('graph connect eq1 mono');
 check(has(o, 'sub: eq1 > mono > sub.dynbass', 'draft'), 'connect: another sub source, as a draft', o);
 o = await run('graph revert'); check(has(o, MAIN, SUB) && !has(o, 'draft'), 'the draft changes nothing on the device', o);
 o = await run('graph connect eq1 mono', 'graph apply'); o = await run('graph'); check(has(o, 'sub: eq1 > mono') && !has(o, 'draft'), 'apply', o);
-o = await run('graph remove exciter', 'graph remove isf1', 'graph apply'); check(has(o, 'comp > dynbass > vbass > dyneq > eq1', 'not used: exciter, isf1', 'ok'), 'remove closes the gap', o);
+o = await run('graph remove exciter', 'graph remove isf1', 'graph apply'); check(has(o, 'comp > dynbass > dyneq > eq1', 'not used: exciter, isf1', 'ok'), 'remove closes the gap', o);
 o = await run('get exciter', 'get comp'); check(has(o, 'Exciter') && o.filter(l => l.includes('not in the effect graph')).length === 1, 'get: marks a block that is not in the graph', o);
 o = await run('graph add exciter before drc', 'graph apply', 'graph'); check(has(o, 'lreq > exciter > drc', 'not used: isf1', 'ok'), 'add in front of a block', o);
 
 o = await run('graph cut lreq exciter', 'graph apply'); check(has(o, 'main: (open) > exciter', 'exciter: nothing is connected to its input'), 'open input: refused by name', o);
 o = await run('graph revert'); check(has(o, 'lreq > exciter > drc') && !has(o, 'draft:'), 'revert', o);
 o = await run('graph connect lreq comp', 'graph apply', 'graph revert'); check(has(o, 'refused the graph', ': loop'), 'loop refused', o);
-o = await run('graph connect eq2 sub.eq', 'graph apply', 'graph'); check(has(o, 'ok', 'sub: eq2 > sub.eq > sub.dyneq', 'not used: isf1, sub.dynbass, sub.vbass, mono'), 'sub straight from a stereo block', o);
+o = await run('graph connect eq2 sub.eq', 'graph apply', 'graph'); check(has(o, 'ok', 'sub: eq2 > sub.eq > sub.dyneq', 'not used: isf1, sub.dynbass, mono'), 'sub straight from a stereo block', o);
+o = await run('graph add mono before sub.eq', 'graph apply', 'graph'); check(has(o, 'ok', 'sub: eq2 > mono2 > sub.eq'), 'and with a mono block again', o);
+o = await run('graph remove mono2', 'graph apply', 'graph'); check(has(o, 'ok', 'sub: eq2 > sub.eq') && !has(o, 'draft:', 'nothing'), 'taken out: the device leaves the drawing as it is', o);
 o = await run('graph remove pre_eq'); check(has(o, 'pre_eq is fixed'), 'fixed block stays', o);
 o = await run('graph add eq1'); check(has(o, 'eq1 is in the graph already') && !has(o, 'draft'), 'no second copy of a block', o);
 o = await run('graph connect foo drc', 'graph connect out drc', 'graph connect eq1 in', 'graph cut eq1 comp', 'graph bla');
 check(o.length >= 5 && !has(o, 'draft') && !has(o, 'internal error'), 'wrong lines are refused', o);
 
-o = await run('graph remove vbass'); write(CMD.SET_GRAPH, MODULE.SYSTEM); o = await run('graph');
+o = await run('graph remove dynbass'); write(CMD.SET_GRAPH, MODULE.SYSTEM); o = await run('graph');
 check(has(o, MAIN, SUB, 'draft was dropped'), 'graph changed elsewhere (preset): the draft is dropped', o);
 o = await run('graph move drc before comp', 'graph apply', 'graph'); check(has(o, 'pre_gain > drc > comp', 'ok'), 'move', o);
 o = await run('graph remove drc', 'graph apply', 'graph factory'); check(has(o, MAIN, SUB, 'ok'), 'factory', o);
@@ -80,8 +82,8 @@ o = await run('graph move eq3 before comp', 'graph apply', 'get eq3'); check(has
 o = await run('graph remove eq3', 'graph add eq before comp', 'graph apply', 'get eq3'); check(has(o, 'pre_gain > eq3 > comp', 'disabled', 'all 10 bands off'), 'removed and a new one added: factory values', o);
 o = await run('graph remove eq2', 'graph add eq before comp', 'graph add eq before comp', 'graph add drc9 before sub', 'graph apply');
 check(has(o, 'eq3 > eq2 > eq4 > comp', 'sub.drc > drc9 > [sub]', 'ok'), 'an unused built-in block first; a number of your own', o);
-o = await run('graph add drc9', 'graph add eq0', 'graph add foo', 'graph add constructor', 'graph add gain7 behind drc', 'graph move eq3 comp', 'graph move in before drc', 'graph move eq3 before eq3');
-check(o.length >= 8 && has(o, 'unknown block "constructor"') && !has(o, 'draft') && !has(o, 'internal error'), 'wrong lines are refused', o);
+o = await run('graph add drc9', 'graph add eq0', 'graph add foo', 'graph add constructor', 'graph add vbass', 'graph add gain7 behind drc', 'graph move eq3 comp', 'graph move in before drc', 'graph move eq3 before eq3');
+check(o.length >= 9 && has(o, 'unknown block "constructor"', 'unknown block "vbass"') && !has(o, 'draft') && !has(o, 'internal error'), 'wrong lines are refused', o);
 
 // Preset with added blocks
 o = await run('set drc9 mode=2band fc1=300', 'set drc9.high.threshold -21', 'save 2', 'graph factory', 'get drc9'); check(has(o, 'preset 2 saved', 'unknown group "drc9"'), 'saved with added blocks', o);
@@ -97,7 +99,7 @@ const value = (spec) => {
 };
 const paths = (l) => {
     const m = l.match(/^(\S+(?:, \S+)*) {3}(\S.*)$/);
-    return !m || m[2].startsWith('(') ? [] : m[1].split(', ').map(p => [p.replace(/<full\|low\|mid\|high>/, 'mid').replace(/p1\.\.p10/, 'p1').replace(/b(\d)\.\.b\d+/, 'b2'), value(m[2])]);
+    return !m || m[2].startsWith('(') ? [] : m[1].split(', ').map(p => [p.replace(/<full\|low\|mid\|high>/, 'mid').replace(/p1\.\.p10/, 'p1').replace(/b(\d)\.\.b\d+/, 'b2').replace(/k2\.\.k5/, 'k5'), value(m[2])]);
 };
 async function everyParameter(name, title) {
     const all = (await run(`help ${name}`)).flatMap(paths);
@@ -109,14 +111,39 @@ async function everyParameter(name, title) {
     check(all.length >= 2 && !bad.length, `${title}: ${all.length} parameters`, bad);
 }
 await run('graph factory');
-const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', vbass: 'vbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2' };
+const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1' };
 o = await run(...Object.keys(TYPES).map(t => `graph add ${t} before drc`), 'graph apply');
 check(has(o, 'ok', 'lreq > ' + Object.values(TYPES).join(' > ') + ' > drc'), 'one of every type', o);
 for (const [t, name] of Object.entries(TYPES)) await everyParameter(name, `new ${t}`);
-for (const name of ['pre_gain', 'pre_eq', 'comp', 'exciter', 'dynbass', 'vbass', 'dyneq', 'isf1', 'eq2', 'lreq', 'eq_left', 'eq_right', 'drc', 'post_gain',
-                    'sub', 'sub.dynbass', 'sub.vbass', 'sub.eq', 'sub.dyneq', 'sub.isf', 'sub.drc']) await everyParameter(name, name);
+for (const name of ['pre_gain', 'pre_eq', 'comp', 'exciter', 'dynbass', 'dyneq', 'isf1', 'eq2', 'lreq', 'eq_left', 'eq_right', 'drc', 'post_gain',
+                    'sub', 'sub.dynbass', 'sub.eq', 'sub.dyneq', 'sub.isf', 'sub.drc']) await everyParameter(name, name);
 o = await run('set gain1 mono=off invert=on', 'get gain1'); check(has(o, 'gain1.mono = off', 'gain1.invert = on'), 'mono and invert are two parameters', o);
 o = await run('set lreq2.right.b3 gain=-4', 'get lreq2'); check(has(o, 'ok  lreq2.right.b3.gain = -4 dB', 'lreq2.right.b3  on ') && !o.some(l => l.startsWith('lreq2.left.b3')), 'left and right are apart', o);
+
+// Biquad or state-variable filters
+o = await run('set eq2.filter=biquad drc.filter=svf eq_left.filter=biquad eq_right.filter=svf', 'get eq2.filter', 'get drc', 'get lreq.filter');
+check(has(o, 'ok  eq2.filter = biquad', 'eq2.filter = biquad', 'drc.filter = svf', 'drc.mode = ', 'lreq.filter = svf'), 'filter: set and shown, the last word counts for the two sides of a block', o);
+o = await run('set comp.filter svf', 'set pre_gain.filter svf', 'get comp.filter', 'set eq2.filter df1', 'get comp', 'help comp', 'help sub');
+check(has(o, 'unknown parameter comp.filter', 'unknown parameter pre_gain.filter', 'expected biquad, svf, got "df1"') && !o.some(l => /filter = /.test(l)), 'filter: only where there are some', o);
+check(cli.complete('get eq2.f').join() === 'eq2.filter' && !cli.complete('get comp.f').length, 'filter: completion', [cli.complete('get eq2.f').join()]);
+
+// The curve of the Compander
+o = await run('disable comp', 'set comp threshold=-20 detector=peak', 'set comp.k2 off', 'set comp.k3 off', 'set comp.k2 level=-60 gain=-12 width=4', 'get comp', 'get comp.k1', 'get comp.k2.gain', 'get comp.k1.level');
+check(has(o, 'comp.k2 was off: turned on', 'ok  comp.k2.level = -60 dB', 'ok  comp.k2.width = 4 dB', 'comp.k2  level=-60 gain=-12 width=4', 'comp.k3  off', 'comp.detector = peak', 'comp.k2.gain = -12 dB', 'comp.k1.level = -20 dB')
+      && o.filter(l => /^comp\.k1  gain=\S+ width=\S+$/.test(l)).length === 2, 'compander: points of the curve', o);
+o = await run('set comp.k1 level=-24.5 gain=3', 'set comp.k2 off', 'set comp.k3 level=-10 off', 'get comp.k3', 'get comp.threshold');
+check(has(o, 'ok  comp.k1.level = -24.5 dB', 'ok  comp.k2.enabled = off', 'comp.k3  off', 'comp.threshold = -24.5 dB') && !has(o, 'turned on'), 'compander: the level of the first point is the threshold', o);
+o = await run('set comp.k6 on', 'set comp.k2 5', 'set comp.k1 on', 'set comp.k2.freq 3', 'get comp.k0', 'set comp.k2.level.x 3', 'set exciter.k2 on', 'get comp.constructor', 'set comp.attack 0.005');
+check(o.length === 9 && o.every(l => /unknown parameter|is outside 0\.01/.test(l)), 'compander: wrong lines are refused', o);
+check(cli.complete('get comp.k2.').join() === 'comp.k2.enabled,comp.k2.level,comp.k2.gain,comp.k2.width' && cli.complete('set comp.k').includes('comp.k5'), 'compander: completion', cli.complete('get comp.k2.'));
+
+// Names
+await run('graph factory');
+o = await run('graph name sub.eq "Loa siêu  trầm"', 'graph name drc Chống vỡ Loa'); check(has(o, 'names: sub.eq = Loa siêu trầm', 'names: drc = Chống vỡ Loa, sub.eq = Loa siêu trầm', 'draft'), 'name: shown with the graph', o);
+o = await run('graph apply', 'graph', 'get sub.eq', 'get sub.eq.pregain'); check(has(o, 'ok  graph in use', 'names: drc = Chống vỡ Loa', '# Sub EQ "Loa siêu trầm"') && !has(o, 'draft'), 'name: on the device', o);
+o = await run('graph name drc', 'graph apply'); check(o.some(l => l === 'names: sub.eq = Loa siêu trầm') && !has(o, 'drc ='), 'name: without a text it is gone', o);
+o = await run('graph name', 'graph name foo a', 'graph name in a'); check(has(o, 'usage: graph', 'unknown block "foo"', 'in keeps its name') && !has(o, 'draft', 'internal'), 'name: wrong lines are refused', o);
+check(cli.complete('graph n').join() === 'name' && cli.complete('graph name sub.e').join() === 'sub.eq' && !cli.complete('graph name sub.eq d').length, 'name: completion', [cli.complete('graph n').join()]);
 
 // More than the device can hold
 await run('graph factory');
@@ -169,6 +196,10 @@ o = await Promise.race([dead.run('get eq1'), new Promise(r => setTimeout(() => r
 check(has(o, 'no answer') && Date.now() - t1 < 1000, `gives up although lists of blocks come in (${Date.now() - t1} ms)`, o);
 clearInterval(polls);
 dead.close();
+
+const noSvf = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] === 0x40) });
+o = await noSvf.run('get eq1', 'set eq1.filter svf'); check(has(o, 'Parametric EQ 1', 'this firmware has no eq1.filter') && !o.some(l => /filter = /.test(l)), 'filter: older firmware has none', o);
+noSvf.close();
 
 const old = connect({ filter: (f) => f.cmd !== CMD.REPORT_GRAPH });
 o = await old.run('graph', 'get eq1'); check(has(o, 'no effect graph', 'Parametric EQ 1'), 'older firmware: graph refused, the rest works', o);

@@ -119,10 +119,24 @@ public:
     /** What kind of block this is (BlockType). Each effect also has it as the constant BLOCK_TYPE. */
     virtual uint8_t getBlockType() const { return 0; }
 
+    /** Form its filters are calculated in (FilterForm). The curve stays the same and a change is not heard; only between
+     *  blocks, as it designs all filters again. Kept by init(). Blocks without filters: always FILTER_BIQUAD. */
+    virtual bool hasFilters() const { return false; }
+    uint8_t filterForm() const { return _filterForm; }
+    void setFilterForm(uint8_t form) {
+        if (!hasFilters() || form == _filterForm) return;
+        _filterForm = form;
+        useFilterForm();
+    }
+
     DspModule* nextBlock = nullptr;     // list of blocks the user added (DspPipeline)
 
 protected:
+    /** Hand _filterForm to every Biquad (setForm) and design those in use again. */
+    virtual void useFilterForm() {}
+
     std::atomic<bool> _enabled = false;     // Default: disabled
+    uint8_t _filterForm  = FILTER_BIQUAD;
     int32_t _sampleRate  = DSP_SAMPLE_RATE_DEFAULT;
     int32_t _numChannels = DSP_NUM_CHANNELS;
 };

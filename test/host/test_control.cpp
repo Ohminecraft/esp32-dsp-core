@@ -50,7 +50,7 @@ struct Twin { uint8_t type, builtin; const char* name; };
 static const Twin TWINS[] = {
     { BLOCK_VOLUME, MODULE_ID_PRE_GAIN, "volume" },             { BLOCK_EQ, MODULE_ID_EQ_DSP_1, "EQ" },
     { BLOCK_COMPANDER, MODULE_ID_COMPANDER, "compander" },      { BLOCK_EXCITER, MODULE_ID_EXCITER, "exciter" },
-    { BLOCK_DYNAMIC_BASS, MODULE_ID_DYNAMIC_BASS, "dynamic bass" }, { BLOCK_VIRTUAL_BASS, MODULE_ID_VIRTUAL_BASS, "virtual bass" },
+    { BLOCK_DYNAMIC_BASS, MODULE_ID_DYNAMIC_BASS, "dynamic bass" },
     { BLOCK_DYNAMIC_EQ, MODULE_ID_DYNAMIC_EQ, "dynamic EQ" },   { BLOCK_ISF, MODULE_ID_ISF_2, "ISF" },
     { BLOCK_LEFTRIGHT_EQ, MODULE_ID_LEFTRIGHT_EQ, "left/right EQ" }, { BLOCK_DRC, MODULE_ID_DRC, "DRC" },
 };
@@ -63,7 +63,7 @@ static void twins() {
     const Frames dump = send(CMD_GET_ALL_STATE);
     int told = 0;
     for (const Twin& t : TWINS) if (about(answer, added(t)).size() && about(answer, added(t)) == about(dump, added(t))) told++;
-    check(told == 10, "the answer brings the values of the new blocks", told);
+    check(told == 9, "the answer brings the values of the new blocks", told);
     check(about(answer, MODULE_ID_EQ_DSP_1).empty() && about(answer, MODULE_ID_DRC).empty(), "but not those of the others");
 
     for (const Twin& t : TWINS) {
@@ -89,6 +89,68 @@ static void twins() {
     check(inv.size() == 4 && inv[3].data == Bytes{ 3 } + f32({ 1 }) && !pl->getPreGain().isInverted(), "polarity of an added volume");
 }
 
+// ── Biquad or state-variable form of the filters ──
+static void forms() {
+    int right = 0, bad = 0, others = 0;
+    for (const Twin& t : TWINS) for (uint8_t id : { t.builtin, added(t) }) {
+        const bool has = t.type != BLOCK_VOLUME && t.type != BLOCK_COMPANDER;
+        const auto set = [&](float v) { return ackOf(send(CMD_SET_PARAM, id, Bytes{ PARAM_FILTER_FORM } + f32({ v }))); };
+        const Frames before = about(send(CMD_GET_ALL_STATE), id);
+        const Bytes svf = set(1); const Frames after = about(send(CMD_GET_ALL_STATE), id);
+        for (float v : { 2.0f, -1.0f, 0.5f, NAN }) bad += set(v) == Bytes{ 1 } && about(send(CMD_GET_ALL_STATE), id) == after;
+        const Bytes biquad = set(0); const Frames again = about(send(CMD_GET_ALL_STATE), id);
+        if (!has) { right += svf == Bytes{ 1 } && biquad == Bytes{ 1 } && after == before && again == before; continue; }
+        // The last thing that is told about the block; the ISF moves on by itself
+        right += svf == Bytes{ 0 } && biquad == Bytes{ 0 } && before.back().data == Bytes{ PARAM_FILTER_FORM } + f32({ 0 }) && after.back().data == Bytes{ PARAM_FILTER_FORM } + f32({ 1 }) && again == before;
+        others += Frames(before.begin(), before.end() - 1) == Frames(after.begin(), after.end() - 1);
+    }
+    check(right == 18 && others == 14, "form of the filters: set and reported by every block that has some", right);
+    check(bad == 72, "form of the filters: other values are refused", bad);
+    check(ackOf(send(CMD_SET_PARAM, MODULE_ID_MMPARAM_GAIN, Bytes{ PARAM_FILTER_FORM } + f32({ 1 }))) == Bytes{ 1 }, "form of the filters: not for MM Param Gain");
+}
+
+// ── Bass Enhancer: there is no built-in one to compare with ──
+static void bassEnhancer() {
+    const uint8_t id = 0x51;
+    edit([](DspGraph& g) { insert(g, id, BLOCK_BASS_ENHANCER, MODULE_ID_EQ_DSP_2); });
+    const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float x; memcpy(&x, &f.data[1], 4); if (f.cmd != CMD_SET_PARAM || f.data[0] != (v.size() < 6 ? v.size() : PARAM_FILTER_FORM)) return std::vector<float>{}; v.push_back(x); } return v; };
+    check(told() == std::vector<float>{ 50, 100, 100, 100, 200, 50, 0 }, "bass enhancer: a new one, as it is reported", (int)told().size());
+    int taken = 0; const float to[] = { 72, 140, 45, 60, 120, 35 };
+    for (uint8_t p = 0; p < 6; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
+    check(taken == 6 && told() == std::vector<float>{ 72, 140, 45, 60, 120, 35, 0 }, "bass enhancer: every parameter", taken);
+    for (uint8_t p = 0; p < 6; p++) param(id, p, 9999);
+    check(told() == std::vector<float>{ 100, 400, 200, 100, 500, 100, 0 }, "bass enhancer: the largest values");
+    for (uint8_t p = 0; p < 6; p++) param(id, p, -9999);
+    check(told() == std::vector<float>{ 0, 40, 20, 0, 40, 0, 0 }, "bass enhancer: the smallest values");
+    send(CMD_SET_GRAPH);
+}
+
+// ── The rest of the Compander: the times of the level and the gain, and the points of its curve ──
+static void curve() {
+    struct Value { uint8_t id; float set, is; };
+    static const Value ALL[] = {
+        { 0, -42.5f, -42.5f }, { 3, 0.25f, 0.25f }, { 4, 33.5f, 33.5f }, { PARAM_COMP_RMS, 1, 1 }, { PARAM_COMP_AVERAGE, 12.5f, 12.5f }, { PARAM_COMP_GAIN_ATTACK, 0.5f, 0.5f },
+        { PARAM_COMP_GAIN_RELEASE, 4999, 4999 }, { PARAM_COMP_MAKEUP, 7.25f, 7.25f }, { 0x22, -3, -3 }, { 0x23, 6, 6 }, { 0x24, 1, 1 }, { 0x25, -61, -61 }, { 0x26, -9.5f, -9.5f }, { 0x27, 2, 2 },
+        { 0x28, 0, 0 }, { 0x29, -12, -12 }, { 0x2A, 4, 4 }, { 0x2B, 1.5f, 1.5f }, { 0x2C, 1, 1 }, { 0x2D, -7, -7 }, { 0x2E, -8, -8 }, { 0x2F, 24, 24 },
+        { 0x30, 1, 1 }, { 0x31, -77, -77 }, { 0x32, -30, -30 }, { 0x33, 3, 3 },
+        { 3, NAN, 0.01f }, { PARAM_COMP_GAIN_ATTACK, -1, 0 }, { 0x27, -5, 0 }, { 0x2F, 1000, 48 },
+    };
+    int right = 0, refused = 0, n = 0;
+    for (uint8_t id : { (uint8_t)MODULE_ID_COMPANDER, added(TWINS[2]) }) {
+        for (const Value& v : ALL) {
+            const Bytes a = ackOf(send(CMD_SET_PARAM, id, Bytes{ v.id } + f32({ v.set })));
+            const Frames all = about(send(CMD_GET_ALL_STATE), id);
+            n++; right += a == Bytes{ 0 } && std::count(all.begin(), all.end(), Frame{ CMD_SET_PARAM, 0, Bytes{ v.id } + f32({ v.is }) }) == 1;
+        }
+        const Frames before = about(send(CMD_GET_ALL_STATE), id);
+        for (uint8_t p : { 0x20, 0x21 }) refused += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ 0 }))) == Bytes{ 1 };
+        refused += about(send(CMD_GET_ALL_STATE), id) == before && before.size() == 7 + 5 + 18;
+        resetBlock(*pl->getModuleById(id));
+    }
+    check(right == n, "compander: every parameter is set and reported", right);
+    check(refused == 6, "compander: the first point is always on, its level is parameter 0", refused);
+}
+
 // ── Commands without a target ──
 static void wrongTargets() {
     param(MODULE_ID_DYNAMIC_EQ, 0, 0);
@@ -105,7 +167,26 @@ static void wrongTargets() {
     no(CMD_SET_EQ_BAND, added(TWINS[6]), eqBand(0, 0, 100, 1, 1));                                          // dynamic EQ: which of its two?
     no(CMD_SET_PARAM, added(TWINS[1]), Bytes{ 0 } + f32({ 1 }));                                            // an EQ has bands only
     no(CMD_SET_PARAM, MODULE_ID_MMPARAM_GAIN, Bytes{ 0 } + f32({ -6 }));                                    // belongs to the TFT menu
+    for (uint8_t id : { 0x0F, 0x15 }) { no(CMD_ENABLE_MODULE, id, {}); no(CMD_SET_PARAM, id, Bytes{ 0 } + f32({ 90 })); }     // Virtual Bass of older firmware
     check(refused == n && about(send(CMD_GET_ALL_STATE), MODULE_ID_DYNAMIC_EQ) == before, "commands without a matching block: refused, nothing changed", refused);
+}
+
+// ── Switches as masks, from presets of older firmware: the bits of Virtual Bass do nothing ──
+static void masks() {
+    const uint16_t was = pl->getEnableMask();
+    pl->applyEnableMask(0xFFFF); const uint16_t all = pl->getEnableMask();
+    pl->applyEnableMask(0x4000); const uint16_t none = pl->getEnableMask();
+    pl->applyEnableMask(was);
+#ifdef USING_SUB_OUT
+    check(all == 0x3EFF && none == 0, "main enable mask: 13 blocks, bit 14 is not used", all);
+    const uint8_t sub = pl->getSubEnableMask();
+    pl->applySubEnableMask(0xFF); const uint8_t a = pl->getSubEnableMask();
+    pl->applySubEnableMask(0x20); const uint8_t n = pl->getSubEnableMask();
+    pl->applySubEnableMask(sub);
+    check(a == 0x5F && n == 0, "sub enable mask: 6 blocks, bit 5 is not used", a);
+#else
+    check(all == 0x3FFF && none == 0, "main enable mask: 14 blocks, bit 14 is not used", all);
+#endif
 }
 
 // ── List of blocks ──
@@ -127,7 +208,7 @@ static void blockList() {
     std::vector<uint8_t> want; for (int i = 0; i < g.nNodes; i++) if (g.node[i].kind < BLOCK_TYPES) want.push_back(g.node[i].id);
     bool ok = v.size() == want.size();
     for (size_t i = 0; ok && i < v.size(); i++) { const DspModule* m = pl->getModuleById(want[i]); ok = v[i].id == want[i] && m && v[i].type == m->getBlockType() && (v[i].flags & 1) == m->isEnabled(); }
-    check(ok && v.size() > 24, "list of blocks: every effect of the graph with its type and its switch", (int)v.size());
+    check(ok && v.size() > 20, "list of blocks: every effect of the graph with its type and its switch", (int)v.size());
     const Frames dump = send(CMD_GET_ALL_STATE);
     check(list(dump).size() == v.size(), "the state dump has it too");
 
@@ -146,12 +227,12 @@ static void blockList() {
     edit([&](DspGraph& g) { removeNode(g, eq); });
     check(!find(list(send(CMD_GET_BLOCKS)), eq) && ackOf(send(CMD_ENABLE_MODULE, eq)) == Bytes{ 1 }, "removed: gone from the list, commands are refused");
     const Frames back = edit([&](DspGraph& g) { insert(g, eq, BLOCK_EQ, MODULE_ID_EQ_DSP_2); });
-    check(find(list(back), eq) && about(back, eq).size() == MAX_EQ_BANDS, "the answer to a new graph has the list too");
+    check(find(list(back), eq) && about(back, eq).size() == MAX_EQ_BANDS + 1, "the answer to a new graph has the list too");
     // A built-in block that comes back has factory values: the app must hear about it
     band(MODULE_ID_EQ_DSP_1, 0, EQ_FILTER_TYPE_PEAKING, 440, 6, 1);
     edit([](DspGraph& g) { removeNode(g, MODULE_ID_EQ_DSP_1); });
     const Frames b = about(edit([](DspGraph& g) { insert(g, MODULE_ID_EQ_DSP_1, BLOCK_EQ, MODULE_ID_EQ_DSP_2); }), MODULE_ID_EQ_DSP_1);
-    check(b.size() == MAX_EQ_BANDS && b == about(send(CMD_GET_ALL_STATE), MODULE_ID_EQ_DSP_1) && pl->getEqDsp_1().getBandParams(0).gain == 0, "a built-in block that is put back is reported with its factory values");
+    check(b.size() == MAX_EQ_BANDS + 1 && b == about(send(CMD_GET_ALL_STATE), MODULE_ID_EQ_DSP_1) && pl->getEqDsp_1().getBandParams(0).gain == 0, "a built-in block that is put back is reported with its factory values");
     const Frames f = send(CMD_SET_GRAPH);
     check(ackOf(f) == Bytes{ 0 } && list(f).size() > 10 && !find(list(f), eq), "back to the factory graph: list of its blocks");
 }
@@ -163,6 +244,7 @@ static Bytes valueOf(DspModule* m) {
         case BLOCK_DYNAMIC_BASS: { auto& b = static_cast<DynamicBass&>(*m); return f32({ b.getEnergyDb(), b.getAlpha() }); }
         case BLOCK_DYNAMIC_EQ:   { auto& b = static_cast<DynamicEQ&>(*m); return f32({ b.getEnergyDb(), b.getAlphaLow(), b.getAlphaHigh() }); }
         case BLOCK_COMPANDER:    { auto& b = static_cast<Compander&>(*m); return f32({ b.getEnvLinear(), b.getGainDb() }); }
+        case BLOCK_BASS_ENHANCER: { auto& b = static_cast<BassEnhancer&>(*m); return f32({ b.getLevelDb(), b.getBoostDb() }); }
         case BLOCK_DRC:          { auto& b = static_cast<DRC&>(*m); return f32({ b.getBandGainDb(0), b.getBandGainDb(1), b.getBandGainDb(2), b.getBandGainDb(3) }); }
     }
     return {};
@@ -177,29 +259,31 @@ static void sound() {
     }
 }
 static void meters() {
-    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC } };
+    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC }, { BLOCK_BASS_ENHANCER, CMD_REPORT_BASSENH } };
+    static const int TYPES = sizeof(M) / sizeof(M[0]);
     resetBlock(pl->getPreGain()); param(MODULE_ID_PRE_GAIN, 1, 0);
     edit([](DspGraph& g) { for (auto& m : M) insert(g, 0x40 + m.type, m.type, MODULE_ID_EQ_DSP_2); });
+    param(0x40 + BLOCK_DRC, 0x20, -60);                     // whatever level the blocks before it leave
     int silent = 0, right = 0, unplugged = 0;
-    Bytes idle[4];
-    for (int i = 0; i < 4; i++) { silent += meter(0x40 + M[i].type).empty(); idle[i] = valueOf(pl->getModuleById(0x40 + M[i].type)); }
+    Bytes idle[TYPES];
+    for (int i = 0; i < TYPES; i++) { silent += meter(0x40 + M[i].type).empty(); idle[i] = valueOf(pl->getModuleById(0x40 + M[i].type)); }
     for (auto& m : M) send(CMD_ENABLE_MODULE, 0x40 + m.type);
     sound();
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < TYPES; i++) {
         const uint8_t id = 0x40 + M[i].type; const Bytes v = valueOf(pl->getModuleById(id));
         right += v != idle[i] && meter(id) == Frames{ { M[i].cmd, id, v } };
     }
-    check(silent == 4 && right == 4, "meters of added blocks: only while they are on", right);
+    check(silent == TYPES && right == TYPES, "meters of added blocks: only while they are on", right);
     edit([](DspGraph& g) { for (auto& m : M) { removeNode(g, 0x40 + m.type); g.node[g.nNodes++] = { (uint8_t)(0x40 + m.type), m.type, 0, 0, 2 }; } });
     for (auto& m : M) unplugged += meter(0x40 + m.type).empty() && pl->getModuleById(0x40 + m.type)->isEnabled();
-    check(unplugged == 4 && meter(0x7F).empty() && meter(MODULE_ID_EXCITER).empty(), "no meter without a signal", unplugged);
+    check(unplugged == TYPES && meter(0x7F).empty() && meter(MODULE_ID_EXCITER).empty(), "no meter without a signal", unplugged);
 #ifdef USING_SUB_OUT
     edit([](DspGraph& g) { for (auto& m : M) { removeNode(g, 0x40 + m.type); insert(g, 0x40 + m.type, m.type, MODULE_ID_SUB_EQ); } });
     int off = 0, on = 0;
     for (auto& m : M) off += meter(0x40 + m.type).empty();
     send(CMD_ENABLE_MODULE, MODULE_ID_SUB_GAIN); sound();
     for (auto& m : M) on += meter(0x40 + m.type).size() == 1;
-    check(off == 4 && on == 4, "blocks on the way to the sub: meters only while the sub output is on", on);
+    check(off == TYPES && on == TYPES, "blocks on the way to the sub: meters only while the sub output is on", on);
     send(CMD_DISABLE_MODULE, MODULE_ID_SUB_GAIN);
 #endif
     const uint8_t isf = 0x50;
@@ -235,8 +319,12 @@ int main() {
     startDevice();
     presetHead();
     twins();
+    forms();
+    curve();
     wrongTargets();
+    masks();
     blockList();
     meters();
+    bassEnhancer();
     return fails ? 1 : 0;
 }

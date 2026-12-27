@@ -3,7 +3,8 @@
  * @brief Effect blocks created at run time, and the parameters of any effect block as bytes.
  *
  * Record of one block, little-endian, the unit presets are made of:
- *   [id][type][flags, bit 0 = enabled][length of the head][number of items][length of an item][head ...][items ...]
+ *   [id][type][flags][length of the head][number of items][length of an item][head ...][items ...]
+ * Flags: bit 0 = enabled, bit 1 = FilterForm of its filters.
  * Items are what an effect has several of: EQ bands, DRC bands, ISF presets. A new parameter goes to the end of the head or
  * of the item, so records stay readable in both directions: what the reader does not know is skipped, what the record does
  * not have gets a neutral value, never a leftover of the settings before.

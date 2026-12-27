@@ -118,6 +118,11 @@ public:
     int   getActiveB()        const { return _activeB; }
     float getLookaheadMs()    const { return _lookaheadMs; }
 
+    bool  hasFilters() const override { return true; }
+
+protected:
+    void  useFilterForm() override;
+
 private:
     uint8_t   _moduleId    = 0x0B;
     uint8_t   _numPresets  = 0;

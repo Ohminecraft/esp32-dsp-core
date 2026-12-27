@@ -109,6 +109,22 @@ static void commands() {
     setOrder(false, Bytes(other.begin() + 5, other.end() - 1));
     check(ack() == Bytes{ 1 } && same(now(), d), "chain order refused: it would drop the drawing");
 
+    // Names
+    const uint32_t version = pl->getChainOrderVersion();
+    DspGraph named = d; setName(named, MODULE_ID_DRC, "Loa si\xC3\xAAu tr\xE1\xBA\xA7m"); setName(named, MODULE_ID_EQ_DSP_1, "b");
+    check(sendGraph(named) && same(reported(), named) && !pl->graphBusy() && pl->getChainOrderVersion() == version, "names: taken over and reported, the sound goes on");
+    check(sendGraph(d) && same(reported(), d) && !pl->graphBusy(), "names: gone again");
+    named = factory; setName(named, MODULE_ID_DRC, "Bass"); sendGraph(named); idle();
+    setOrder(false, Bytes(other.begin() + 5, other.end() - 1));
+    check(ack() == Bytes{ 0 } && now().namesSize == 6 && !memcmp(now().names, named.names, 6) && idle(), "names: a chain order from an older app keeps them");
+    sendGraph(d); idle();
+
+    // A drawing from an app that still has Virtual Bass
+    DspGraph older = d; insert(older, 0x0F, 6, MODULE_ID_DYNAMIC_EQ); insert(older, 0x20, 6, MODULE_ID_DRC);
+    check(sendGraph(older) && !graphFindNode(now(), 0x0F) && !graphFindNode(now(), 0x20) && now().nNodes == d.nNodes && now().nWires == d.nWires && same(reported(), now()) && idle(),
+          "virtual bass in a drawing: taken without it, and the app hears about it");
+    sendGraph(d); idle();
+
     // Refused graphs
     DspGraph bad = d; for (int i = 0; i < bad.nWires; i++) if (bad.wire[i].dst == MODULE_ID_DRC) { bad.wire[i] = bad.wire[--bad.nWires]; bad.wire[bad.nWires] = {}; break; }
     check(!sendGraph(bad) && ack() == (Bytes{ 1, GRAPH_ERR_OPEN_INPUT, MODULE_ID_DRC }) && same(now(), d), "open input: refused with the block, nothing changed");
@@ -158,9 +174,9 @@ static void busy(bool controlDraws, int changes) {
                 const DspGraph old = g;
                 if (graphFindNode(g, id)) removeNode(g, id);
 #ifdef USING_SUB_OUT
-                if (r.pick(3)) insert(g, id, 1 + r.pick(BLOCK_TYPES - 1), r.pick(3) ? MODULE_ID_DRC : MODULE_ID_SUB_EQ);
+                if (r.pick(3)) insert(g, id, TYPES[r.pick(sizeof(TYPES))], r.pick(3) ? MODULE_ID_DRC : MODULE_ID_SUB_EQ);
 #else
-                if (r.pick(3)) insert(g, id, 1 + r.pick(BLOCK_TYPES - 1), MODULE_ID_DRC);
+                if (r.pick(3)) insert(g, id, TYPES[r.pick(sizeof(TYPES))], MODULE_ID_DRC);
 #endif
                 if (sendGraph(g, 99, controlDraws)) graphs++; else { refused++; g = old; }
                 rest(controlDraws);
@@ -210,7 +226,7 @@ static void rateChange(int changes) {
     q.stallUs = 2000;                                       // parked: the queue notices after 2 ms, not after 100
     Rng r{ 3 };
     DspGraph g; pl->factoryGraph(g);
-    for (uint8_t id = 0x20; id < 0x28; id++) insert(g, id, 1 + r.pick(BLOCK_TYPES - 1), MODULE_ID_DRC);
+    for (uint8_t id = 0x20; id < 0x28; id++) insert(g, id, TYPES[r.pick(sizeof(TYPES))], MODULE_ID_DRC);
     sendGraph(g); pl->serviceGraph(true); pl->freeRetired();
     send(CMD_SAVE_PRESET, MODULE_ID_SYSTEM, { 1 }); send(CMD_LOAD_PRESET, MODULE_ID_SYSTEM, { 1 });
     const size_t blocks = g_heap.blocks;

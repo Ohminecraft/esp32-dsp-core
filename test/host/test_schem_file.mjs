@@ -3,7 +3,7 @@
 //   node test_schem_file.mjs <cli_device.exe>
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { CMD, MODULE, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildSetIsfPreset, buildSetIsfConfig,
+import { CMD, MODULE, PARAM_FILTER_FORM, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildSetIsfPreset, buildSetIsfConfig,
          buildSetIsfBandParams, buildEnableModule, buildDisableModule, buildGetAllState, buildLoadPreset, leToFloat } from '../../dsp-control-app/js/protocol.js';
 import { graphCore } from '../../dsp-control-app/js/graph-core.js';
 import { blockModel } from '../../dsp-control-app/js/block-model.js';
@@ -72,10 +72,11 @@ function scramble(n) {
         [TYPE.LEFTRIGHT_EQ]: () => [0, 0x80].flatMap(side => { const g = real(-20, 20); return ten.map(b => buildSetEqBand(id, b | side, g, ...band())); }),
         [TYPE.DYNAMIC_EQ]: () => [buildSetDynEqThresholds(real(-60, -40), real(-39, -20), real(-19, 0), whole(1, 2000), whole(1, 2000), real(0, 10), id),
                                   ...[false, true].flatMap(high => { const g = real(-20, 20); return ten.map(b => buildSetDynEqBand(high, b, g, ...band(), id)); })],
-        [TYPE.COMPANDER]: () => [p(0, real(-60, 0)), p(1, whole(10, 1000)), p(2, whole(100, 1000)), p(3, whole(1, 2000)), p(4, whole(1, 2000)), p(5, real(0.01, 7.99)), p(6, real(0, 10))],
+        [TYPE.COMPANDER]: () => [p(0, real(-60, 0)), p(1, whole(10, 1000)), p(2, whole(100, 1000)), p(3, real(0.01, 5000)), p(4, real(0.01, 5000)), p(5, real(0.01, 7.99)), p(6, real(0, 10)),
+                                 p(0x10, coin()), p(0x11, real(0.01, 5000)), p(0x12, coin() * real(0, 5000)), p(0x13, coin() * real(0, 5000)), p(0x14, real(-24, 24)),
+                                 ...[0, 1, 2, 3, 4].flatMap(k => [[0, coin()], [1, real(-90, 0)], [2, real(-60, 24)], [3, real(0, 24)]].slice(k ? 0 : 2).map(([i, v]) => p(0x20 + 4 * k + i, v)))],
         [TYPE.EXCITER]: () => [p(0, whole(300, 10000)), p(1, whole(0, 100)), p(2, whole(0, 100))],
         [TYPE.DYNAMIC_BASS]: () => [p(0, whole(30, 300)), p(1, real(0, 24)), p(2, coin()), p(3, real(-60, 0)), p(4, real(-60, 0)), p(5, real(-60, 0)), p(6, whole(1, 2000)), p(7, whole(1, 2000)), p(8, real(0, 10))],
-        [TYPE.VIRTUAL_BASS]: () => [p(0, whole(40, 250)), p(1, whole(0, 100)), p(2, real(-12, 12)), p(3, whole(0, 100)), p(4, coin() * whole(20, 200))],
         [TYPE.ISF]: () => {
             const count = whole(1, 10);
             return [...ten.slice(0, count).flatMap(i => [buildSetIsfPreset(id, i, { thresholdDb: real(-96, 0), pregainDb: real(-20, 20) }),
@@ -86,6 +87,7 @@ function scramble(n) {
                            ...[0, 1, 2, 3].flatMap(b => [real(-90, 0), whole(100, 10000), whole(1, 2000), whole(1, 2000), real(-72, 18), real(0, 10)].map((v, i) => p(0x20 + 8 * b + i, v))), p(0, whole(0, 2))]
     }[n.kind] ?? plain)();
     const always = [MODULE.PRE_GAIN, MODULE.PRE_EQ, MODULE.POST_GAIN].includes(id);         // on
+    if (n.kind < graphCore.KIND.IN && n.kind !== TYPE.VOLUME && n.kind !== TYPE.COMPANDER) frames.splice(whole(0, frames.length), 0, p(PARAM_FILTER_FORM, coin()));
     return id === MODULE.MMPARAMGAIN ? [] : always ? frames : [...frames, coin() ? buildEnableModule(id) : buildDisableModule(id)];
 }
 const ALL = graphCore.addNames(schemCore.factory(true)).filter(name => name !== 'mono');     // every type
@@ -99,19 +101,34 @@ await c.request(buildLoadPreset(0));                    // an empty slot: factor
 
 // ── What is in the file ──
 let text = await c.write(), f = JSON.parse(text);
-check(f.format === 'esp32-dsp-core schematic' && f.version === 1 && Object.keys(f).join() === 'format,version,blocks,wires', 'says what it is', Object.keys(f));
-check(Object.keys(f.blocks).join() === graphCore.blockNames(c.graph()).join() && f.wires.length === 24 && f.wires[0].from === 'in' && f.wires[0].to === 'menu_gain',
+check(f.format === 'esp32-dsp-core schematic' && f.version === 2 && Object.keys(f).join() === 'format,version,blocks,wires', 'says what it is', Object.keys(f));
+check(Object.keys(f.blocks).join() === graphCore.blockNames(c.graph()).join() && f.wires.length === 22 && f.wires[0].from === 'in' && f.wires[0].to === 'menu_gain',
       'blocks and wires by the names of the CLI, in their order', [Object.keys(f.blocks), f.wires]);
 check(JSON.stringify(f.blocks.in) === '{"x":0,"y":0}' && f.blocks.comp.x === 30 && f.blocks.comp.y === 4, 'places; a block without settings has nothing else', [f.blocks.in, f.blocks.comp]);
-check(JSON.stringify(f.blocks.comp.settings) === '{"enable":false,"threshold":-20,"ratio_below":1,"ratio_above":4,"attack":10,"release":200,"pregain":1,"lookahead":0}', 'plain parameters, in real units', f.blocks.comp.settings);
-check(JSON.stringify(f.blocks.eq1.settings) === '{"enable":false,"pregain":0}', 'bands that were never touched are left out', f.blocks.eq1.settings);
+check(JSON.stringify(f.blocks.comp.settings) === '{"enable":false,"threshold":-20,"ratio_below":1,"ratio_above":4,"attack":10,"release":200,"pregain":1,"lookahead":0,"detector":"peak","average":100,"gain_attack":0,"gain_release":0,"makeup":0}', 'plain parameters, in real units, and no point of the curve that was never touched', f.blocks.comp.settings);
+check(JSON.stringify(f.blocks.eq1.settings) === '{"enable":false,"filter":"biquad","pregain":0}', 'bands that were never touched are left out', f.blocks.eq1.settings);
 check(JSON.stringify(f.blocks['sub.eq'].settings.b2) === '{"enabled":true,"type":"lp","freq":80,"gain":0,"q":1.306}' && text.includes('"b2": { "enabled": true, "type": "lp", "freq": 80, "gain": 0, "q": 1.306 }'),
       'a band stands on one line, with a number no longer than needed', f.blocks['sub.eq'].settings);
 check(!('settings' in f.blocks.menu_gain) && !('enable' in f.blocks.pre_eq.settings) && !('mute' in f.blocks.pre_gain.settings) && !('mute' in f.blocks.post_gain.settings) && 'mute' in f.blocks.sub.settings,
       'not in it: what a preset does not keep either', [f.blocks.menu_gain, f.blocks.pre_gain, f.blocks.sub]);
-check(Object.keys(f.blocks.isf1.settings).join() === 'enable,rms,slew,lookahead,p1,p2,p3,p4,p5' && !JSON.stringify(f.blocks.isf1).includes('override'), 'ISF: the presets that are used, no override', f.blocks.isf1.settings);
-check(Object.keys(f.blocks.drc.settings).join() === 'enable,mode,xover,fc1,fc2,q_lp,q_hp,full,band1,band2,band3', 'DRC: the bands of all modes', f.blocks.drc.settings);
-check(Object.keys(f.blocks.dyneq.settings).slice(-2).join() === 'low,high' && Object.keys(f.blocks.lreq.settings).join() === 'enable,left,right', 'blocks with two EQs', [f.blocks.dyneq, f.blocks.lreq]);
+check(Object.keys(f.blocks.isf1.settings).join() === 'enable,filter,rms,slew,lookahead,p1,p2,p3,p4,p5' && !JSON.stringify(f.blocks.isf1).includes('override'), 'ISF: the presets that are used, no override', f.blocks.isf1.settings);
+check(Object.keys(f.blocks.drc.settings).join() === 'enable,filter,mode,xover,fc1,fc2,q_lp,q_hp,full,band1,band2,band3', 'DRC: the bands of all modes', f.blocks.drc.settings);
+check(Object.keys(f.blocks.dyneq.settings).slice(-2).join() === 'low,high' && Object.keys(f.blocks.lreq.settings).join() === 'enable,filter,left,right', 'blocks with two EQs', [f.blocks.dyneq, f.blocks.lreq]);
+check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.settings)).map(([name]) => name).join() === 'pre_gain,comp,post_gain,sub', 'the form of the filters, where there are some',
+      Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.settings)).map(([name]) => name));
+
+// ── Names ──
+{
+    await c.use(g => graphCore.setLabel(g, 'sub.eq', 'Loa siêu trầm "2"'));
+    const text = await c.write(), r = schemFile.read(text, schemCore.factory(true));
+    check(JSON.parse(text).blocks['sub.eq'].name === 'Loa siêu trầm "2"' && !('name' in JSON.parse(text).blocks.drc), 'what the user calls a block', JSON.parse(text).blocks['sub.eq'].name);
+    check(graphCore.same(r.graph, c.graph()) && !r.notes.length, 'and back', r.notes);
+    const named = (name) => { const f = JSON.parse(text); f.blocks['sub.eq'].name = name; return schemFile.read(JSON.stringify(f), c.graph()); };
+    check(/sub\.eq\.name: a text expected/.test(throws(() => named(3))) && /text expected/.test(throws(() => named(null))), 'refused: a name that is no text');
+    const cut = named('x'.repeat(40)); check(cut.notes.join() === `sub.eq.name: too long, "${'x'.repeat(32)}" is used` && !named('').notes.length && graphCore.same(named('').graph, schemCore.factory(true)), 'a name that is too long is cut, and that is said', cut.notes);
+    const port = JSON.parse(text); port.blocks.in.name = 'a'; check(schemFile.read(JSON.stringify(port), c.graph()).notes.join() === 'in: it keeps its name, "a" was left out', 'IN has none');
+    await c.request(buildLoadPreset(0));
+}
 
 // ── Does a block keep the highs from the sub? ──
 {
@@ -176,7 +193,7 @@ text = await c.write();
     const small = schemCore.factory(false);
 
     let bad = all([[/no schematic/, ''], [/no schematic/, 'hello'], [/no schematic/, '[]'], [/no schematic/, 'null'], [/no schematic/, '3'], [/no schematic/, '{}'], [/no schematic/, text.slice(0, -20)],
-        [/no schematic/, f => { f.format = 'other'; }], [/later version/, f => { f.version = 2; }], [/version/, f => { delete f.version; }], [/version/, f => { f.version = '1'; }],
+        [/no schematic/, f => { f.format = 'other'; }], [/later version/, f => { f.version = 3; }], [/version/, f => { delete f.version; }], [/version/, f => { f.version = '1'; }],
         [/too large/, ' '.repeat(2 ** 20) + text]]);
     check(!bad.length, 'refused: another file, a damaged one, one of a later version', bad);
 
@@ -204,15 +221,16 @@ text = await c.write();
         [/isf1\.p3 is missing/, f => { delete f.blocks.isf1.settings.p3; }], [/isf1\.p1\.b2\.q: a number/, set('isf1', 'p1', 'b2', 'q')('1')], [/dyneq: low_thr, normal_thr and high_thr/, set('dyneq', 'low_thr')(-10)]]);
     check(!bad.length, 'refused: values of another kind, and where', bad);
 
-    let r = read(f => { set('comp', 'threshold')(-200)(f); set('comp', 'attack')(12.6)(f); set('vbass', 'fund_cut')(7)(f); set('eq1', 'b11')({})(f); set('comp', 'knee')(3)(f); f.blocks.comp.colour = 'red'; f.blocks.in.settings = {}; f.author = 'me'; f.wires[0].gain = 2; f.blocks.eq1.x = 999; f.blocks.eq1.y = -3.4; });
+    let r = read(f => { set('comp', 'threshold')(-200)(f); set('comp', 'attack')(12.6)(f); set('exciter', 'cutoff')(300.6)(f); set('eq1', 'b11')({})(f); set('comp', 'knee')(3)(f); f.blocks.comp.colour = 'red'; f.blocks.in.settings = {}; f.author = 'me'; f.wires[0].gain = 2; f.blocks.eq1.x = 999; f.blocks.eq1.y = -3.4; });
     const s = (name) => r.settings[base.nodes.find(n => nameOf(base, n.id) === name).id], node = (name) => r.graph.nodes.find(n => name === nameOf(r.graph, n.id));
-    check(s('comp').threshold === -60 && s('comp').attack === 13 && s('vbass').fund_cut === 20 && node('eq1').x === 255 && node('eq1').y === 0, 'numbers outside the range are limited', [s('comp'), s('vbass'), node('eq1')]);
-    check(r.notes.length === 8 && ['file: unknown "author"', 'comp: unknown "colour"', 'comp: unknown "knee"', 'eq1: unknown "b11"', 'comp.threshold: -200 is not possible, -60 is used', 'vbass.fund_cut: 7 is not possible, 20 is used', 'in: it has no settings', 'wire 1: unknown "gain"'].every(t => r.notes.some(n => n.startsWith(t))),
+    check(s('comp').threshold === -90 && Math.abs(s('comp').attack - 12.6) < 1e-6 && s('exciter').cutoff === 301 && node('eq1').x === 255 && node('eq1').y === 0, 'numbers outside the range are limited', [s('comp'), node('eq1')]);
+    check(r.notes.length === 7 && ['file: unknown "author"', 'comp: unknown "colour"', 'comp: unknown "knee"', 'eq1: unknown "b11"', 'comp.threshold: -200 is not possible, -90 is used', 'in: it has no settings', 'wire 1: unknown "gain"'].every(t => r.notes.some(n => n.startsWith(t))),
           'and that is said, like everything that is left out', r.notes);
 
-    r = read(f => { f.blocks.eq1.settings = { b2: { enabled: true, freq: 50 } }; f.blocks.isf1.settings = { p1: { b1: { enabled: true } }, p2: {} }; f.blocks.comp.settings = { attack: 7 }; delete f.blocks.exciter.settings; });
-    check(JSON.stringify(s('comp')) === '{"attack":7}' && s('exciter') === undefined && !('pregain' in s('eq1')) && !('rms' in s('isf1')), 'parameters that are not in the file are not made up', [s('comp'), s('eq1')]);
+    r = read(f => { f.blocks.eq1.settings = { b2: { enabled: true, freq: 50 } }; f.blocks.isf1.settings = { p1: { b1: { enabled: true } }, p2: {} }; f.blocks.comp.settings = { attack: 7, k3: { enabled: true, level: -50 } }; delete f.blocks.exciter.settings; });
+    check(Object.keys(s('comp')).join() === 'attack,k1,k2,k3,k4,k5' && s('comp').attack === 7 && s('exciter') === undefined && !('pregain' in s('eq1')) && !('rms' in s('isf1')), 'parameters that are not in the file are not made up', [s('comp'), s('eq1')]);
     check(Object.keys(s('eq1')).length === 10 && JSON.stringify([s('eq1').b1, s('eq1').b2]) === '[{"enabled":0,"type":0,"freq":1000,"gain":0,"q":0.70703125},{"enabled":1,"type":0,"freq":50,"gain":0,"q":0.70703125}]', 'a band that is not in the file is an untouched one', s('eq1'));
+    check(JSON.stringify([s('comp').k1, s('comp').k2, s('comp').k3]) === '[{"gain":0,"width":0},{"enabled":0,"level":-40,"gain":0,"width":0},{"enabled":1,"level":-50,"gain":0,"width":0}]', 'nor a point of the curve of a Compander', s('comp'));
     check(Object.keys(s('isf1')).join() === 'p1,p2' && s('isf1').p2.threshold === -96 && s('isf1').p1.b1.enabled === 1 && Object.keys(s('isf1').p2).length === 12, 'an ISF has the presets of the file', s('isf1'));
 
     // Names and IDs
@@ -235,6 +253,31 @@ text = await c.write();
 
     r = schemFile.read(text, base);
     check(graphCore.same(r.graph, base) && !r.notes.length && schemFile.write(r.graph, r.settings) === text, 'read and written again: the same file, and the graph of the device');
+
+    // Files from before the sub output had two channels: the sub was mono without a Mono block, too
+    const old = (edit) => read(f => { f.version = 1; edit(f); });
+    const stereo = (f) => { delete f.blocks.mono; f.wires = f.wires.filter(w => w.from !== 'mono').map(w => (w.to === 'mono' ? { from: w.from, to: 'sub.dynbass' } : w)); };
+    r = old(() => {});
+    check(graphCore.same(r.graph, base) && !r.notes.length, 'version 1: read as it is');
+    r = old(stereo);
+    check(/sub: pre_gain > mono > sub.dynbass/.test(graphCore.describe(r.graph).join()) && r.notes.length === 1 && /^mono: added/.test(r.notes[0]), 'version 1: a sub path without a Mono block gets one, and that is said', [graphCore.describe(r.graph), r.notes]);
+    r = read(stereo);
+    check(/sub: pre_gain > sub.dynbass/.test(graphCore.describe(r.graph).join()) && !r.notes.length, 'now it is stereo and stays as it is', [graphCore.describe(r.graph), r.notes]);
+
+    // Files from when there was a Virtual Bass: what fed it feeds what it fed
+    const into = (f, before, name, block = {}) => { f.blocks[name] = block; const i = f.wires.findIndex(w => w.to === before); f.wires.splice(i, 1, { from: f.wires[i].from, to: name }, { from: name, to: before }); };
+    const three = (f) => { into(f, 'dyneq', 'vbass', { x: 1, y: 2, settings: { enable: true, xover: 90, fund_cut: 0 } }); into(f, 'dyneq', 'vbass2', { name: 'warm' }); into(f, 'sub.eq', 'sub.vbass'); };
+    r = read(three);
+    check(graphCore.same(r.graph, base) && Object.keys(r.settings).join() === Object.keys(read(() => {}).settings).join(), 'Virtual Bass: left out, and the gap is closed', graphCore.describe(r.graph));
+    check(r.notes.join() === ['vbass', 'vbass2', 'sub.vbass'].map(n => `${n}: left out, there is no Virtual Bass any more`).join(), 'and that is said', r.notes);
+    r = old(f => { stereo(f); into(f, 'sub.dynbass', 'sub.vbass'); });
+    check(/sub: pre_gain > mono > sub.dynbass/.test(graphCore.describe(r.graph).join()) && r.notes.length === 2, 'Virtual Bass: first in a sub path of version 1 without a Mono block', [graphCore.describe(r.graph), r.notes]);
+    r = read(f => { f.blocks.vbass = {}; f.blocks.vbass3 = {}; f.blocks.vbass_x31 = {}; f.wires = f.wires.filter(w => w.to !== 'eq1' && w.to !== 'eq2');
+                    f.wires.push({ from: 'vbass', to: 'eq1' }, { from: 'vbass3', to: 'vbass_x31' }, { from: 'vbass_x31', to: 'vbass3' }, { from: 'vbass3', to: 'eq2' }); });
+    check(r.graph.nodes.length === base.nodes.length && r.graph.wires.length === base.wires.length - 2 && r.notes.length === 3, 'Virtual Bass: with nothing in front of it, or in a loop: an open input', [graphCore.describe(r.graph), r.notes]);
+    bad = all([[/no block "foo"/, f => { into(f, 'eq1', 'vbass'); f.wires.find(w => w.to === 'vbass').from = 'foo'; }], [/unknown block "vbasses"/, f => { f.blocks.vbasses = {}; }]]);
+    check(!bad.length, 'Virtual Bass: other mistakes are still refused', bad);
+
     r = read(f => { f.blocks.eq1.flip = 2; });
     check(node('eq1').flip === 2 && /"flip": 2/.test(schemFile.write(r.graph, r.settings)) && !/flip/.test(text), 'which way a block is turned is in it');
 }
@@ -375,6 +418,37 @@ text = await c.write();
     r = await c.apply(g1, s1);
     c.up = () => true;
     check(r === 'No answer from the device' && Date.now() - t0 < 1500, `no answer: gives up (${Date.now() - t0} ms)`, r);
+}
+
+// ── Drawings from before the sub output had two channels ──
+{
+    // as an older app sends it: no flag in the header
+    const send = (g) => {
+        const b = graphCore.pack(g); b[3] = 0;
+        let crc = 0xFFFF;
+        b.forEach((v, i) => { if (i !== 6 && i !== 7) { crc ^= v << 8; for (let k = 0; k < 8; k++) crc = (crc & 0x8000 ? crc << 1 ^ 0x1021 : crc << 1) & 0xFFFF; } });
+        b[6] = crc & 0xFF; b[7] = crc >> 8;
+        const count = Math.ceil(b.length / 60);
+        for (let i = 0; i < count; i++) c.send(buildFrame(CMD.SET_GRAPH, MODULE.SYSTEM, [i, count, ...b.slice(60 * i, 60 * i + 60)]));
+        return c.request();
+    };
+    const names = (g) => graphCore.describe(g).join(' | '), wrong = [];
+    const start = schemCore.factory(true);
+    const cases = [
+        ['with a Mono', () => {}], ['without one', g => graphCore.remove(g, 'mono')], ['from another block', g => { graphCore.remove(g, 'mono'); graphCore.connect(g, 'eq2', 'sub.eq'); }],
+        ['turned', g => { graphCore.remove(g, 'mono'); g.nodes.find(n => nameOf(g, n.id) === 'sub.dynbass').flip = 3; }],
+        ['a loose Mono', g => { graphCore.connect(g, 'eq1', 'sub.eq'); }], ['right before Sub Gain', g => { graphCore.connect(g, 'pre_gain', 'sub'); }],
+        ['Mono further down', g => { graphCore.remove(g, 'mono'); graphCore.add(g, 'mono', 'sub.drc'); }], ['Mono in the main path', g => { graphCore.remove(g, 'mono'); graphCore.add(g, 'mono', 'comp'); graphCore.connect(g, 'mono', 'sub.eq'); }]
+    ];
+    for (const [name, edit] of cases) {
+        const g = edited(start, edit), app = graphCore.clone(g);
+        graphCore.addSubMono(app);
+        await send(g);
+        if (!graphCore.same(c.graph(), app)) wrong.push([name, names(c.graph()), names(app)]);
+        graphCore.buildFrames(g).forEach(c.send); await c.request();
+        if (!graphCore.same(c.graph(), g)) wrong.push([name, 'with the flag', names(c.graph())]);
+    }
+    check(!wrong.length, 'mono sub: the device and the app put the Mono block at the same place, and only into old drawings', wrong);
 }
 
 c.close();

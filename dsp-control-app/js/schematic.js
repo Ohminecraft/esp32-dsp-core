@@ -9,7 +9,7 @@
  * Wires: drag from an output to a block, or tap the output and then the block. A pin that is held turns the block: input and
  * output change places. Blocks: drag them; dropped on a wire they go into it. New ones come from the list on the left, dragged or
  * tapped and then placed. A box drawn on an empty place selects several, which are moved together.
- * The right button moves the drawing about, the wheel zooms.
+ * The right button moves the drawing about, the wheel zooms. What the user calls a block is typed into its panel.
  *
  * Files (schem-file.js): Export writes the drawing with the settings that the device has. An imported one is an edit like others: the
  * device gets it with Apply, until then its blocks cannot be switched or set.
@@ -34,7 +34,7 @@ const { KIND, TYPE } = graphCore;
 const { UNIT, WIDTH, HEIGHT } = schemCore;
 const ALWAYS_ON = new Set([MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.POST_GAIN]);      // no switch
 const PALETTE = [['eq', 'EQ'], ['lreq', 'Left/Right EQ'], ['dyneq', 'Dynamic EQ'], ['isf', 'ISF'], ['drc', 'DRC'], ['comp', 'Compander'],
-                 ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['vbass', 'Virtual Bass'], ['gain', 'Gain'], ['mono', 'Mono']];
+                 ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['bassenh', 'Bass Enhancer'], ['gain', 'Gain'], ['mono', 'Mono']];
 const MARGIN = 20, MIN_ZOOM = 0.4, MAX_ZOOM = 1.5, FIT_ZOOM = 0.6;     // FIT_ZOOM: not smaller by itself
 const DRAG_FROM = 5;                                    // pixels; less is a tap
 const HOLD_MS = 500;                                    // a pin that is held so long turns the block
@@ -92,6 +92,7 @@ const graph    = () => draft.graph;
 const nodeOf   = (id) => graph()?.nodes.find(n => n.id === id);
 const nameOf   = (id) => graphCore.nameOf(graph(), id);
 const titleOf  = (id) => schemCore.titleOf(graph(), id);
+const labelOf  = (id) => schemCore.labelOf(graph(), id);
 const wireTo   = (id) => graph()?.wires.find(w => w.dst === id);
 const isEffect = (n) => n.kind < KIND.IN;
 const hasInput  = (n) => n.kind !== KIND.IN;
@@ -115,7 +116,7 @@ function onFrame(frame) {
     else if (frame.cmd === CMD.REPORT_CORE_LOAD) showCores();
     else panel?.meter?.(frame);
     const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < 0x80 && frame.cmd !== CMD.ERROR;
-    if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${titleOf(frame.moduleId)}`, 'error');
+    if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${labelOf(frame.moduleId)}`, 'error');
     return ofBlock || OWN_FRAMES.has(frame.cmd);
 }
 const OWN_FRAMES = new Set([CMD.REPORT_GRAPH, CMD.REPORT_BLOCKS, CMD.REPORT_CORE_LOAD, CMD.REPORT_CHAIN_ORDER, CMD.REPORT_ENABLE_MASK, CMD.REPORT_ISF]);
@@ -214,10 +215,10 @@ async function importFile(file) {
 
 // ─── Edits ───────────────────────────────────────────────────────────────────
 
-/** Change the draft. What is not possible is said and changes nothing. */
-function edit(fn) {
+/** Change the draft. What is not possible is said and changes nothing. key: edits with the same one are one step of Undo. */
+function edit(fn, key) {
     let result;
-    try { result = draft.edit(g => { const r = fn(g); schemCore.spread(g); return r; }); }
+    try { result = draft.edit(g => { const r = fn(g); schemCore.spread(g); return r; }, key); }
     catch (e) { api.status(e.message.replace(/^./, c => c.toUpperCase()), 'error'); return undefined; }
     refused = null;
     afterEdit();
@@ -338,25 +339,30 @@ function draw() {
 }
 
 function drawBlock(n, lane) {
-    const title = titleOf(n.id), port = !isEffect(n);
+    const title = titleOf(n.id), port = !isEffect(n), full = labelOf(n.id);
     const b = el(dom.stage, 'div', `sc-block sc-lane-${lane ?? 'none'}${port ? ' sc-port' : ''}${graphCore.isFixed(n) ? ' sc-fixed' : ''}`);
     b.dataset.id = n.id;
     b.tabIndex = 0;
     b.setAttribute('role', 'group');
-    b.setAttribute('aria-label', title);
+    b.setAttribute('aria-label', full);
+    if (n.label) b.title = full;                        // it may be too long for the block
     const text = el(b, 'div', 'sc-text');
-    el(text, 'span', 'sc-title', title);
-    if (!port) el(text, 'span', 'sc-load', '');
+    el(text, 'span', 'sc-title', n.label || title);
+    if (!port) {
+        const info = el(text, 'span', 'sc-info');
+        if (n.label) el(info, 'span', 'sc-kind', title);
+        el(info, 'span', 'sc-load', '');
+    }
     if (!port && !ALWAYS_ON.has(n.id)) {
         const s = el(b, 'input', 'acc-toggle');
         s.type = 'checkbox';
-        s.setAttribute('aria-label', `${title} on`);
+        s.setAttribute('aria-label', `${full} on`);
         s.addEventListener('change', () => setSwitch(n.id, s.checked));
     }
     const pins = schemCore.sides(n);
     for (const kind of ['in', 'out']) for (const side of pins[kind]) {
         const p = button(b, `sc-pin sc-${side} sc-${kind}`, '');
-        p.setAttribute('aria-label', `${kind === 'out' ? 'Output' : 'Input'} of ${title}`);
+        p.setAttribute('aria-label', `${kind === 'out' ? 'Output' : 'Input'} of ${full}`);
         p.tabIndex = -1;
         p.dataset.side = side;
     }
@@ -500,8 +506,8 @@ function showNotes() {
     dom.notes.textContent = '';
     const note = (cls, text) => el(dom.notes, 'div', `sc-note ${cls}`, text);
     if (mode?.place) note('sc-hint', `${PALETTE.find(p => p[0] === mode.place)[1]}: tap a wire to put it in there, or an empty place`);
-    if (mode?.from !== undefined) note('sc-hint', `Tap the block that gets the signal of ${titleOf(mode.from)}`);
-    if (mode?.to !== undefined) note('sc-hint', `Tap the block that feeds ${titleOf(mode.to)}`);
+    if (mode?.from !== undefined) note('sc-hint', `Tap the block that gets the signal of ${labelOf(mode.from)}`);
+    if (mode?.to !== undefined) note('sc-hint', `Tap the block that feeds ${labelOf(mode.to)}`);
     if (refused) note('sc-error', refused.text);
     if (draft.file?.notes.length) note('sc-warning sc-list', draft.file.notes.join('\n'));
     if (!graph()) return;
@@ -514,19 +520,21 @@ function showNotes() {
 /** The panel of the selected block. again: also if it is that of the same block. */
 function showPanel(again = false) {
     const n = selected?.blocks?.length === 1 ? nodeOf(selected.blocks[0]) : undefined;
-    const id = n && isEffect(n) ? n.id : undefined, live = n && onDevice(n) && !fromFile(n.id);
-    if (!again && panel?.id === id && panel?.live === live) return;
+    const id = n && graphCore.hasLabel(n) ? n.id : undefined, live = n && onDevice(n) && !fromFile(n.id);
+    if (!again && panel?.id === id && panel?.live === live) { showLabel(); return; }
     const top = again && panel?.id === id ? dom.panel.scrollTop : 0;
     panel?.destroy?.();
-    panel = null;
+    panel = dom.label = null;
     dom.panel.textContent = '';
     dom.main.classList.toggle('sc-open', id !== undefined);
     if (id === undefined) return;
     const head = el(dom.panel, 'div', 'sc-panel-head');
     el(head, 'h2', '', titleOf(id));
+    dom.label = labelField(head, id);
     el(head, 'span', 'sc-cli-name', nameOf(id));
     const load = el(head, 'span', 'sc-load', '');
     button(head, 'btn-del', '×', () => select(null), 'Close');
+    if (!isEffect(n)) { panel = { id, live, load }; showLabel(); return; }          // Mono: there is nothing else to set
     const body = el(dom.panel, 'div', 'sc-panel-body');
     if (live && !panelStale) {
         panel = { id, live, load, ...blockPanels.build(body, { id, type: n.kind, model: device.model, ui: (ui[id] ||= {}), overrides, send, changed: showNotesSoon }) };
@@ -534,9 +542,47 @@ function showPanel(again = false) {
         el(body, 'p', 'hint', live ? 'Loading…' : 'Apply the graph to set this block up');
         panel = { id, live, load };
     }
+    showLabel();
     lockPanel();
     showStates();
     dom.panel.scrollTop = top;
+}
+
+/** What the user calls a block: the drawing shows it while it is typed. Part of the draft, all that is typed is one step of Undo. */
+function labelField(parent, id) {
+    const field = el(parent, 'input', 'sc-label');
+    field.type = 'text';
+    field.placeholder = 'Name';
+    field.autocomplete = 'off';
+    field.spellcheck = false;
+    field.setAttribute('aria-label', `Name of ${titleOf(id)}`);
+    let key, before;
+    const put = () => edit(g => graphCore.setLabel(g, graphCore.nameOf(g, id), field.value), key);
+    field.addEventListener('focus', () => { key = {}; before = nodeOf(id)?.label ?? ''; });
+    field.addEventListener('input', (e) => {
+        const fits = graphCore.cutLabel(field.value), at = field.selectionStart;
+        if (!e.isComposing && fits.length < field.value.normalize('NFC').length) { field.value = fits; field.setSelectionRange(at, at); }
+        put();
+    });
+    field.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.key !== 'Enter' && e.key !== 'Escape') return;
+        e.stopPropagation();
+        if (e.key === 'Escape') { field.value = before; put(); }
+        field.blur();
+    });
+    field.addEventListener('blur', showLabel);
+    return field;
+}
+
+/** What is being typed stays as it is, unless the drawing has another name now (Undo). */
+function showLabel() {
+    const f = dom.label, now = panel && nodeOf(panel.id)?.label || '';
+    if (f && (f !== document.activeElement || graphCore.cleanLabel(f.value) !== now)) f.value = now;
+}
+
+function rename() {
+    dom.label?.focus();
+    dom.label?.select();
 }
 
 let notesTimer = null;
@@ -736,6 +782,7 @@ function onKey(e) {
     if (k === 'escape') { if (drag) onCancel({ pointerId: drag.pointer }); else if (mode) setMode(null); else select(null); return; }
     if (typing) return;
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); step(k === 'z' && !e.shiftKey); return; }
+    if (k === 'f2') { e.preventDefault(); rename(); return; }
     if (k === 'delete' || k === 'backspace') { if (selected) { e.preventDefault(); removeSelected(); } return; }
     if ((k === 'enter' || k === ' ') && e.target.classList?.contains('sc-block')) {
         e.preventDefault();
@@ -801,6 +848,7 @@ function init(io) {
     // the right button moves the drawing: no menu there, nor where that ends
     window.addEventListener('contextmenu', (e) => { if (noClick && e.button === 2 || e.target.closest?.('.sc-view')) e.preventDefault(); });
     dom.view.addEventListener('click', onClick);
+    dom.view.addEventListener('dblclick', (e) => { if (e.target.closest('.sc-block') && !e.target.closest('.sc-pin, .acc-toggle')) rename(); });
     dom.view.addEventListener('wheel', onWheel, { passive: false });
     document.addEventListener('keydown', onKey);
     new ResizeObserver(() => { if (graph() && !drag) fit(); }).observe(frame);

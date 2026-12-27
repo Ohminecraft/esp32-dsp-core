@@ -98,7 +98,6 @@ enum class DisplayModuleID : uint8_t {
     COMPANDER,
     EXCITER,
     DYNAMIC_BASS,
-    VIRTUAL_BASS,
     DYNAMIC_EQ_THRESH,
     DYNAMIC_EQ_LOW,
     DYNAMIC_EQ_HIGH,

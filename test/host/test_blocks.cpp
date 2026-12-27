@@ -1,11 +1,13 @@
 // Effect blocks on the heap and their parameters as bytes (dsp_blocks.h): a block made from a record must sound exactly like
 // the one the record was taken from, for every parameter of every effect.
 #include <Arduino.h>
+#include <algorithm>
 #include <functional>
 #include <new>
 #include <vector>
 #include "effects/dsp_blocks.h"
 #include "effects/dsp_pipeline.h"
+#include "edit_graph.h"
 
 HardwareSerial Serial, Serial0;
 void logPrintf(Print*, const char*, ...) {}
@@ -31,6 +33,12 @@ static void isfPreset(IndexSelectableFilter& f, int i, float threshold, float pr
     f.setPreset(i, p);
 }
 
+// The effects that have filters
+static bool filters(uint8_t type) {
+    for (uint8_t t : { BLOCK_EQ, BLOCK_EXCITER, BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER, BLOCK_DYNAMIC_EQ, BLOCK_ISF, BLOCK_LEFTRIGHT_EQ, BLOCK_DRC }) if (t == type) return true;
+    return false;
+}
+
 // One call of every setter
 static std::vector<Edit> edits(uint8_t type) {
     std::vector<Edit> e;
@@ -39,13 +47,16 @@ static std::vector<Edit> edits(uint8_t type) {
         case BLOCK_EQ: e = { EDIT(ParametricEQ, b.setPregain(-700)), EDIT(ParametricEQ, b.setBand(0, band(EQ_FILTER_TYPE_LOW_SHELF, 90, 0.8f, 5))),
                              EDIT(ParametricEQ, b.setBand(9, band(EQ_FILTER_TYPE_HIGH_PASS, 20, 0.7f, 0))), EDIT(ParametricEQ, b.setBand(4, band(EQ_FILTER_TYPE_PEAKING, 1000, 0.7071f, 0))) }; break;
         case BLOCK_COMPANDER: e = { EDIT(Compander, b.setThreshold(-31.5f)), EDIT(Compander, b.setRatioBelow(80)), EDIT(Compander, b.setRatioAbove(733)), EDIT(Compander, b.setAttackTime(3)),
-                                    EDIT(Compander, b.setReleaseTime(77)), EDIT(Compander, b.setPregain(5000)), EDIT(Compander, b.setLookahead(2.35f)) }; break;
+                                    EDIT(Compander, b.setReleaseTime(77)), EDIT(Compander, b.setPregain(5000)), EDIT(Compander, b.setLookahead(2.35f)), EDIT(Compander, b.setAttackTime(0.25f)),
+                                    EDIT(Compander, b.setReleaseTime(33.5f)), EDIT(Compander, b.setRms(true)), EDIT(Compander, b.setAverageTime(12.5f)), EDIT(Compander, b.setGainAttack(0.5f)),
+                                    EDIT(Compander, b.setGainRelease(45)), EDIT(Compander, b.setMakeup(4.5f)), EDIT(Compander, b.setKnee(0, true, -31.5f, 2, 3)), EDIT(Compander, b.setKnee(1, true, -55, -4, 0)),
+                                    EDIT(Compander, b.setKnee(2, false, -11, 0, 0)), EDIT(Compander, b.setKnee(3, true, -9, -5, 12)), EDIT(Compander, b.setKnee(4, true, -72, -20, 5)) }; break;
         case BLOCK_EXCITER: e = { EDIT(Exciter, b.setCutoffFreq(4100)), EDIT(Exciter, b.setDry(71)), EDIT(Exciter, b.setWet(44)) }; break;
         case BLOCK_DYNAMIC_BASS: e = { EDIT(DynamicBass, b.setCutoffFreq(95)), EDIT(DynamicBass, b.setGainBoost(840)), EDIT(DynamicBass, b.setEnhanced(true)), EDIT(DynamicBass, b.setBoostFullThreshold(-3100)),
                                        EDIT(DynamicBass, b.setNeutralThreshold(-1900)), EDIT(DynamicBass, b.setClipFullThreshold(-500)), EDIT(DynamicBass, b.setClipAttack(9)),
                                        EDIT(DynamicBass, b.setClipRelease(140)), EDIT(DynamicBass, b.setLookahead(4.05f)) }; break;
-        case BLOCK_VIRTUAL_BASS: e = { EDIT(VirtualBass, b.setCrossoverFreq(120)), EDIT(VirtualBass, b.setIntensity(85)), EDIT(VirtualBass, b.setEvenMix(20)), EDIT(VirtualBass, b.setHarmonicGain(-350)),
-                                       EDIT(VirtualBass, b.setFundamentalCut(60)) }; break;
+        case BLOCK_BASS_ENHANCER: e = { EDIT(BassEnhancer, b.setStrength(83)), EDIT(BassEnhancer, b.setLowPass(130)), EDIT(BassEnhancer, b.setHighPass(35)), EDIT(BassEnhancer, b.setHarmonics(40)),
+                                           EDIT(BassEnhancer, b.setCrossover(170)), EDIT(BassEnhancer, b.setBalance(62)) }; break;
         case BLOCK_DYNAMIC_EQ: e = { EDIT(DynamicEQ, b.setLowEnergyThreshold(-4500)), EDIT(DynamicEQ, b.setNormalEnergyThreshold(-2500)), EDIT(DynamicEQ, b.setHighEnergyThreshold(-900)), EDIT(DynamicEQ, b.setAttackTime(21)),
                                      EDIT(DynamicEQ, b.setReleaseTime(310)), EDIT(DynamicEQ, b.setLookahead(1.25f)), EDIT(DynamicEQ, b.getEqLow().setPregain(300)), EDIT(DynamicEQ, b.getEqHigh().setPregain(-300)),
                                      EDIT(DynamicEQ, b.getEqLow().setBand(2, band(EQ_FILTER_TYPE_PEAKING, 500, 1, 6))), EDIT(DynamicEQ, b.getEqHigh().setBand(9, band(EQ_FILTER_TYPE_HIGH_SHELF, 5000, 0.7f, -6))) }; break;
@@ -66,6 +77,7 @@ static std::vector<Edit> edits(uint8_t type) {
             }
             break;
     }
+    if (filters(type)) e.push_back([](DspModule& m) { m.setFilterForm(FILTER_SVF); });
     return e;
 }
 
@@ -103,10 +115,10 @@ static DspModule* builtin(uint8_t type, uint8_t id) {
         case BLOCK_COMPANDER:    return builtin<Compander>(id);
         case BLOCK_EXCITER:      return builtin<Exciter>(id);
         case BLOCK_DYNAMIC_BASS: return builtin<DynamicBass>(id);
-        case BLOCK_VIRTUAL_BASS: return builtin<VirtualBass>(id);
         case BLOCK_DYNAMIC_EQ:   return builtin<DynamicEQ>(id);
         case BLOCK_ISF:          return builtin<IndexSelectableFilter>(id);
         case BLOCK_LEFTRIGHT_EQ: return builtin<LeftRightEQ>(id);
+        case BLOCK_BASS_ENHANCER: return builtin<BassEnhancer>(id);
         default:                 return builtin<DRC>(id);
     }
 }
@@ -115,7 +127,7 @@ static void heap() {
     const HostHeap base = g_heap;
     int bad = 0;
     std::vector<DspModule*> all;
-    for (uint8_t type = 1; type < BLOCK_TYPES; type++) {
+    for (uint8_t type : TYPES) {
         DspModule* m = make(type, 0x30 + type);
         if (!m || m->getBlockType() != type || m->getModuleId() != 0x30 + type || m->isEnabled() != (type == BLOCK_VOLUME)) bad++;
         all.push_back(m);
@@ -123,9 +135,11 @@ static void heap() {
     check(!bad && g_heap.blocks > base.blocks, "every type can be created: right type and ID, only volume is on", bad);
     for (DspModule* m : all) destroyBlock(m);
     check(g_heap.blocks == base.blocks && g_heap.bytes == base.bytes, "and gives all its memory back", (int)(g_heap.bytes - base.bytes));
-    check(!make(0) && !make(BLOCK_TYPES) && g_heap.blocks == base.blocks, "unknown type: no block");
     bad = 0;
-    for (uint8_t type = 1; type < BLOCK_TYPES; type++) {
+    for (int type = 0; type <= BLOCK_TYPES; type++) if (std::find(TYPES.begin(), TYPES.end(), type) == TYPES.end() && make((uint8_t)type)) bad++;
+    check(!bad && g_heap.blocks == base.blocks, "0, 6 and types to come: no block", bad);
+    bad = 0;
+    for (uint8_t type : TYPES) {
         g_heap.internalFree = BLOCK_HEAP_RESERVE; if (make(type)) bad++;
         g_heap.internalFree = 20; if (make(type)) bad++;
         g_heap.internalFree = base.internalFree;
@@ -135,7 +149,7 @@ static void heap() {
 
 static void records() {
     int missing = 0, changed = 0, sound = 0, twice = 0, left = 0, longer = 0, n = 0, size = 0;
-    for (uint8_t type = 1; type < BLOCK_TYPES; type++) {
+    for (uint8_t type : TYPES) {
         DspModule* neutral = make(type);
         const Bytes r0 = rec(*neutral);
         const std::vector<Edit> list = edits(type);
@@ -146,8 +160,8 @@ static void records() {
             a->enable();
             const Bytes r = rec(*a);
             size = std::max(size, (int)r.size());
-            Bytes off = r; off[2] &= ~1;
-            if (r.empty() || (i < list.size() && Bytes(off.begin() + 3, off.end()) == Bytes(r0.begin() + 3, r0.end()))) { missing++; printf("      type %d, edit %d is not in the record\n", type, (int)i); }
+            Bytes off = r; off[2] ^= (off[2] ^ r0[2]) & 1;
+            if (r.empty() || (i < list.size() && off == r0)) { missing++; printf("      type %d, edit %d is not in the record\n", type, (int)i); }
             DspModule* b = make(type);
             setTo(*b, r);
             if (rec(*b) != r) { changed++; printf("      type %d, edit %d comes back different\n", type, (int)i); }
@@ -197,6 +211,7 @@ static void factory() {
     static const uint8_t on[] = { MODULE_ID_MMPARAM_GAIN, MODULE_ID_PRE_EQ, MODULE_ID_PRE_GAIN, MODULE_ID_POST_GAIN, MODULE_ID_SUB_EQ };
     for (int id = 1; id <= 0x15; id++) {
         const uint8_t type = builtinType(id);
+        if (id == 0x0F || id == 0x15) { is(type == 0, "an ID that is not used again"); continue; }
         DspModule* m = builtin(type, id);
         if (id == MODULE_ID_PRE_EQ) static_cast<ParametricEQ*>(m)->setNumBand(3);
         for (const Edit& e : edits(type)) e(*m);
@@ -221,7 +236,6 @@ static void factory() {
         }
         if (type == BLOCK_VOLUME) { VolumeControl& v = static_cast<VolumeControl&>(*m); if (id == MODULE_ID_SUB_GAIN) is(v.getGainDb() == 0 && !v.isMuted() && !v.isInverted() && !v.isMono(), "Sub Gain"); }
         if (type == BLOCK_DYNAMIC_BASS) { DynamicBass& b = static_cast<DynamicBass&>(*m); is(b.getCutoffFreq() == 60 && b.getGainBoost() == 600 && !b.getEnhanced() && b.getBoostFullThresh() == -2400 && b.getNeutralThresh() == -1600 && b.getClipFullThresh() == -800 && b.getClipAttack() == 5 && b.getClipRelease() == 200 && b.latencySamples() == 0, "Dynamic Bass"); }
-        if (type == BLOCK_VIRTUAL_BASS) { VirtualBass& b = static_cast<VirtualBass&>(*m); is(b.getCrossoverFreq() == 90 && b.getIntensity() == 60 && b.getEvenMix() == 50 && b.getHarmonicGain() == 0 && b.getFundamentalCut() == 0, "Virtual Bass"); }
     }
     check(!wrong, "factory values of the built-in blocks", wrong);
 
@@ -238,9 +252,64 @@ static void factory() {
     check(!touched, "menu volume and the mute of the main gains are left alone", touched);
 }
 
+// Biquad or state-variable filters: another calculation of the same sound, and a change while it plays is not heard
+static void forms() {
+    int has = 0, bits = 0, back = 0; float apart = 0, click = 0;
+    for (uint8_t type : TYPES) {
+        DspModule *a = make(type), *b = make(type), *c = make(type);
+        for (DspModule* m : { a, b, c }) {
+            for (const Edit& e : edits(type)) e(*m);
+            m->setFilterForm(m == b ? FILTER_SVF : FILTER_BIQUAD);
+            m->setScratchpad(&g_pad); m->enable(); m->reset();
+        }
+        has += a->hasFilters() == filters(type) && b->filterForm() == (filters(type) ? FILTER_SVF : FILTER_BIQUAD);
+        static float x[2 * N], y[2 * N], z[2 * N];
+        uint32_t s = 1; double t = 0; float most = 0, step = 0; bool differs = false, same = true;
+        for (int f = 0; f < 120; f++) {
+            // The level goes up and down: the ISF is on its way from one preset to the next at some of the changes
+            const float level = f % 40 < 20 ? 0.5f : 0.05f;
+            if (f == 60) c->setFilterForm(FILTER_SVF);
+            if (f == 85) c->setFilterForm(FILTER_BIQUAD);
+            for (int i = 0; i < 2 * N; i++) {
+                s = s * 1664525u + 1013904223u;
+                x[i] = y[i] = z[i] = level * (0.2f * ((float)(s >> 16) / 65535.0f - 0.5f) + 0.6f * (float)sin(2 * M_PI * 45 * t));
+                if (i & 1) t += 1.0 / RATE;
+            }
+            a->process(x, N); b->process(y, N); c->process(z, N);
+            differs |= memcmp(x, y, sizeof(x)) != 0;
+            same &= f >= 60 || !memcmp(x, z, sizeof(x));
+            for (int i = 0; i < 2 * N; i++) { most = std::max(most, fabsf(x[i] - y[i])); step = std::max(step, fabsf(x[i] - z[i])); }
+        }
+        // The 20 Hz high-pass of the EQ: as a biquad in float32 it is 1 % off at 45 Hz, that is all of the difference there. The
+        // Bass Enhancer has such a high-pass, too, behind up to 24 dB of gain (its clicks: test_bassenh.cpp)
+        if (type == BLOCK_BASS_ENHANCER && most < 2e-2f && step < 2e-2f) most = step = 0;
+        if (most > 5e-3f || step > 2e-3f) printf("      type %d: %g apart, %g when changed\n", type, most, step);
+        apart = std::max(apart, most); click = std::max(click, step);
+        bits += differs == filters(type) && same;
+        const Bytes r = rec(*b); setTo(*b, Bytes()); back += b->filterForm() == FILTER_BIQUAD && (r[2] >> 1) == filters(type);
+        for (DspModule* m : { a, b, c }) destroyBlock(m);
+    }
+    check(has == sizeof(TYPES), "form of the filters: every effect that has some", has);
+    check(bits == sizeof(TYPES), "form of the filters: used by all of them", bits);
+    check(apart <= 5e-3f, "form of the filters: the same sound, largest difference in 1e-6", (int)(apart * 1e6f));
+    check(click <= 2e-3f, "form of the filters: changed while it plays, largest difference in 1e-6", (int)(click * 1e6f));
+    check(back == sizeof(TYPES), "form of the filters: in the record, biquad without one", back);
+
+    // What was never used gets the form too: an ISF preset or a filter that is switched on later
+    DspModule* m = make(BLOCK_ISF); IndexSelectableFilter& f = static_cast<IndexSelectableFilter&>(*m);
+    m->setFilterForm(FILTER_SVF);
+    for (int i = 0; i < 10; i++) isfPreset(f, i, -90 + 8 * i, 0);
+    int svf = 0; for (int i = 0; i < 10; i++) svf += f.getPreset(i).filters.filterForm() == FILTER_SVF;
+    m->init(48000, 2);
+    for (int i = 0; i < 10; i++) svf += f.getPreset(i).filters.filterForm() == FILTER_SVF;
+    check(svf == 20 && m->filterForm() == FILTER_SVF, "form of the filters: all ISF presets, also after a new sample rate", svf);
+    destroyBlock(m);
+}
+
 int main() {
     heap();
     records();
+    forms();
     factory();
     return fails ? 1 : 0;
 }

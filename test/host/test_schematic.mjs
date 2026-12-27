@@ -6,6 +6,7 @@ import { CMD, MODULE } from '../../dsp-control-app/js/protocol.js';
 import { graphCore } from '../../dsp-control-app/js/graph-core.js';
 import { blockModel } from '../../dsp-control-app/js/block-model.js';
 import { schemCore } from '../../dsp-control-app/js/schem-core.js';
+import { compGraph } from '../../dsp-control-app/js/comp-graph.js';
 
 let fails = 0;
 const check = (ok, name, more) => { console.log(`${ok ? 'PASS' : 'FAIL'}  schematic: ${name}`); if (!ok) { fails++; if (more !== undefined) console.log('      ' + (typeof more === 'string' ? more : JSON.stringify(more))); } };
@@ -35,12 +36,12 @@ send(CMD.GET_ALL_STATE, MODULE.SYSTEM);
 let ev = await settle();
 check(ev.includes('state') && ev.filter(e => e === 'state').length === 1, 'a state dump is reported once, at its end', ev);
 const m = () => device.model;
-check(m().graph && Object.keys(m().blocks).length === 21 && m().eq[`${MODULE.EQ_DSP_1}:m`].bands.length === 10, 'with everything in it', m().blocks);
+check(m().graph && Object.keys(m().blocks).length === 19 && m().eq[`${MODULE.EQ_DSP_1}:m`].bands.length === 10, 'with everything in it', m().blocks);
 
 const factory = schemCore.factory(true);
 check(graphCore.same(factory, m().graph), 'factory() draws the factory graph of the firmware', [factory.nodes, m().graph?.nodes]);
 const small = schemCore.factory(false);
-check(small.nodes.length === 17 && small.wires.length === 16 && !small.nodes.some(n => n.id >= MODULE.SUB_GAIN && n.id < 0x80), 'factory() without a sub output', small.nodes);
+check(small.nodes.length === 16 && small.wires.length === 15 && !small.nodes.some(n => n.id >= MODULE.SUB_GAIN && n.id < 0x80), 'factory() without a sub output', small.nodes);
 
 // ── Paths ──
 let p = schemCore.paths(factory);
@@ -238,6 +239,54 @@ check(graphCore.same(m().graph, flips), 'turned blocks come back with the preset
 check(edited(flips, schemCore.arrange).nodes.every(n => !n.flip), 'arrange turns them back');
 check(throws(() => edited(factory, g => graphCore.add(g, 'eq64'))) !== '' && at(edited(factory, g => graphCore.add(g, 'eq63')), 'eq63'), 'numbers of blocks go up to 63');
 send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+
+// ── What the user calls the blocks ──
+{
+    const label = (g, name) => g.nodes.find(b => graphCore.nameOf(g, b.id) === name).label, bytes = (s) => new TextEncoder().encode(s).length;
+    const put = (g, name, text) => edited(g, c => graphCore.setLabel(c, name, text));
+    let g = put(put(factory, 'sub.eq', 'Loa siêu trầm'), 'mono', 'Trộn');
+    check(label(g, 'sub.eq') === 'Loa siêu trầm' && !label(factory, 'sub.eq') && !graphCore.same(g, factory), 'name: a change of the graph');
+    check(schemCore.titleOf(g, MODULE.SUB_EQ) === 'Sub EQ' && schemCore.labelOf(g, MODULE.SUB_EQ) === 'Loa siêu trầm (Sub EQ)' && schemCore.labelOf(g, MODULE.DRC) === 'DRC', 'name: next to the title of the block');
+    check(graphCore.pack(factory)[0] === 2 && graphCore.pack(g)[0] === 3, 'name: older firmware can read a graph without one');
+    sendGraph(g); await settle();
+    check(graphCore.same(m().graph, g) && label(m().graph, 'sub.eq') === 'Loa siêu trầm' && label(m().graph, 'mono') === 'Trộn' && !label(m().graph, 'drc'), 'name: the device keeps it', m().graph.nodes);
+    send(CMD.SAVE_PRESET, MODULE.SYSTEM, [2]); send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+    check(graphCore.same(m().graph, factory), 'name: the factory graph has none');
+    send(CMD.LOAD_PRESET, MODULE.SYSTEM, [2]); await settle(); check(graphCore.same(m().graph, g), 'name: comes back with the preset', m().graph.nodes);
+    g = edited(g, c => graphCore.move(c, 'sub.eq', 'sub')); check(label(g, 'sub.eq') === 'Loa siêu trầm', 'name: goes with the block');
+    check(graphCore.same(put(put(factory, 'drc', 'a'), 'drc', '  '), factory), 'name: an empty one takes it away');
+    check(label(put(factory, 'drc', '  Loa \t\n bass\u0007 '), 'drc') === 'Loa bass', 'name: spaces and control characters', label(put(factory, 'drc', '  Loa \t\n bass\u0007 '), 'drc'));
+    check(label(put(factory, 'drc', 'e\u0302\u0301'), 'drc') === '\u1ebf', 'name: letters with marks are one character');
+    const long = label(put(factory, 'drc', 'Loa siêu trầm phòng khách tầng hai'), 'drc');
+    check(bytes(long) <= 32 && bytes(long) > 28 && 'Loa siêu trầm phòng khách tầng hai'.startsWith(long) && label(put(factory, 'drc', '🔊'.repeat(9)), 'drc') === '🔊'.repeat(8), 'name: at most 32 bytes, whole characters', long);
+    check(graphCore.cutLabel('a '.repeat(20)) === 'a '.repeat(16) && graphCore.cutLabel(' a ') === ' a ', 'name: while it is typed only the length counts');
+    check(['in', 'out', 'out_sub'].every(n => /keeps its name/.test(throws(() => put(factory, n, 'a')))) && /unknown block/.test(throws(() => put(factory, 'foo', 'a'))), 'name: not for IN and OUT');
+    const all = edited(factory, c => { for (const n of c.nodes) if (!/^(in|out|out_sub)$/.test(graphCore.nameOf(c, n.id))) graphCore.setLabel(c, graphCore.nameOf(c, n.id), 'x'.repeat(40)); });
+    sendGraph(all); await settle(); check(graphCore.same(m().graph, all) && label(m().graph, 'drc').length === 32, 'name: one for every block');
+
+    const d = schemCore.createDraft(), type = (text, key) => d.edit(g => graphCore.setLabel(g, 'drc', text), key);
+    d.load(factory); type('L', 1); type('Lo', 1); type('Loa', 1);
+    check(label(d.graph, 'drc') === 'Loa' && d.changed, 'draft: a name while it is typed');
+    d.undo(); check(!d.changed && !d.canUndo, 'draft: all of it is one step');
+    type('b', 2); type('', 2); check(!d.changed && !d.canUndo && !d.canRedo, 'draft: typed and taken back is no step', [d.changed, d.canUndo]);
+    d.edit(g => graphCore.remove(g, 'comp')); type('c', 3); type('', 3); type('d', 3); type('de', 3); d.undo();
+    check(!at(d.graph, 'comp') && !label(d.graph, 'drc') && d.canUndo, 'draft: the step before stays one');
+    d.redo(); type('def', 4); d.undo(); check(label(d.graph, 'drc') === 'de', 'draft: typed later is another step');
+    d.applied(); type('deg', 3); d.undo(); check(label(d.graph, 'drc') === 'de', 'draft: and so is what follows after Apply');
+    send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+}
+
+// ── Curve of a Compander: the graph calculates it by itself, the same table is in test_compander.cpp ──
+{
+    const levels = [-85, -70, -54, -45, -28, -20, -17, -10, 0], off = [
+        [[[-60, 0, 0], [-30, 0, 0], [-10, -10, 0]], 0.25, 100, [-75, -30, 0, 0, -1, -5, -6.5, -10, -19.9]],
+        [[[-20, 0, 6]], 1, 2, [0, 0, 0, 0, 0, -0.375, -1.5, -5, -10]],
+        [[[-12, -6, 20], [-50, 8, 24], [-26, 3, 10]], 0.5, 20, [-27, -12, 2.3889, 5.7248, 3.2211, -0.8571, -2.8296, -8.1742, -17.4]],
+        [[[-70, -20, 12], [-55, 0, 24], [-20, 4, 8], [-6, -3, 24]], 0.1, 4, [-96, -31.5, -1.6025, 1.1429, 3.0857, 3.3857, 2.4616, -1.0804, -7.5089]]
+    ].map(([points, below, above, gains]) => Math.max(...levels.map((l, i) => Math.abs(compGraph.gain({ points: points.map(([level, gain, width]) => ({ level, gain, width })), below, above }, l) - gains[i]))));
+    check(Math.max(...off) < 1e-3, 'compander: the curve of the firmware', off);
+    check(['4:1', '1:2', '1:1', '∞:1', '1:10', '20:1', '2.5:1'].join() === [0.25, 2, 1, 0.01, 10, 0.05, 0.4].map(compGraph.ratioText).join() && compGraph.ratioText(-1) === '∞:1', 'compander: ratios as text', [0.25, 2, 1, 0.01, 10, 0.05, 0.4].map(compGraph.ratioText));
+}
 
 // ── Load of the cores ──
 send(CMD.GET_CORE_LOAD, MODULE.SYSTEM); await settle(1);

@@ -3,8 +3,9 @@
  * @brief The settings of a block as one object, and the frames that bring a device from its settings to others. No DOM.
  *
  *   eq1:  { enable, pregain, b1: { enabled, type, freq, gain, q }, ... b10 }        lreq: { enable, left: { pregain, b1... }, right }
- *   comp: { enable, threshold, ratio_below, ... }                                  drc:  { enable, mode, ..., full: { ... }, band1, band2, band3 }
+ *   comp: { enable, threshold, ..., k1: { gain, width }, k2: { enabled, level, gain, width }, k3 to k5 }                drc:  { enable, mode, ..., full: { ... }, band1, band2, band3 }
  *   isf1: { enable, rms, slew, lookahead, p1: { threshold, pregain, b1... }, ... }  as many presets as are used
+ *   Blocks with filters also have `filter`, the form in which those are calculated.
  *
  * Names and ranges are those of the CLI, its tables are the only list of parameters. Values are real units, on/off is 1/0, a choice its
  * index; all of them rounded to what the device keeps, so that equal settings are equal numbers.
@@ -20,7 +21,7 @@ import { blockModel } from './block-model.js';
 import { cliTables } from './cli-core.js';
 
 export const blockSettings = (() => {
-const { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS, NUM_BANDS, NUM_PRESETS } = cliTables;
+const { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS, FILTER_PARAM, NUM_BANDS, NUM_PRESETS } = cliTables;
 const { emptyBand, emptyEq } = blockModel;
 const LOW_PASS = ['lp', 'lp1'].map(t => EQ_BAND_PARAMS.type.names.indexOf(t));
 const UNUSED_PRESET = { threshold: -30, pregain: 0, bands: [] };        // of an ISF, as the firmware creates it; it is not reported
@@ -47,7 +48,7 @@ const groupOf = (n) => graphCore.isAdded(n.id) ? TYPE_GROUPS[n.kind] : Object.va
 function treeOf(n) {
     const g = groupOf(n);
     if (!g) return undefined;
-    const own = TREES[g.kind](g);
+    const own = { ...(cliTables.hasFilters(g) && { filter: FILTER_PARAM }), ...TREES[g.kind](g) };
     if (!g.locked) return { enable: cliTables.flag(), ...own };
     const { mute, ...rest } = own;
     return rest;
@@ -77,13 +78,19 @@ function clean(tree, values) {
     const out = {};
     for (const [k, spec] of Object.entries(tree)) {
         const v = values[k];
-        if (v !== undefined && !Number.isNaN(v)) out[k] = isParameter(spec) ? kept(spec, v) : clean(spec, v);
+        if (v === undefined || Number.isNaN(v)) continue;
+        if (isParameter(spec)) { out[k] = kept(spec, v); continue; }
+        const part = clean(spec, v);
+        if (Object.keys(part).length) out[k] = part;
     }
     return out;
 }
 
 /** A band that was never set can have no frequency: that is an untouched one. */
 const bandsOf = (list) => each('b', NUM_BANDS, i => { const b = list[i]; return b && (b.enabled || b.freq >= 20 && b.q >= 0.1) ? b : emptyBand(); });
+
+/** Plain parameters of a block; they can have parts with parameters of their own. */
+const flatOf = (params, flat) => Object.fromEntries(Object.entries(params).map(([k, spec]) => [k, isParameter(spec) ? flat?.[spec.id] / (spec.scale ?? 1) : flatOf(spec, flat)]));
 
 /** The settings of a block that is on the device. */
 function of(model, n) {
@@ -92,7 +99,7 @@ function of(model, n) {
     const g = groupOf(n), id = n.id;
     const eq = (side) => { const e = model.eq[`${id}:${side}`] ?? emptyEq(); return { pregain: e.pregain, ...bandsOf(e.bands) }; };
     const values = {
-        flat:  () => Object.fromEntries(Object.entries(g.params).map(([k, { id: param, scale = 1 }]) => [k, model.flat[id]?.[param] / scale])),
+        flat:  () => flatOf(g.params, model.flat[id]),
         eq:    () => eq('m'),
         lr:    () => ({ left: eq('m'), right: eq('r') }),
         dyneq: () => ({ ...model.dyneq[id], low: eq('lo'), high: eq('hi') }),
@@ -102,7 +109,7 @@ function of(model, n) {
             return { ...s, ...each('p', s.presetsCount ?? 1, i => { const p = s.presets[i] ?? UNUSED_PRESET; return { ...p, ...bandsOf(p.bands) }; }) };
         }
     }[g.kind]();
-    return clean(tree, { ...values, enable: model.blocks[id]?.on });
+    return clean(tree, { ...values, enable: model.blocks[id]?.on, filter: model.flat[id]?.[FILTER_PARAM.id] });
 }
 
 /** `now` with the settings of a file over it. What those do not mention stays; presets of an ISF are a list, there are as many as the file has. */
@@ -136,7 +143,10 @@ function items(n, s, override) {
     const id = n.id, kind = groupOf(n).kind, out = [];
     const put = (at, is, frame) => out.push({ at, is: String(is), frame });
     const params = (table, values, at, base = 0) => {
-        for (const [k, spec] of Object.entries(table)) if (values?.[k] !== undefined) put(at + k, values[k], buildSetParam(id, base + spec.id, wire(spec, values[k])));
+        for (const [k, spec] of Object.entries(table)) {
+            if (!isParameter(spec)) params(spec, values?.[k], `${at}${k}.`, base);
+            else if (values?.[k] !== undefined) put(at + k, values[k], buildSetParam(id, base + spec.id, wire(spec, values[k])));
+        }
     };
     const onWire = (b) => [b.enabled, b.type, b.freq, Math.round(b.gain * 256), Math.round(b.q * 1024)];
     const eq = (at, e, build) => {
@@ -146,7 +156,8 @@ function items(n, s, override) {
             put(`${at}b${i + 1}`, b, frame);
         }
     };
-    if (kind === 'flat') { const { enable, ...own } = treeOf(n); params(own, s, ''); }
+    if (s.filter !== undefined) put('filter', s.filter, buildSetParam(id, FILTER_PARAM.id, s.filter));
+    if (kind === 'flat') { const { enable, filter, ...own } = treeOf(n); params(own, s, ''); }
     if (kind === 'eq') eq('', s, (i, ...v) => buildSetEqBand(id, i, ...v));
     if (kind === 'lr') { eq('left.', s.left, (i, ...v) => buildSetEqBand(id, i, ...v)); eq('right.', s.right, (i, ...v) => buildSetEqBand(id, i | 0x80, ...v)); }
     if (kind === 'dyneq') {

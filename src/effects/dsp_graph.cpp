@@ -6,6 +6,7 @@
 #include "../utils/crc16.h"
 
 static const uint8_t NONE = 0xFF;
+static const uint8_t KIND_TAP = 0xFE;           // only inside the compiler: a sub path without a Mono block starts here
 
 static inline uint64_t bit(size_t i) { return (uint64_t)1 << i; }
 static inline bool isModule(uint8_t kind) { return kind < 0x80; }
@@ -17,7 +18,6 @@ uint8_t builtinType(uint8_t id) {
         case MODULE_ID_COMPANDER:                                 return BLOCK_COMPANDER;
         case MODULE_ID_EXCITER:                                   return BLOCK_EXCITER;
         case MODULE_ID_DYNAMIC_BASS: case MODULE_ID_SUB_DYNAMIC_BASS: return BLOCK_DYNAMIC_BASS;
-        case MODULE_ID_VIRTUAL_BASS: case MODULE_ID_SUB_VIRTUAL_BASS: return BLOCK_VIRTUAL_BASS;
         case MODULE_ID_DYNAMIC_EQ: case MODULE_ID_SUB_DYNAMIC_EQ: return BLOCK_DYNAMIC_EQ;
         case MODULE_ID_ISF_1: case MODULE_ID_ISF_2:               return BLOCK_ISF;
         case MODULE_ID_LEFTRIGHT_EQ:                              return BLOCK_LEFTRIGHT_EQ;
@@ -28,9 +28,9 @@ uint8_t builtinType(uint8_t id) {
 
 // Can a block with this ID and type exist?
 static bool blockExists(uint8_t id, uint8_t type, bool sub) {
-    if (type == 0 || type >= BLOCK_TYPES) return false;
+    if (type == 0 || type >= BLOCK_TYPES || type == BLOCK_OLD_VIRTUAL_BASS) return false;
     if (id >= BLOCK_ID_ADDED) return true;
-    const bool isSub = id >= MODULE_ID_SUB_GAIN && id <= MODULE_ID_SUB_VIRTUAL_BASS;
+    const bool isSub = id >= MODULE_ID_SUB_GAIN && id <= MODULE_ID_SUB_DRC;
     return builtinType(id) == type && (sub || !isSub);
 }
 
@@ -203,9 +203,9 @@ struct Compiler {
         }
         return false;
     }
-    bool isSubTap(uint8_t n) const { return kind[n] == GRAPH_KIND_MONO && need[n] == GRAPH_USE_SUB && !subBypasses(n); }
+    bool isSubTap(uint8_t n) const { return (kind[n] == GRAPH_KIND_MONO || kind[n] == KIND_TAP) && need[n] == GRAPH_USE_SUB && !subBypasses(n); }
 
-    // A sub path that has no Mono block of its own gets one where it leaves the main path, if that is a single place.
+    // A sub path that has no Mono block of its own gets a tap where it leaves the main path, if that is a single place.
     void addSubTap() {
         if (outSub == NONE) return;
         for (uint8_t n = 0; n < nNodes; n++) if (isSubTap(n)) return;
@@ -218,7 +218,7 @@ struct Compiler {
         if (src == NONE) return;
         for (uint8_t w = 0; w < nWires; w++) if (need[to[w]] == GRAPH_USE_SUB && from[w] == src) from[w] = nNodes;
         id[nNodes]    = NONE;
-        kind[nNodes]  = GRAPH_KIND_MONO;
+        kind[nNodes]  = lim.monoSub ? GRAPH_KIND_MONO : KIND_TAP;
         need[nNodes]  = GRAPH_USE_SUB;
         in[nNodes][0] = nWires;
         from[nWires]  = src;
@@ -227,7 +227,7 @@ struct Compiler {
         nWires++;
     }
 
-    // The first Mono that everything on its way to OUT_SUB has to pass: the alignment delay sits there.
+    // The first Mono or tap that everything on its way to OUT_SUB has to pass: the alignment delay sits there.
     bool findSubTap(uint8_t& tap) {
         tap = NONE;
         if (outSub == NONE) return true;
@@ -300,13 +300,13 @@ struct Compiler {
             const uint8_t src = source(n), sb = bufOf[src];
             if (k == GRAPH_KIND_OUT)     { p.mainBuf = sb; continue; }       // the buffer stays reserved
             if (k == GRAPH_KIND_OUT_SUB) { p.subBuf  = sb; continue; }
-            // Module or mono: in place when nobody else reads the source any more
+            // Module, mono or tap: in place when nobody else reads the source any more
             const bool inPlace = uses[src] == 1;
             bufOf[n] = inPlace ? sb : alloc(n);
             if (bufOf[n] == NONE) return false;
             if (inPlace) uses[src] = 0; else release(src);
-            if (k == GRAPH_KIND_MONO) {
-                GraphStep* s = emit(GRAPH_OP_MONO, bufOf[n], sb, n);
+            if (k == GRAPH_KIND_MONO || k == KIND_TAP) {
+                GraphStep* s = emit(k == KIND_TAP ? GRAPH_OP_COPY : GRAPH_OP_MONO, bufOf[n], sb, n);
                 if (!s) return false;
                 s->align = n == tap;
             } else {
@@ -465,12 +465,85 @@ static void fromVersion1(DspGraph& g) {
     for (uint8_t i = 0; i < g.nWires; i++) { g.wire[i].src = now(g.wire[i].src); g.wire[i].dst = now(g.wire[i].dst); }
 }
 
+// Virtual Bass of older firmware: type 6, built in as 0x0F and in the sub as 0x15 (fromVersion1() has no type for those).
+static bool isVirtualBass(const GraphNode& n) {
+    return n.kind == BLOCK_OLD_VIRTUAL_BASS || (n.kind == 0 && (n.id == 0x0F || n.id == 0x15));
+}
+static void dropVirtualBass(DspGraph& g) {
+    for (uint8_t i = 0; i < g.nNodes;) {
+        const uint8_t id = g.node[i].id;
+        if (!isVirtualBass(g.node[i])) { i++; continue; }
+        uint8_t src = NONE, n = 0;
+        for (uint8_t w = 0; w < g.nWires && src == NONE; w++) if (g.wire[w].dst == id && g.wire[w].src != id) src = g.wire[w].src;
+        for (uint8_t w = 0; w < g.nWires; w++) {
+            GraphWire k = g.wire[w];
+            if (k.src == id) k.src = src;
+            if (k.dst != id && k.src != NONE) g.wire[n++] = k;
+        }
+        memset(&g.wire[n], 0, (g.nWires - n) * sizeof(GraphWire));
+        g.nWires = n;
+        g.nNodes--;
+        memmove(&g.node[i], &g.node[i + 1], (g.nNodes - i) * sizeof(GraphNode));
+        g.node[g.nNodes] = {};
+        for (uint16_t at = 0; at < g.namesSize; at += 2 + g.names[at + 1]) {
+            if (g.names[at] != id) continue;
+            const uint16_t size = 2 + g.names[at + 1];
+            g.namesSize -= size;
+            memmove(&g.names[at], &g.names[at + size], g.namesSize - at);
+            memset(&g.names[g.namesSize], 0, size);
+            break;
+        }
+    }
+}
+
+// See GRAPH_FLAG_STEREO_SUB. Drawings with a mixer and full ones stay as they are. The app does the same with its files.
+static void addSubMono(DspGraph& g) {
+    auto into = [&](uint8_t id) -> GraphWire* {
+        for (uint8_t w = 0; w < g.nWires; w++) if (g.wire[w].dst == id) return &g.wire[w];
+        return nullptr;
+    };
+    auto idOf = [&](uint8_t kind) -> uint8_t {
+        for (uint8_t i = 0; i < g.nNodes; i++) if (g.node[i].kind == kind) return g.node[i].id;
+        return NONE;
+    };
+    auto onMain = [&](uint8_t id) {
+        uint8_t at = idOf(GRAPH_KIND_OUT);
+        for (uint8_t i = 0; i <= g.nNodes; i++) {
+            if (at == id) return true;
+            const GraphWire* w = into(at);
+            if (!w) return false;
+            at = w->src;
+        }
+        return false;
+    };
+    if (g.nNodes >= GRAPH_MAX_NODES || g.nWires >= GRAPH_MAX_WIRES || idOf(GRAPH_KIND_MIXER) != NONE) return;
+    // Up from OUT_SUB to the block of the main path
+    GraphWire* w = into(idOf(GRAPH_KIND_OUT_SUB));
+    for (uint8_t i = 0; w && !onMain(w->src); i++) {
+        const GraphNode* n = graphFindNode(g, w->src);
+        if (!n || n->kind == GRAPH_KIND_MONO || i == g.nNodes) return;
+        w = into(w->src);
+    }
+    const GraphNode* first = w ? graphFindNode(g, w->dst) : nullptr;
+    if (!first) return;
+    GraphNode mono = { ID_MONO, GRAPH_KIND_MONO, first->x, first->y, 0 };
+    while (graphFindNode(g, mono.id)) mono.id++;
+    if (mono.id != ID_MONO) mono.num = (uint8_t)(mono.id - ID_MONO + 1);
+    mono.num |= first->num & 0xC0;                      // turned like the block it stands in front of
+    for (uint8_t i = 0; i < g.nNodes; i++)
+        if (g.node[i].x == mono.x && g.node[i].y >= mono.y) g.node[i].y = place(g.node[i].y + ROW, 1);
+    g.wire[g.nWires++] = { mono.id, w->dst, w->pin, 0, 0 };
+    w->dst = mono.id;
+    w->pin = 0;
+    g.node[g.nNodes++] = mono;
+}
+
 static uint16_t graphCrc(const uint8_t* b, size_t len) { return blobCrc(b + 8, len - 8, blobCrc(b, 6)); }   // [6..7] = the CRC itself
 
 size_t graphPack(const DspGraph& g, uint8_t* out) {
     uint8_t* b = out;
     memset(b, 0, 8);
-    b[0] = GRAPH_BLOB_VERSION; b[1] = g.nNodes; b[2] = g.nWires;
+    b[0] = g.namesSize ? 3 : 2; b[1] = g.nNodes; b[2] = g.nWires; b[3] = GRAPH_FLAG_STEREO_SUB;
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += 5) {
         const GraphNode& n = g.node[i];
@@ -481,24 +554,40 @@ size_t graphPack(const DspGraph& g, uint8_t* out) {
         b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.invert ? 0x80 : 0));
         b[3] = (uint8_t)(w.gainQ88 & 0xFF); b[4] = (uint8_t)((uint16_t)w.gainQ88 >> 8);
     }
-    const size_t   n   = (size_t)(b - out);
+    memcpy(b, g.names, g.namesSize);
+    const size_t   n   = (size_t)(b - out) + g.namesSize;
     const uint16_t crc = graphCrc(out, n);
     out[6] = (uint8_t)(crc & 0xFF); out[7] = (uint8_t)(crc >> 8);
     return n;
 }
 
+// Is this a table of names: each for another block of the graph?
+static bool areNames(const uint8_t* t, size_t size, const DspGraph& g) {
+    for (size_t at = 0; at < size;) {
+        if (size - at < 2 || t[at + 1] == 0 || t[at + 1] > GRAPH_NAME_MAX || t[at + 1] > size - at - 2 || !graphFindNode(g, t[at])) return false;
+        for (size_t k = 0; k < at; k += 2u + t[k + 1]) if (t[k] == t[at]) return false;
+        at += 2u + t[at + 1];
+    }
+    return true;
+}
+
 bool graphUnpack(const uint8_t* b, size_t len, DspGraph& g) {
     memset(&g, 0, sizeof(g));
     if (len < 8 || b[0] < 1 || b[0] > GRAPH_BLOB_VERSION || b[1] > GRAPH_MAX_NODES || b[2] > GRAPH_MAX_WIRES) return false;
-    const bool   old  = b[0] == 1;
-    const size_t node = old ? 4 : 5;
-    if (len != 8u + node * b[1] + 5u * b[2] || graphCrc(b, len) != (uint16_t)(b[6] | (b[7] << 8))) return false;
+    const bool   old  = b[0] == 1, stereoSub = b[3] & GRAPH_FLAG_STEREO_SUB;
+    const size_t node = old ? 4 : 5, bare = 8u + node * b[1] + 5u * b[2];
+    if ((b[0] < 3 ? len != bare : len < bare || len - bare > GRAPH_NAMES_MAX) || graphCrc(b, len) != (uint16_t)(b[6] | (b[7] << 8))) return false;
     g.nNodes = b[1]; g.nWires = b[2];
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += node) g.node[i] = { b[0], b[1], b[2], b[3], old ? (uint8_t)0 : b[4] };
     for (uint8_t i = 0; i < g.nWires; i++, b += 5)
         g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x7F), (uint8_t)(b[2] >> 7), (int16_t)(b[3] | (b[4] << 8)) };
     if (old) fromVersion1(g);
+    if (!areNames(b, len - bare, g)) return false;
+    g.namesSize = (uint16_t)(len - bare);
+    memcpy(g.names, b, g.namesSize);
+    dropVirtualBass(g);
+    if (!stereoSub) addSubMono(g);
     return true;
 }
 

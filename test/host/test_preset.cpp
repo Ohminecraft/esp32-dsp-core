@@ -104,22 +104,24 @@ static void change(Rng& r) {
 #else
     static const uint8_t PLACES[] = { MODULE_ID_DRC, MODULE_ID_POST_GAIN, MODULE_ID_EQ_DSP_1 };
 #endif
-    static const uint8_t OPTIONAL[] = { MODULE_ID_EXCITER, MODULE_ID_COMPANDER, MODULE_ID_EQ_DSP_2, MODULE_ID_ISF_1, MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_VIRTUAL_BASS };
+    static const uint8_t OPTIONAL[] = { MODULE_ID_EXCITER, MODULE_ID_COMPANDER, MODULE_ID_EQ_DSP_2, MODULE_ID_ISF_1, MODULE_ID_LEFTRIGHT_EQ };
     DspGraph g = factory();
     for (uint8_t id : OPTIONAL) {
         if (r.pick(2)) continue;
         removeNode(g, id);
         if (r.pick(2)) insert(g, id, builtinType(id), PLACES[r.pick(sizeof(PLACES))]);
     }
-    for (int i = r.pick(6); i > 0; i--) { const uint8_t id = 0x20 + r.pick(0x60); if (!graphFindNode(g, id)) insert(g, id, 1 + r.pick(BLOCK_TYPES - 1), PLACES[r.pick(sizeof(PLACES))]); }
+    for (int i = r.pick(6); i > 0; i--) { const uint8_t id = 0x20 + r.pick(0x60); if (!graphFindNode(g, id)) insert(g, id, TYPES[r.pick(sizeof(TYPES))], PLACES[r.pick(sizeof(PLACES))]); }
     for (int i = 0; i < g.nNodes; i++) { g.node[i].x = (uint8_t)r.pick(256); g.node[i].y = (uint8_t)r.pick(256); }
+    for (int i = 0; i < g.nNodes; i++) if (!r.pick(6)) setName(g, g.node[i].id, &"abcdefghijklmnopqrstuvwxyz012345"[r.pick(32)]);
     if (!use(g)) { check(false, "a graph of the test was refused"); exit(1); }
-    static const uint8_t LIKE[BLOCK_TYPES] = { 0, MODULE_ID_POST_GAIN, MODULE_ID_EQ_DSP_1, MODULE_ID_COMPANDER, MODULE_ID_EXCITER, MODULE_ID_DYNAMIC_BASS, MODULE_ID_VIRTUAL_BASS, MODULE_ID_DYNAMIC_EQ, MODULE_ID_ISF_1, MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_DRC };
+    static const uint8_t LIKE[BLOCK_TYPES] = { 0, MODULE_ID_POST_GAIN, MODULE_ID_EQ_DSP_1, MODULE_ID_COMPANDER, MODULE_ID_EXCITER, MODULE_ID_DYNAMIC_BASS, 0, MODULE_ID_DYNAMIC_EQ, MODULE_ID_ISF_1, MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_DRC, MODULE_ID_EXCITER };
     for (int i = 0; i < g.nNodes; i++) {
         if (g.node[i].kind >= BLOCK_TYPES) continue;
         const uint8_t id = g.node[i].id;
         for (int k = 0; k < 12; k++) { const Command c = randomCommand(r, LIKE[g.node[i].kind]); send(c.cmd, id, c.data); }
         if (r.pick(3)) send(CMD_ENABLE_MODULE, id);
+        if (r.pick(2)) send(CMD_SET_PARAM, id, Bytes{ PARAM_FILTER_FORM } + f32({ (float)r.pick(2) }));
         if (g.node[i].kind != BLOCK_ISF) continue;
         // The fixed level is for tests and not part of a preset. Presets below the highest one that nobody has set work too,
         // but are not reported until the next load.
@@ -210,10 +212,10 @@ static void older(const char* file) {
     const Frames part = state();
     load(0); const Frames base = state();
     int kept = 0, reset = 0;
-    static const uint8_t SUB[] = { MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_VIRTUAL_BASS, MODULE_ID_SUB_EQ, MODULE_ID_SUB_DYNAMIC_EQ, MODULE_ID_SUB_DRC, MODULE_ID_SUB_GAIN };
+    static const uint8_t SUB[] = { MODULE_ID_SUB_DYNAMIC_BASS, MODULE_ID_SUB_EQ, MODULE_ID_SUB_DYNAMIC_EQ, MODULE_ID_SUB_DRC, MODULE_ID_SUB_GAIN };
     for (uint8_t id : SUB) reset += about(part, id) == about(base, id);
     for (uint8_t id : { MODULE_ID_COMPANDER, MODULE_ID_DRC, MODULE_ID_EQ_DSP_1 }) kept += about(part, id) == about(s2, id);
-    check(reset == 6 && kept == 3, "a slot from before the sub output: factory settings for the sub, the rest as saved", reset * 10 + kept);
+    check(reset == 5 && kept == 3, "a slot from before the sub output: factory settings for the sub, the rest as saved", reset * 10 + kept);
 #endif
 
     // The first firmware with a graph: key "graph" next to the structs. This one is from there: Dynamic Bass left out, the
@@ -274,6 +276,34 @@ static void damaged() {
     check(g_heap.blocks == heap && fresh(), "nonsense with a right checksum: no crash, nothing left behind; drawings that were taken", graphs);
 }
 
+// A preset saved while there was a Virtual Bass (built in, in the sub, added), with a record for each of them
+static void virtualBass() {
+    g_nvs.clear(); startDevice();
+    Rng r{ 31 }; change(r);
+    DspGraph g = factory(); insert(g, 0x25, BLOCK_COMPANDER, MODULE_ID_DRC); setName(g, 0x25, "after"); use(g);
+    send(CMD_SET_PARAM, 0x25, Bytes{ 0 } + f32({ -41 })); send(CMD_ENABLE_MODULE, 0x25);
+    save(1); load(1);
+    const DspGraph want = now(); const Frames told = state(); const std::vector<float> heard = sound();
+    const Bytes mine = slot(1)["preset"];
+    const size_t size = mine[4] | mine[5] << 8;
+
+    DspGraph old = want;
+    insert(old, 0x0F, 6, MODULE_ID_DYNAMIC_EQ); insert(old, 0x20, 6, 0x25); setName(old, 0x20, "warm");
+#ifdef USING_SUB_OUT
+    insert(old, 0x15, 6, MODULE_ID_SUB_EQ);
+#endif
+    Bytes blob(GRAPH_BLOB_MAX); blob.resize(graphPack(old, blob.data()));
+    Bytes data = Bytes{ 1, 0, 0, 0, (uint8_t)blob.size(), (uint8_t)(blob.size() >> 8) } + blob;
+    for (uint8_t id : { 0x0F, 0x20, 0x15 }) { const int32_t v[5] = { 120, 85, 20, -350, 60 }; data = data + Bytes{ id, 6, 1, 20, 0, 0 } + Bytes((const uint8_t*)v, (const uint8_t*)(v + 5)); }
+    data = data + Bytes(mine.begin() + 6 + size, mine.end());
+    const uint16_t c = crc(data.data() + 4, data.size() - 4, crc(data.data(), 2)); data[2] = (uint8_t)c; data[3] = (uint8_t)(c >> 8);
+    change(r); slot(1)["preset"] = data;
+    check(load(1) && !graphFindNode(now(), 0x0F) && !graphFindNode(now(), 0x15) && !graphFindNode(now(), 0x20) && now().nNodes == want.nNodes && now().nWires == want.nWires, "virtual bass in a preset: left out of the drawing");
+    check(equal(sound(), heard), "virtual bass in a preset: the rest sounds as it was saved");
+    save(1); load(1);
+    check(slot(1)["preset"].size() == mine.size() && equal(sound(), heard) && about(state(), 0x25) == about(told, 0x25), "virtual bass in a preset: saved again without it", (int)slot(1)["preset"].size());
+}
+
 static void noRoom() {
     g_nvs.clear(); startDevice();
     Rng r{ 21 }; change(r); save(1); load(1); const Frames s = state();
@@ -318,9 +348,9 @@ static void playing() {
     const auto back = [&] { for (int i = 0; i < 1000 && pl->graphBusy(); i++) delay(1); return !pl->graphBusy(); };
     check(pm.loadPreset(0, *pl, post, &ctx) && at == 0 && back() && same(now(), factory()), "playing, another graph: applied in silence, then the sound comes back");
     check(pm.loadPreset(0, *pl, post, &ctx) && at == 3 && !pl->graphBusy(), "playing, same graph: no gap");
-    check(pm.loadPreset(3, *pl, post, &ctx) && at == 0 && back() && same(now(), g) && pl->getCompander()._thresholdDb == -33, "playing: a preset with an added block");
+    check(pm.loadPreset(3, *pl, post, &ctx) && at == 0 && back() && same(now(), g) && pl->getCompander().getKnee(0).level == -33, "playing: a preset with an added block");
     send(CMD_SET_PARAM, MODULE_ID_COMPANDER, Bytes{ 0 } + f32({ -12 })); save(4); load(0); back(); load(4); back();
-    check(pl->getCompander()._thresholdDb == -12, "a save waits for the commands before it");
+    check(pl->getCompander().getKnee(0).level == -12, "a save waits for the commands before it");
     stop = true; audio.join();
 }
 
@@ -332,6 +362,7 @@ int main(int argc, char** argv) {
     roundTrip();
     older(argc > 1 ? argv[1] : "");
     damaged();
+    virtualBass();
     noRoom();
     memory();
     playing();
