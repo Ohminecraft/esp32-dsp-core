@@ -194,6 +194,13 @@ struct BlockParams {
         f.f32(b.getFreq(), 5.0f, [&](float v) { b.setFreq(v); });
     }
 
+    // ── Limiter ──
+    template <class F> static void head(F& f, Limiter& l) {
+        f.f32(l.getCeiling(),   -1.0f,  [&](float v) { l.setCeiling(v); });
+        f.f32(l.getRelease(),   100.0f, [&](float v) { l.setRelease(v); });
+        f.f32(l.getLookahead(), 2.0f,   [&](float v) { l.setLookahead(v); });
+    }
+
     // ── Dynamic EQ: an item is band i of the low EQ and of the high EQ ──
     template <class F> static void head(F& f, DynamicEQ& d) {
         f.i32(d._lowThreshDb,    -4000, [&](int32_t v) { d.setLowEnergyThreshold(v); });
@@ -290,6 +297,7 @@ template <class F> static bool withType(DspModule& m, F f) {
         case BLOCK_DRC:          f(static_cast<DRC&>(m));                   return true;
         case BLOCK_BASS_ENHANCER: f(static_cast<BassEnhancer&>(m));         return true;
         case BLOCK_DC_BLOCKER:   f(static_cast<DcBlocker&>(m));             return true;
+        case BLOCK_LIMITER:      f(static_cast<Limiter&>(m));               return true;
         default:                 return false;
     }
 }
@@ -433,6 +441,7 @@ DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate) {
         case BLOCK_DRC:          m = make<DRC>(id, sampleRate);                   break;
         case BLOCK_BASS_ENHANCER: m = make<BassEnhancer>(id, sampleRate);         break;
         case BLOCK_DC_BLOCKER:   m = make<DcBlocker>(id, sampleRate);             break;
+        case BLOCK_LIMITER:      m = make<Limiter>(id, sampleRate);               break;
     }
     if (!m) return nullptr;
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < BLOCK_HEAP_RESERVE) { destroyBlock(m); return nullptr; }

@@ -160,6 +160,23 @@ static void dcBlocker() {
     send(CMD_SET_GRAPH);
 }
 
+// ── Limiter: behind Post Gain, where no other effect may be ──
+static void limiter() {
+    const uint8_t id = 0x53, eq = 0x54;
+    const uint8_t out = [] { const DspGraph g = now(); for (int i = 0; i < g.nNodes; i++) if (g.node[i].kind == GRAPH_KIND_OUT) return g.node[i].id; return (uint8_t)0; }();
+    const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float x; memcpy(&x, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] == v.size()) v.push_back(x); else v.push_back(-1); } return v; };
+    check(!accepted(edit([&](DspGraph& g) { insert(g, eq, BLOCK_EQ, out); })), "limiter: an EQ in its place is refused");
+    check(accepted(edit([&](DspGraph& g) { insert(g, id, BLOCK_LIMITER, out); })) && told() == std::vector<float>{ -1, 100, 2 }, "limiter: a new one behind Post Gain, as it is reported");
+    int taken = 0; const float to[] = { -3.5f, 45.5f, 1.25f };
+    for (uint8_t p = 0; p < 3; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
+    check(taken == 3 && told() == std::vector<float>{ -3.5f, 45.5f, 1.25f }, "limiter: every parameter", taken);
+    for (uint8_t p = 0; p < 3; p++) param(id, p, 9999);
+    const bool most = told() == std::vector<float>{ 0, 2000, 5 };
+    for (uint8_t p = 0; p < 3; p++) param(id, p, -9999);
+    check(most && told() == std::vector<float>{ -24, 10, 0.5f }, "limiter: the largest and the smallest values");
+    send(CMD_SET_GRAPH);
+}
+
 // ── The rest of the Compander: the times of the level and the gain, and the points of its curve ──
 static void curve() {
     struct Value { uint8_t id; float set, is; };
@@ -280,6 +297,7 @@ static Bytes valueOf(DspModule* m) {
         case BLOCK_DYNAMIC_EQ:   { auto& b = static_cast<DynamicEQ&>(*m); return f32({ b.getEnergyDb(), b.getAlphaLow(), b.getAlphaHigh() }); }
         case BLOCK_COMPANDER:    { auto& b = static_cast<Compander&>(*m); return f32({ b.getEnvLinear(), b.getGainDb() }); }
         case BLOCK_BASS_ENHANCER: { auto& b = static_cast<BassEnhancer&>(*m); return f32({ b.getLevelDb(), b.getBoostDb() }); }
+        case BLOCK_LIMITER:      { auto& b = static_cast<Limiter&>(*m); return f32({ b.getLevelDb(), b.getGainDb() }); }
         case BLOCK_DRC:          { auto& b = static_cast<DRC&>(*m); return f32({ b.getBandGainDb(0), b.getBandGainDb(1), b.getBandGainDb(2), b.getBandGainDb(3) }); }
     }
     return {};
@@ -294,7 +312,7 @@ static void sound() {
     }
 }
 static void meters() {
-    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC }, { BLOCK_BASS_ENHANCER, CMD_REPORT_BASSENH } };
+    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC }, { BLOCK_BASS_ENHANCER, CMD_REPORT_BASSENH }, { BLOCK_LIMITER, CMD_REPORT_LIMITER } };
     static const int TYPES = sizeof(M) / sizeof(M[0]);
     resetBlock(pl->getPreGain()); param(MODULE_ID_PRE_GAIN, 1, 0);
     edit([](DspGraph& g) { for (auto& m : M) insert(g, 0x40 + m.type, m.type, MODULE_ID_EQ_DSP_2); });
@@ -363,5 +381,6 @@ int main() {
     meters();
     bassEnhancer();
     dcBlocker();
+    limiter();
     return fails ? 1 : 0;
 }

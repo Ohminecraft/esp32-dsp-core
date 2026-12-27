@@ -604,6 +604,13 @@ void ParamController::sendBlock(uint8_t id) {
         case BLOCK_DC_BLOCKER:
             sendParam(id, 0, static_cast<const DcBlocker&>(*m).getFreq());
             break;
+        case BLOCK_LIMITER: {
+            const Limiter& l = static_cast<const Limiter&>(*m);
+            sendParam(id, 0, l.getCeiling());
+            sendParam(id, 1, l.getRelease());
+            sendParam(id, 2, l.getLookahead());
+            break;
+        }
         case BLOCK_DRC: {
             const DRC& d = static_cast<const DRC&>(*m);
             sendParam(id, 0, (float)d._mode);
@@ -689,6 +696,13 @@ void ParamController::sendMeter(uint8_t id) {
                 cmd = CMD_REPORT_BASSENH;
                 put(b.getLevelDb());
                 put(b.getBoostDb());
+                break;
+            }
+            case BLOCK_LIMITER: {
+                const Limiter& l = static_cast<const Limiter&>(*m);
+                cmd = CMD_REPORT_LIMITER;
+                put(l.getLevelDb());
+                put(l.getGainDb());
                 break;
             }
             case BLOCK_DRC:             // bands 0 (low), 1 (mid), 2 (high), 3
@@ -1008,6 +1022,15 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
         case BLOCK_DC_BLOCKER:
             if (paramId == 0) static_cast<DcBlocker&>(*m).setFreq(fValue);      // Hz
             break;
+        case BLOCK_LIMITER: {
+            Limiter& l = static_cast<Limiter&>(*m);
+            switch (paramId) {
+                case 0: l.setCeiling(fValue);   break; // dBTP
+                case 1: l.setRelease(fValue);   break; // ms
+                case 2: l.setLookahead(fValue); break; // ms
+            }
+            break;
+        }
         case BLOCK_DRC: {
             DRC& drc = static_cast<DRC&>(*m);
 

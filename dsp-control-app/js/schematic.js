@@ -35,7 +35,8 @@ const { KIND, TYPE } = graphCore;
 const { UNIT, WIDTH, HEIGHT } = schemCore;
 const ALWAYS_ON = new Set([MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.POST_GAIN]);      // no switch
 const PALETTE = [['eq', 'EQ'], ['lreq', 'Left/Right EQ'], ['dyneq', 'Dynamic EQ'], ['isf', 'ISF'], ['drc', 'DRC'], ['comp', 'Compander'],
-                 ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['bassenh', 'Bass Enhancer'], ['dcblock', 'DC Blocker'], ['gain', 'Gain'], ['mix', 'Mixer'], ['mono', 'Mono']];
+                 ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['bassenh', 'Bass Enhancer'], ['dcblock', 'DC Blocker'], ['limiter', 'Limiter'],
+                 ['gain', 'Gain'], ['mix', 'Mixer'], ['mono', 'Mono']];
 const MARGIN = 20, MIN_ZOOM = 0.4, MAX_ZOOM = 1.5, FIT_ZOOM = 0.6;     // FIT_ZOOM: not smaller by itself
 const DRAG_FROM = 5;                                    // pixels; less is a tap
 const HOLD_MS = 500;                                    // a pin that is held so long turns the block
@@ -529,7 +530,8 @@ function showNotes() {
     if (draft.file?.notes.length) note('sc-warning sc-list', draft.file.notes.join('\n'));
     if (!graph()) return;
     const settings = blockSettings.ofGraph(device.model, graph(), draft.file?.settings);
-    schemCore.warnings(graph(), (id) => blockSettings.hasLowPass(settings[id]), (id) => blockSettings.shiftsPhase(nodeOf(id), settings[id])).forEach(t => note('sc-warning', t));
+    schemCore.warnings(graph(), (id) => blockSettings.hasLowPass(settings[id]), (id) => blockSettings.shiftsPhase(nodeOf(id), settings[id]),
+        (id) => settings[id]?.gain > 0).forEach(t => note('sc-warning', t));
 }
 
 // ─── Panel ───────────────────────────────────────────────────────────────────

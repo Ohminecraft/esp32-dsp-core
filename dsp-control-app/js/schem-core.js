@@ -23,7 +23,7 @@ const TITLES = {                                        // by the names of the C
     in: 'IN', out: 'OUT L/R', out_sub: 'OUT SUB', mono: 'Mono', mix: 'Mixer',
     menu_gain: 'MM Gain', pre_eq: 'Pre EQ', pre_gain: 'Pre Gain', post_gain: 'Post Gain', sub: 'Sub Gain',
     gain: 'Gain', eq: 'EQ', comp: 'Compander', exciter: 'Exciter', dynbass: 'Dynamic Bass',
-    dyneq: 'Dynamic EQ', isf: 'ISF', lreq: 'Left/Right EQ', drc: 'DRC', bassenh: 'Bass Enhancer', dcblock: 'DC Blocker'
+    dyneq: 'Dynamic EQ', isf: 'ISF', lreq: 'Left/Right EQ', drc: 'DRC', bassenh: 'Bass Enhancer', dcblock: 'DC Blocker', limiter: 'Limiter'
 };
 
 function titleOf(g, id) {
@@ -142,16 +142,21 @@ function factory(withSub) {
 // ─── Warnings ────────────────────────────────────────────────────────────────
 
 /** Things that are allowed and probably not wanted. hasLowPass(id): is the block an EQ with a low-pass that is on?
- *  shiftsPhase(id): does it have filters that are on? */
-function warnings(g, hasLowPass, shiftsPhase = () => false) {
+ *  shiftsPhase(id): does it have filters that are on? raises(id): is it a gain above 0 dB? */
+function warnings(g, hasLowPass, shiftsPhase = () => false, raises = () => false) {
     const { main, sub, whole } = paths(g), out = [];
     if (!whole) return out;                             // half a drawing: too early
     const heard = (id, through) => [...above(g, id, through, true)], kind = (id) => g.nodes.find(n => n.id === id).kind;
-    const late = (ids) => ids.length > 2 && heard(ids.at(-2), n => n.kind !== TYPE.DRC)       // effects that no DRC follows, but one is before them
-        .some(id => kind(id) < KIND.IN && kind(id) !== TYPE.DRC && id !== ids.at(-2) && heard(id).some(up => kind(up) === TYPE.DRC));
+    const protects = (id) => [TYPE.DRC, TYPE.LIMITER].includes(kind(id));
+    /** The DRC or limiter that comes before effects which none follows. The gain at the end is no such effect: see raises() */
+    const passed = (ids) => ids.length < 3 || protects(ids.at(-2)) ? undefined
+        : heard(ids.at(-2), n => !protects(n.id)).filter(id => kind(id) < KIND.IN && !protects(id) && id !== ids.at(-2)).flatMap(id => heard(id)).find(protects);
     const straight = (ids, through) => ids.length > 0 && heard(ids.at(-1), through).includes(ids[0]);           // from IN to the output, not only through certain blocks
-    if (late(main)) out.push('DRC is not the last effect of the main path. Effects after it can raise the level again, its protection does not cover them.');
-    if (late(sub)) out.push('DRC is not the last effect of the sub path. Effects after it can raise the level again, its protection does not cover them.');
+    for (const [ids, name] of [[main, 'main'], [sub, 'sub']]) {
+        const drc = passed(ids), end = ids.at(-2);
+        if (drc !== undefined) out.push(`${titleOf(g, drc)} is not the last effect of the ${name} path. Effects after it can raise the level again, its protection does not cover them.`);
+        else if (ids.length > 2 && raises(end) && heard(end).some(id => kind(id) === TYPE.LIMITER)) out.push(`${titleOf(g, end)} raises what the limiter before it has limited.`);
+    }
     if (straight(sub, n => !hasLowPass(n.id))) out.push('No EQ with a low-pass on the way to the sub: it gets the full range.');
     if (heard(main.at(-1)).includes(main[0]) && !straight(main, n => n.kind !== KIND.MONO)) out.push('The main output is mono: its signal comes from a Mono block.');
     for (const n of g.nodes) {

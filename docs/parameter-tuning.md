@@ -29,7 +29,7 @@ Pre Gain (`pre_gain`), Post Gain (`post_gain`), Sub Gain (`sub`), added gain blo
 | Phase invert (Sub Gain and added blocks) | `invert` | on / off | off |
 
 - Pre Gain comes before the effects. Lower it when an EQ raises the level much.
-- Post Gain is the last block. There is no limiter after it: what is louder than full scale is cut off.
+- Post Gain is the last block, but for a [Limiter](#limiter) behind it. Without one, what is louder than full scale is cut off.
 - Mono sends (L+R)/2 to both sides. The Mono block of the drawing does the same and has nothing to set.
 - The switch of Sub Gain turns the sub output on and off. Phase invert helps when sub and speakers cancel each other around the crossover: use the setting with more bass.
 - MM Gain is the volume of the display and has no settings here.
@@ -240,6 +240,25 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - Switching it on makes no thump. Switching it off while there is an offset brings the offset back at once, which can be heard.
 - To protect a small speaker from low bass, use a high-pass of an EQ: this one is not steep enough.
 
+### Limiter
+
+`limiter1`, only as an added block. Nothing leaves it above the ceiling, however suddenly the level rises. It is the only effect that may stand between Post Gain and OUT, or between Sub Gain and OUT SUB: there it holds everything that comes before it.
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Ceiling | `ceiling` | -24 to 0 dBTP | -1 |
+| Release | `release` | 10 to 2000 ms | 100 |
+| Lookahead | `lookahead` | 0.5 to 5 ms | 2 |
+
+- It measures the true peak: the music between two samples can be louder than the samples, up to 3 dB with high tones. The samples never get above the ceiling. The peaks between them are read up to 0.4 dB too low at 15 kHz, and more above that, which is why the ceiling is -1 dB from the factory.
+- Below the ceiling the sound is not changed at all, only later: by the lookahead and about 0.1 ms.
+- Both channels always get the same gain, so the stereo picture stays.
+- A short release is louder, and changes the sound of deep bass that is limited all the time. Then take 300 to 500 ms.
+- The meter shows the true peak that comes in and how far the gain is taken down. If it is always at work by several dB, lower Pre Gain or Post Gain.
+- Changing the lookahead, or switching the block on, interrupts the sound for a few ms.
+- With a limiter only on the sub path, the sub comes later than the speakers by its lookahead. With one of the same lookahead on both, they are in time.
+- It protects the DAC and the amplifier input from clipping. It does not know the speaker: for one that must get less, lower the ceiling.
+
 ### Hidden parameters
 
 Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<name>`; the panels do not show them. They belong to the block like all the others: presets and exported files keep them.
@@ -247,7 +266,7 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 - `help bassenh1` lists them with range and factory value, `get bassenh1.adv` shows all of them, and `get bassenh1` those that are not at the factory value.
 - `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
 - `set bassenh1.adv factory` puts all of a block back, `set bassenh1.adv.gate factory` a single one.
-- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, DRC, DC Blocker, Gain and Mixer have none.
+- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, DRC, DC Blocker, Limiter, Gain and Mixer have none.
 
 | Block | `adv.` | Range | Factory | What it does |
 |---|---|---|---|---|
@@ -291,7 +310,7 @@ Các bảng ở phần tiếng Anh cho biết tên trên bảng chỉnh, tên tr
 ### [Gain](#gain)
 
 - Pre Gain nằm trước các hiệu ứng, giảm nó khi EQ nâng nhiều.
-- Post Gain là khối cuối. Sau nó không có limiter, phần vượt mức tối đa sẽ bị cắt.
+- Post Gain là khối cuối, chỉ có thể đặt thêm [Limiter](#limiter) sau nó. Không có Limiter thì phần vượt mức tối đa bị cắt.
 - Mono đưa (L+R)/2 ra cả hai kênh. Khối Mono trong hình vẽ cũng làm đúng việc đó và không có gì để chỉnh.
 - Công tắc của Sub Gain bật và tắt ngõ ra sub. Phase invert dùng khi sub và loa chính triệt nhau quanh điểm cắt: chọn vị trí nào nghe nhiều bass hơn.
 - MM Gain là âm lượng trên màn hình, không có gì để chỉnh ở đây.
@@ -376,6 +395,20 @@ Chỉ có dạng khối thêm vào (`dcblock1`). Bỏ thành phần DC, là ph�
 - Dùng cho nguồn analog hoặc bản thu bị lệch DC. Nhạc qua Bluetooth bình thường không có DC.
 - Bật khối thì không có tiếng bụp. Tắt khối lúc đang có DC thì phần lệch trở lại ngay, có thể nghe thấy.
 - Muốn bảo vệ loa nhỏ khỏi bass thấp thì dùng high-pass của EQ, khối này không đủ dốc.
+
+### [Limiter](#limiter)
+
+Chỉ có dạng khối thêm vào (`limiter1`). Tín hiệu ra không bao giờ vượt Ceiling, dù mức vào tăng đột ngột đến đâu. Đây là hiệu ứng duy nhất được phép đứng giữa Post Gain và OUT, hoặc giữa Sub Gain và OUT SUB. Đặt ở đó thì nó chặn được mọi thứ phía trước.
+
+- Ceiling (`ceiling`): -24 đến 0 dBTP, xuất xưởng -1. Release (`release`): 10 đến 2000 ms, xuất xưởng 100. Lookahead (`lookahead`): 0.5 đến 5 ms, xuất xưởng 2.
+- Khối đo true peak: tín hiệu giữa hai mẫu có thể lớn hơn chính các mẫu, tới 3 dB ở tần số cao. Các mẫu không bao giờ vượt Ceiling. Đỉnh giữa hai mẫu có thể bị đọc thấp hơn tối đa 0.4 dB ở 15 kHz, cao hơn nữa thì sai nhiều hơn, vì vậy giá trị xuất xưởng là -1 dB.
+- Dưới Ceiling thì âm thanh giữ nguyên hoàn toàn, chỉ trễ thêm bằng Lookahead cộng khoảng 0.1 ms.
+- Hai kênh luôn giảm như nhau nên hình ảnh stereo không lệch.
+- Release ngắn thì nghe to hơn, nhưng làm đổi tiếng bass sâu khi khối phải giảm liên tục. Lúc đó nên đặt 300 đến 500 ms.
+- Đồng hồ cho biết true peak đi vào và gain đang bị giảm bao nhiêu. Nếu lúc nào cũng giảm vài dB thì nên hạ Pre Gain hoặc Post Gain.
+- Đổi Lookahead hoặc bật khối làm tiếng ngắt vài ms.
+- Nếu chỉ đường sub có Limiter thì sub trễ hơn loa chính đúng bằng Lookahead. Đặt cùng Lookahead cho cả hai đường thì chúng khớp nhau.
+- Khối bảo vệ DAC và ngõ vào ampli khỏi bị cắt đỉnh. Nó không biết loa chịu được bao nhiêu: loa yếu hơn thì hạ Ceiling.
 
 ### [Thông số ẩn](#hidden-parameters)
 

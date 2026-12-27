@@ -74,7 +74,7 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 
 ### 4.1 Block
 
-- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF, Left/Right EQ, DRC, Bass Enhancer, DC Blocker. Số 6 là Virtual Bass, đã bỏ. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
+- **Loại** là số cố định trong firmware, ghi vào preset nên không bao giờ đánh lại: Volume, EQ, Compander, Exciter, Dynamic Bass, Dynamic EQ, ISF, Left/Right EQ, DRC, Bass Enhancer, DC Blocker, Limiter. Số 6 là Virtual Bass, đã bỏ. Ngoài ra có cổng IN, OUT, OUT SUB, block Mono và Mixer.
 - **ID** là địa chỉ của một block trong lệnh, CLI và preset. `0x01-0x14` là block có sẵn (`0x0F` và `0x15` là Virtual Bass, đã bỏ, không dùng lại), `0x16-0x1F` để dành, `0x20-0x7F` là block thêm vào, từ `0x80` là cổng, Mono và Mixer.
 - Thêm một EQ khi EQ 2 đang không dùng thì lấy lại EQ 2 trước, hết mới tạo block mới. Tên block mới là loại cộng số (`eq3`, `drc2`); số đó lưu trong sơ đồ nên xoá block khác không làm đổi tên.
 - Block mới có tham số mặc định và ở trạng thái tắt, trừ block Volume.
@@ -82,7 +82,7 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 ### 4.2 Sơ đồ mặc định và phần khoá
 
 - Mặc định: `IN → MM Param Gain → Pre EQ → Pre Gain`, rồi chia hai: main (Compander đến Post Gain) và sub (Mono đến Sub Gain).
-- **Khoá**: `IN → MM Param Gain → Pre EQ` ở đầu, `Post Gain` ngay trước OUT, `Sub Gain` ngay trước OUT SUB. Lý do: volume và tone trên TFT phải tác động lên cả hai đầu ra, và Sub Gain là công tắc của sub.
+- **Khoá**: `IN → MM Param Gain → Pre EQ` ở đầu, `Post Gain` ngay trước OUT, `Sub Gain` ngay trước OUT SUB. Từ ngày 28/12/2026 Limiter, và chỉ Limiter, được đứng xen giữa gain cuối và ngõ ra. Lý do: volume và tone trên TFT phải tác động lên cả hai đầu ra, và Sub Gain là công tắc của sub.
 - Delay căn sub đặt ở chỗ đường sub rời đường main. Sub rời main ở nhiều chỗ (qua Mixer) thì delay đặt ở chỗ mọi nhánh của sub đều đi qua.
 - Trên đường sub có block Mono thì sub là mono (sơ đồ mặc định), không có thì sub là stereo (từ 3d). ESP32 thường luôn mono.
 - Main lấy tín hiệu từ một effect của sub được, nhưng phần đó là mono.
@@ -165,7 +165,7 @@ Board của người dùng còn khoảng 100 KB RAM trong và 8 MB PSRAM, nên g
 - **Đổi định dạng preset**: đọc sai slot cũ là mất cài đặt của người dùng. Host test phải lấy slot do code v20 thật ghi ra, nạp bằng code mới rồi so cả tham số lẫn âm thanh.
 - **Quá tải CPU**: app cảnh báo, nhưng firmware không chặn. Bật nhiều block nặng vẫn vỡ tiếng như trước.
 - **Trộn tín hiệu gốc với tín hiệu đã qua IIR** có thể bị lõm tần số do lệch pha. Bù trễ không sửa được việc này, app chỉ cảnh báo.
-- **Cộng hai nhánh giống nhau tăng 6 dB**, mà sau Post Gain chưa có limiter. Mỗi ngõ của Mixer để sẵn -6 dB.
+- **Cộng hai nhánh giống nhau tăng 6 dB**, nên đặt Limiter sau Post Gain. Mỗi ngõ của Mixer để sẵn -6 dB.
 
 ## 8. Các giai đoạn
 

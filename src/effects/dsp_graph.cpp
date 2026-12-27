@@ -187,11 +187,16 @@ struct Compiler {
         return count == 1;
     }
     uint8_t source(uint8_t n) const { return from[in[n][0]]; }
-    // `gain` sits right before an output and feeds nothing else
+    // `gain` sits right before an output and feeds nothing else. Only limiters may stand between the two.
     bool lockedOutput(uint8_t port, uint8_t gain) {
-        const uint8_t n = source(port);
+        uint8_t n = source(port), next = port;
+        while (kind[n] == BLOCK_LIMITER) {
+            if (!leadsOnlyTo(n, next)) return fail(GRAPH_ERR_LOCKED, n);
+            next = n;
+            n = source(n);
+        }
         if (id[n] != gain) return fail(GRAPH_ERR_LOCKED, port);
-        return leadsOnlyTo(n, port) || fail(GRAPH_ERR_LOCKED, n);
+        return leadsOnlyTo(n, next) || fail(GRAPH_ERR_LOCKED, n);
     }
 
     bool checkLocks() {

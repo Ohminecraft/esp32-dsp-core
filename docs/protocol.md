@@ -61,7 +61,7 @@ The answer is an ACK if nothing else is said.
 | `0C` | SET_ISF_BAND_PARAMS | `[preset 0-9][band 0-9][enabled][type][frequency Hz f32][gain dB x 256 f32][Q x 1024 f32]` |
 | `0D` | GET_ISF_STATE | none. Answer: `41` |
 | `0E` | SET_ISF_CONFIG | `[number of presets u8][RMS window ms f32][slew ms f32][override dB f32][lookahead ms f32]`, override -9999 = follow the signal |
-| `49` | GET_MODULE_METER | module `F0`, `[block ID]`. Answer: `45` to `48` or `62`, or nothing while the block does not run |
+| `49` | GET_MODULE_METER | module `F0`, `[block ID]`. Answer: `45` to `48`, `62` or `63`, or nothing while the block does not run |
 
 An EQ band has 19 bytes: `[pregain dB f32][band u8][enabled u8][type u8][frequency Hz f32][gain f32][Q f32]`.
 
@@ -84,6 +84,7 @@ In a state dump the device sends `01` and `04` to `07` itself, with the values t
 | `47` | REPORT_COMPANDER | `[envelope, linear f32][gain dB f32]`, the gain without the make-up gain |
 | `48` | REPORT_DRC | 4 x f32, gain in dB of the bands 0 to 3 |
 | `62` | REPORT_BASSENH | `[bass level dB f32][boost dB f32]` of a Bass Enhancer |
+| `63` | REPORT_LIMITER | `[true peak that comes in dB f32][gain dB f32, 0 or less]` of a Limiter |
 
 #### State and presets (module `F0`)
 
@@ -152,6 +153,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | Dynamic Bass | 0 cutoff Hz, 1 boost dB, 2 enhanced, 3 boost threshold dB, 4 neutral threshold dB, 5 clip threshold dB, 6 clip attack ms, 7 clip release ms, 8 lookahead ms |
 | Bass Enhancer | 0 strength %, 1 low-pass corner Hz, 2 high-pass corner Hz, 3 harmonics % (0-100), 4 crossover Hz, 5 balance % |
 | DC Blocker | 0 corner Hz (1-20, can have a fraction) |
+| Limiter | 0 ceiling dBTP (-24 to 0), 1 release ms (10-2000), 2 lookahead ms (0.5-5) |
 | DRC, common | 0 mode (0 full, 1 two bands, 2 three bands), 1 crossover (0 Butterworth 1st order, 1 Linkwitz-Riley 2nd, 2 Linkwitz-Riley 4th, 3 Q-controlled 2nd) |
 | DRC, common, SET | 2 frequency 1 Hz, 3 frequency 2 Hz, 4 Q 1, 5 Q 2 |
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
@@ -216,7 +218,7 @@ name     2 to 34   [ID][length 1-32][UTF-8]
 - Bit 0 of the flags: the sub is stereo unless a Mono block is on its way. Always set it. Without it the graph counts as one from before the sub output had two channels, and the device adds the Mono block that a sub path without one was played with.
 
 - The CRC-16 is that of `src/utils/crc16.h`.
-- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker.
+- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker, 13 Limiter.
 - Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono. The IDs of mixers and Mono blocks are free ones from `83` on.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
 - Input, off, inversion and gain of a wire only matter for mixers. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.

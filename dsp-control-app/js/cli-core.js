@@ -90,6 +90,7 @@ const BASSENH_PARAMS = {
     xover:     { ...int(40, 500, 'Hz'), id: 4 },
     balance:   { ...int(0, 100, '%'), id: 5 }
 };
+const LIMITER_PARAMS = { ceiling: { ...num(-24, 0, 'dBTP'), id: 0 }, release: { ...num(10, 2000, 'ms'), id: 1 }, lookahead: { ...num(0.5, 5, 'ms'), id: 2 } };
 const DYNEQ_PARAMS = {
     low_thr:    num(-60, 0, 'dB', { grid: 100 }), normal_thr: num(-60, 0, 'dB', { grid: 100 }), high_thr: num(-60, 0, 'dB', { grid: 100 }),
     attack:     int(1, 2000, 'ms'), release: int(1, 2000, 'ms'), lookahead: num(0, 10, 'ms')
@@ -200,7 +201,8 @@ const TYPE_GROUPS = {
     [TYPE.LEFTRIGHT_EQ]: { kind: 'lr', title: 'Left/Right EQ' },
     [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' },
     [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, adv: BASSENH_HIDDEN, filters: true, title: 'Bass Enhancer' },
-    [TYPE.DC_BLOCKER]:   { kind: 'flat', params: { freq: { ...num(1, 20, 'Hz'), id: 0 } }, title: 'DC Blocker' }
+    [TYPE.DC_BLOCKER]:   { kind: 'flat', params: { freq: { ...num(1, 20, 'Hz'), id: 0 } }, title: 'DC Blocker' },
+    [TYPE.LIMITER]:      { kind: 'flat', params: LIMITER_PARAMS, title: 'Limiter' }
 };
 
 const isSpec = (s) => typeof s?.kind === 'string';

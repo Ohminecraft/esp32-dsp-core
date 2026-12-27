@@ -121,6 +121,18 @@ check(warn(factory) === '', 'no warning for the factory graph', warn(factory));
 check(/DRC/.test(warn(edited(factory, g => graphCore.move(g, 'drc', 'comp')))), 'warning: DRC is not the last effect');
 check(/sub/i.test(warn(edited(factory, g => graphCore.move(g, 'sub.drc', 'sub.dynbass')))), 'warning: the same for the sub');
 check(warn(edited(factory, g => graphCore.remove(g, 'drc'))) === '', 'no DRC at all is no mistake');
+const limited = (g, before = 'out') => edited(g, h => graphCore.add(h, 'limiter', before)), drcFirst = edited(factory, g => graphCore.move(g, 'drc', 'comp'));
+check(warn(limited(factory)) === '' && warn(limited(drcFirst)) === '', 'a limiter behind Post Gain protects against all that is before it', [warn(limited(factory)), warn(limited(drcFirst))]);
+{
+    const noDrc = edited(factory, g => graphCore.remove(g, 'drc'));
+    check(/Limiter/.test(warn(limited(noDrc, 'comp'))) && warn(limited(noDrc, 'post_gain')) === '' && warn(limited(factory, 'comp')) === '', 'warning: a limiter with effects after it, unless a DRC follows them', warn(limited(noDrc, 'comp')));
+}
+{
+    const raised = (g, ...names) => schemCore.warnings(g, lowPass, undefined, (id) => names.includes(graphCore.nameOf(g, id))).join(' | ');
+    const g = limited(factory, 'post_gain');
+    check(/Post Gain/.test(raised(g, 'post_gain')) && raised(g) === '' && raised(factory, 'post_gain') === '' && raised(limited(factory), 'post_gain') === '', 'warning: Post Gain raises what a limiter has limited', raised(g, 'post_gain'));
+    check(/Sub Gain/.test(raised(limited(factory, 'sub'), 'sub')), 'warning: the same for the sub', raised(limited(factory, 'sub'), 'sub'));
+}
 check(/low-pass/.test(warn(factory, () => false)), 'warning: full range to the sub');
 check(!/low-pass/.test(warn(small, () => false)), 'not without a sub output');
 check(/mono/i.test(warn(edited(factory, g => graphCore.connect(g, 'sub.eq', 'post_gain')))), 'warning: the main output comes from a Mono');

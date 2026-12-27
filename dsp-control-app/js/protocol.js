@@ -64,6 +64,7 @@ export const CMD = {
     REPORT_COMPANDER: 0x47, // envLinear(f32, 0..1) + gainDb(f32)
     REPORT_DRC:       0x48, // gainDb(f32) × 4 bands
     REPORT_BASSENH:   0x62, // Bass Enhancer: levelDb(f32) + boostDb(f32)
+    REPORT_LIMITER:   0x63, // Limiter: true peak at its input dB(f32) + gainDb(f32)
     GET_MODULE_METER: 0x49, // Request one meter report; data[0]=moduleId
     GET_BATTERY_STATUS: 0x4C, // Request battery status report
     REPORT_BATTERY: 0x4D,      // Push battery status (SoC, mAh, voltage, current, state)

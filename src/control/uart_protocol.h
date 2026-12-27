@@ -44,6 +44,8 @@ class AsyncWebSocketClient;
 #define PARAM_COMP_KNEE         0x20
 // Meter of a Bass Enhancer: level of its band dBFS f32, what is added to it dB f32
 #define CMD_REPORT_BASSENH 0x62
+// Meter of a Limiter: true peak that comes in dB f32, its gain dB f32
+#define CMD_REPORT_LIMITER 0x63
 
 struct UartCommand {
   uint8_t cmd;

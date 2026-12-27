@@ -47,7 +47,7 @@ On the ESP32-S3 the graph is cut in two stages. Core 0 runs the first one on the
 
 What the app draws is a list of blocks and wires. The device checks it and compiles it into a list of steps for the audio task (`dsp_graph.*`).
 
-- IN → MM Gain → Pre EQ is fixed at the start. Post Gain feeds OUT, Sub Gain feeds OUT SUB.
+- IN → MM Gain → Pre EQ is fixed at the start. Post Gain feeds OUT, Sub Gain feeds OUT SUB. Only a Limiter may stand between them.
 - Where the subwoofer path leaves the main path it is delayed, to match the lookahead of the main path. It is stereo, or (L+R)/2 if there is a Mono block on it, as in the factory graph. On the classic ESP32 it is always mono.
 - A block has a type (what it does) and an ID (its address in commands and presets). Built-in blocks have fixed IDs, added ones get an ID from 0x20 on. A name that the user gives it is stored with the graph and only shown by the app.
 - Loops, open inputs and two wires on one input are refused, and the answer names the block.
@@ -124,7 +124,7 @@ Trên ESP32-S3 sơ đồ được cắt thành hai phần. Core 0 tính phần �
 
 Thứ app vẽ ra là một danh sách khối và dây. Thiết bị kiểm tra rồi biên dịch thành danh sách bước cho task Audio (`dsp_graph.*`).
 
-- IN → MM Gain → Pre EQ cố định ở đầu. Post Gain nối vào OUT, Sub Gain nối vào OUT SUB.
+- IN → MM Gain → Pre EQ cố định ở đầu. Post Gain nối vào OUT, Sub Gain nối vào OUT SUB. Chỉ Limiter được đứng xen giữa.
 - Tại chỗ rời đường chính, đường sub được làm trễ cho khớp lookahead của đường chính. Đường này là stereo, hoặc là (L+R)/2 nếu trên đó có khối Mono, như sơ đồ xuất xưởng. Trên ESP32 đời cũ nó luôn là mono.
 - Mỗi khối có loại (làm gì) và ID (địa chỉ trong lệnh và preset). Khối có sẵn có ID cố định, khối thêm vào nhận ID từ 0x20. Tên do người dùng đặt được lưu cùng sơ đồ và chỉ để app hiển thị.
 - Vòng lặp, ngõ vào hở và hai dây vào một ngõ đều bị từ chối, câu trả lời chỉ rõ khối nào.

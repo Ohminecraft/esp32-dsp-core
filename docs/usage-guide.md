@@ -184,7 +184,7 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 | no device found | another USB cable or port, **Manual Selection**. On the ESP32-S3 it is the USB port of the chip itself |
 | no sound | is the rate shown at the top? If not, there is no input clock. Otherwise look at Pre Gain, Post Gain and the source |
 | no sub | switch of Sub Gain, drawing applied, way to **OUT SUB** complete |
-| distorted when loud | lower Pre Gain or Post Gain. There is no limiter after Post Gain |
+| distorted when loud | lower Pre Gain or Post Gain, or add a Limiter between Post Gain and OUT |
 | clicks or gaps | load of the cores near 100 %? Switch off or remove effects. The largest ones are shown by `graph` |
 | settings gone after a restart | press **SAVE** |
 | no sound after a file was interrupted | connect again, the app switches the outputs back on. If it was closed meanwhile, switch off **Mute** in Post Gain and Sub Gain |
@@ -357,7 +357,7 @@ Tuỳ board, xem [pin_config.h](../include/pin_config.h).
 | không tìm thấy thiết bị | đổi cáp hoặc cổng USB, dùng **Manual Selection**. Với ESP32-S3 phải cắm vào cổng USB của chính con chip |
 | không có tiếng | phía trên có hiện tần số không? Không có là mất clock ngõ vào. Nếu có thì xem Pre Gain, Post Gain và nguồn phát |
 | sub không có tiếng | công tắc của Sub Gain, đã bấm Apply chưa, đường đến **OUT SUB** có liền không |
-| méo khi mở lớn | giảm Pre Gain hoặc Post Gain. Sau Post Gain không có limiter |
+| méo khi mở lớn | giảm Pre Gain hoặc Post Gain, hoặc thêm Limiter vào giữa Post Gain và OUT |
 | tiếng lách tách hoặc bị ngắt | tải của nhân có gần 100 % không? Tắt hoặc bỏ bớt hiệu ứng, lệnh `graph` cho biết khối nào nặng nhất |
 | mất thông số sau khi khởi động lại | bấm **SAVE** |
 | mất tiếng sau khi việc áp dụng file bị ngắt giữa chừng | kết nối lại, app sẽ bật ngõ ra trở lại. Nếu lúc đó app đã bị đóng thì tắt **Mute** trong Post Gain và Sub Gain |

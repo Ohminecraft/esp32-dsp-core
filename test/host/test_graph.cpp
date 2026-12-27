@@ -31,6 +31,12 @@ struct Draw {
     }
     uint8_t after(uint8_t src, uint8_t what) { const uint8_t n = add(what); wire(src, n); return n; }
     uint8_t moreAfter(uint8_t src, uint8_t type) { const uint8_t n = more(type); wire(src, n); return n; }
+    uint8_t between(uint8_t a, uint8_t b, uint8_t type) {                                                       // an added block into the wire a -> b
+        const uint8_t n = more(type);
+        for (int i = 0; i < g.nWires; i++) if (g.wire[i].src == a && g.wire[i].dst == b) g.wire[i].dst = n;
+        wire(n, b);
+        return n;
+    }
 };
 struct Base : Draw {                    // IN -> MM -> Pre EQ, Post Gain -> OUT, Sub Gain -> OUT_SUB; the middle is up to the test
     uint8_t in, mm, pre, post, out, sgain, sout;
@@ -116,6 +122,8 @@ static int rnd(int n) { rs = rs * 1664525u + 1013904223u; return (int)((rs >> 8)
 // Random drawing: every new block takes its input(s) from blocks that exist already
 static DspGraph randomGraph() {
     Base d; std::vector<uint8_t> mods, from{ d.pre };               // mods: built-in IDs, or 0x80 + type for an added block
+    if (!rnd(3)) d.between(d.post, d.out, BLOCK_LIMITER);
+    if (!rnd(3)) d.between(d.sgain, d.sout, BLOCK_LIMITER);
     for (int id = 1; id <= 0x15; id++) if (builtinType(id) && id != MODULE_ID_MMPARAM_GAIN && id != MODULE_ID_PRE_EQ && id != MODULE_ID_POST_GAIN && id != MODULE_ID_SUB_GAIN) mods.push_back(id);
     for (int i = 0; i < 12; i++) mods.push_back((uint8_t)(0x80 + TYPES[rnd(sizeof(TYPES))]));
     for (size_t i = mods.size(); i > 1; i--) std::swap(mods[i - 1], mods[rnd((int)i)]);
@@ -391,7 +399,7 @@ static void testChains() {
 // What each block adds, by its ID; only effects that can have a lookahead have one
 static int ownDelay(const DspGraph& g, uint8_t id, const std::vector<int>& d) {
     const uint8_t k = graphFindNode(g, id)->kind;
-    return k == BLOCK_COMPANDER || k == BLOCK_DYNAMIC_BASS || k == BLOCK_DYNAMIC_EQ || k == BLOCK_ISF || k == BLOCK_DRC ? d[id] : 0;
+    return k == BLOCK_COMPANDER || k == BLOCK_DYNAMIC_BASS || k == BLOCK_DYNAMIC_EQ || k == BLOCK_ISF || k == BLOCK_DRC || k == BLOCK_LIMITER ? d[id] : 0;
 }
 // When the sound arrives behind a node: at a mixer with the latest of its inputs
 static int arrival(const DspGraph& g, uint8_t id, const std::vector<int>& d) {
@@ -430,6 +438,8 @@ static void testDelays() {
       for (int i = 0; i < 4; i++) { a.wire(a.moreAfter(a.pre, BLOCK_DRC), m, (uint8_t)i); a.wire(a.moreAfter(a.pre, BLOCK_DRC), n, (uint8_t)i); }
       a.wire(m, o, 0); a.wire(n, o, 1); a.wire(a.moreAfter(a.pre, BLOCK_EQ), o, 2); a.wire(o, a.post);
       expect(a, GRAPH_ERR_BUFFERS, 0xFF, "delays: more lines than there are are refused"); }
+    { Base a; a.wire(a.pre, a.post); a.plainSub(); const uint8_t l = a.between(a.post, a.out, BLOCK_LIMITER); d[MODULE_ID_COMPANDER] = d[MODULE_ID_DRC] = 0; d[l] = 198;
+      GraphDelays is; check(build(a.g).err == GRAPH_OK && plan(a.g, d, is) && is.sub == 198 && is.total == 198, "delays: the sub waits for the limiter behind Post Gain"); d[l] = 0; }
     int seen = 0, wrong = 0, lines = 0;
     for (int n = 0; n < 5000; n++) {
         const DspGraph g = randomGraph();
@@ -506,6 +516,18 @@ int main() {
     { Base d; d.wire(d.pre, d.post); d.wire(d.after(d.post, GRAPH_KIND_MONO), d.sgain); expect(d, GRAPH_ERR_LOCKED, d.post, "sub taken after Post Gain"); }
     { Draw d; const uint8_t p = d.after(d.after(d.add(GRAPH_KIND_IN), MODULE_ID_MMPARAM_GAIN), MODULE_ID_PRE_EQ); const uint8_t o = d.after(p, GRAPH_KIND_OUT);
       expect(d, GRAPH_ERR_LOCKED, o, "OUT not fed by Post Gain", 4, false); }
+    // Limiters, and nothing else, may stand between the last gain and its output
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); const uint8_t a = d.between(d.post, d.out, BLOCK_LIMITER), b = d.between(d.sgain, d.sout, BLOCK_LIMITER);
+      expect(d, GRAPH_OK, 0xFF, "a limiter behind Post Gain and one behind Sub Gain");
+      check(prog.nMain == 4 && prog.step[prog.laneMain[3]].block == a && prog.nSub == 2 && prog.step[prog.laneSub[1]].block == b, "they are the last to run"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.between(d.between(d.post, d.out, BLOCK_LIMITER), d.out, BLOCK_LIMITER); expect(d, GRAPH_OK, 0xFF, "two limiters behind Post Gain"); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.between(d.pre, d.post, BLOCK_LIMITER); expect(d, GRAPH_OK, 0xFF, "a limiter in front of Post Gain"); }
+    for (uint8_t t : TYPES) if (t != BLOCK_LIMITER) { Base d; d.wire(d.pre, d.post); d.plainSub(); d.between(d.post, d.out, t); if (build(d.g).err != GRAPH_ERR_LOCKED) { check(false, "another effect behind Post Gain"); } }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.between(d.between(d.post, d.out, BLOCK_EQ), d.out, BLOCK_LIMITER); expect(d, GRAPH_ERR_LOCKED, d.out, "an EQ between Post Gain and the limiter"); }
+    { Base d; d.wire(d.pre, d.post); d.wire(d.after(d.between(d.post, d.out, BLOCK_LIMITER), GRAPH_KIND_MONO), d.sgain); expect(d, GRAPH_ERR_LOCKED, 0x20, "sub taken behind the limiter"); }
+    { Base d; d.wire(d.pre, d.post); d.between(d.post, d.out, BLOCK_LIMITER); d.wire(d.after(d.post, GRAPH_KIND_MONO), d.sgain); expect(d, GRAPH_ERR_LOCKED, d.post, "sub taken between Post Gain and the limiter"); }
+    { Draw d; const uint8_t p = d.after(d.after(d.add(GRAPH_KIND_IN), MODULE_ID_MMPARAM_GAIN), MODULE_ID_PRE_EQ); const uint8_t o = d.after(d.moreAfter(p, BLOCK_LIMITER), GRAPH_KIND_OUT);
+      expect(d, GRAPH_ERR_LOCKED, o, "a limiter in the place of Post Gain", 4, false); }
     { Base d; d.wire(d.pre, d.post); const uint8_t e = d.after(d.pre, MODULE_ID_SUB_EQ), m = d.after(e, GRAPH_KIND_MONO), x = d.add(GRAPH_KIND_MIXER);
       d.wire(m, x, 0); d.wire(d.after(m, GRAPH_KIND_MONO), x, 1); d.wire(x, d.sgain); expect(d, GRAPH_OK, 0xFF, "a stereo block may come before the Mono");
       int aligned = 0, monos = 0; bool first = false;

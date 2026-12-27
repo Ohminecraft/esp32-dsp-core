@@ -10,7 +10,8 @@
  *
  * Rules checked by the compiler:
  *   - one IN, one OUT and (with a sub output) one OUT_SUB
- *   - IN -> MM Param Gain -> Pre EQ is fixed at the head; OUT is fed by Post Gain, OUT_SUB by Sub Gain
+ *   - IN -> MM Param Gain -> Pre EQ is fixed at the head; OUT is fed by Post Gain, OUT_SUB by Sub Gain, with nothing but
+ *     limiters between them
  *   - no loops, no open input on the way to an output (blocks that reach no output are ignored)
  *
  * The sub is stereo unless a Mono block is on its way. For an output with one channel the compiler puts one there. The delay
@@ -52,6 +53,7 @@ enum BlockType : uint8_t {
     BLOCK_DRC,
     BLOCK_BASS_ENHANCER,
     BLOCK_DC_BLOCKER,
+    BLOCK_LIMITER,
     BLOCK_TYPES                        // one past the last
 };
 
