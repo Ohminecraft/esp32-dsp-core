@@ -133,6 +133,19 @@ static void commands() {
     send(CMD_SET_GRAPH, MODULE_ID_SYSTEM, { 2, 4, 1, 2, 3 });
     check(ack() == (Bytes{ 1, GRAPH_ERR_DATA, 0xFF }), "frame out of order: refused");
     sendGraph(factory, 2); check(same(now(), d) && sendGraph(factory) && same(now(), factory) && idle(), "half a transfer does nothing, the next one counts");
+
+    // Mixers
+    DspGraph mix = factory; insertMixer(mix, 0x90, MODULE_ID_DRC, MODULE_ID_PRE_GAIN, -6 * 256);
+    check(sendGraph(mix) && same(reported(), mix) && idle(), "mixer: taken over and reported");
+    auto input = [&](uint8_t param, float v, uint8_t id = 0x90) { send(CMD_SET_PARAM, id, Bytes{ param } + f32({ v })); q.fence(); pc.flushResults(); return last() == Bytes{ 0 }; };
+    const int n = mix.nWires - 1;                           // the direct wire into input 1
+    check(input(0x01, -9.5f) && input(0x11, 1) && input(0x20, 0), "mixer: gain of input 1, its polarity, input 0 off");
+    mix.wire[n].gainQ88 = -2432; mix.wire[n].flags = GRAPH_WIRE_INVERT; for (int i = 0; i < n; i++) if (mix.wire[i].dst == 0x90) mix.wire[i].flags = GRAPH_WIRE_OFF;
+    send(CMD_GET_GRAPH); check(same(reported(), mix) && !pl->graphBusy(), "mixer: the graph has them, the sound goes on");
+    check(!input(0x02, 0) && !input(0x01, 25) && !input(0x01, NAN) && !input(0x11, 2) && !input(0x31, 0) && !input(0x01, 0, 0x91) && !input(0, 0, 0x81), "mixer: free input, value out of range, no mixer");
+    send(CMD_SET_PARAM, 0x90, { 1, 0 }); q.fence(); pc.flushResults(); check(last() == Bytes{ 1 } && same(now(), mix), "mixer: nothing changed by those");
+    sendGraph(factory); idle();
+
     const size_t room = g_heap.internalFree; g_heap.internalFree = 25000;
     DspGraph full = factory; insert(full, 0x21, BLOCK_ISF, MODULE_ID_DRC);
     const bool refused = !sendGraph(full) && ack() == (Bytes{ 1, GRAPH_ERR_MEMORY, 0x21 }); g_heap.internalFree += room - 25000;
@@ -155,6 +168,7 @@ static void busy(bool controlDraws, int changes) {
     };
     static const uint8_t LIKE[] = { MODULE_ID_EQ_DSP_1, MODULE_ID_COMPANDER, MODULE_ID_DYNAMIC_BASS, MODULE_ID_DYNAMIC_EQ, MODULE_ID_ISF_2, MODULE_ID_DRC, MODULE_ID_LEFTRIGHT_EQ };
     auto poke = [&](Rng& r, bool control) {
+        if (!r.pick(4)) { send(CMD_SET_PARAM, 0x90, Bytes{ (uint8_t)(r.pick(2) + 16 * r.pick(3)) } + f32({ (float)r.pick(2) }), control); return; }
         const Command c = randomCommand(r, LIKE[r.pick(sizeof(LIKE))]);
         if (r.pick(3)) send(CMD_ENABLE_MODULE, 0x20 + r.pick(8), {}, control); else send(c.cmd, 0x20 + r.pick(8), c.data, control);
     };
@@ -172,12 +186,14 @@ static void busy(bool controlDraws, int changes) {
             for (int i = 0; i < changes; i++) {
                 const uint8_t id = 0x20 + r.pick(8);
                 const DspGraph old = g;
+                if (graphFindNode(g, 0x90)) removeMixer(g, 0x90);
                 if (graphFindNode(g, id)) removeNode(g, id);
 #ifdef USING_SUB_OUT
                 if (r.pick(3)) insert(g, id, TYPES[r.pick(sizeof(TYPES))], r.pick(3) ? MODULE_ID_DRC : MODULE_ID_SUB_EQ);
 #else
                 if (r.pick(3)) insert(g, id, TYPES[r.pick(sizeof(TYPES))], MODULE_ID_DRC);
 #endif
+                if (r.pick(3)) insertMixer(g, 0x90, MODULE_ID_DRC, MODULE_ID_PRE_GAIN, -6 * 256);
                 if (sendGraph(g, 99, controlDraws)) graphs++; else { refused++; g = old; }
                 rest(controlDraws);
                 for (int k = r.pick(12); k > 0; k--) { if (r.pick(4)) ms(1); else poke(r, controlDraws); rest(controlDraws); }

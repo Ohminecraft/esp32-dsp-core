@@ -4,8 +4,9 @@
  *
  *   { "format": "esp32-dsp-core schematic", "version": 2,
  *     "blocks": { "eq1": { "x": 30, "y": 36, "settings": { "enable": true, "pregain": 0, "b1": { "enabled": true, "type": "hp", ... } } }, ... },
- *     "wires": [ { "from": "in", "to": "menu_gain" }, ... ] }
+ *     "wires": [ { "from": "in", "to": "menu_gain" }, { "from": "eq3", "to": "mix1", "input": 2, "enabled": true, "gain": -6, "invert": false }, ... ] }
  *
+ * Only a wire to a mixer has more than its ends; what is missing there is the next free input, -6 dB, not inverted, on.
  * Blocks have the names of the CLI and no ID: read() finds one that is free. What a block can have is in block-settings.js. Bands that
  * and points of a curve (k1 to k5) that are not in the file are untouched ones; any other parameter that is missing stays as the device has it. A block without settings was
  * never on a device, or has none. "name" is what the user calls a block, if anything. Version 1 is from before the sub output had two
@@ -16,15 +17,17 @@ import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
 import { blockModel } from './block-model.js';
 import { blockSettings } from './block-settings.js';
+import { cliTables } from './cli-core.js';
 
 export const schemFile = (() => {
-const { KIND, nameOf, hasLabel, cleanLabel } = graphCore;
+const { KIND, MIX_INPUTS, MIX_GAIN, nameOf, hasLabel, cleanLabel } = graphCore;
 const { treeOf, isParameter, kept } = blockSettings;
 const FORMAT = 'esp32-dsp-core schematic', VERSION = 2;
 const MAX_SIZE = 1 << 20;                               // a full drawing has less than 200 000 characters
 const LIMIT = 255;                                      // last step of the drawing
 const NEW_PRESET = { threshold: -96, pregain: 0 };      // of an ISF
 
+const isMixer = (n) => n?.kind === KIND.MIXER;
 const isGone = (name) => /^(sub\.)?vbass\d*(_x[0-9a-f]+)?$/.test(name);
 const isBand = (key) => /^[bk]\d+$/.test(key), isPreset = (key) => /^p\d+$/.test(key);
 const EMPTY = { ...blockModel.emptyKnee(), ...blockModel.emptyBand() };
@@ -68,7 +71,9 @@ function write(g, settings) {
         const s = settings[n.id];
         blocks[name(n.id)] = { ...(n.label ? { name: n.label } : {}), x: n.x, y: n.y, ...(n.flip ? { flip: n.flip } : {}), ...(s ? { settings: toFile(treeOf(n), s) } : {}) };
     }
-    return `${print({ format: FORMAT, version: VERSION, blocks, wires: g.wires.map(w => ({ from: name(w.src), to: name(w.dst) })) })}\n`;
+    const wires = g.wires.map(w => ({ from: name(w.src), to: name(w.dst),
+        ...(isMixer(g.nodes.find(n => n.id === w.dst)) ? { input: w.pin + 1, ...toFile(cliTables.MIX_PARAMS, { gain: w.gain, invert: w.invert, enabled: !w.off }) } : {}) }));
+    return `${print({ format: FORMAT, version: VERSION, blocks, wires })}\n`;
 }
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
@@ -153,13 +158,26 @@ function read(text, base) {
     // What feeds a block that was left out, or undefined
     const source = (name, left = gone.length) => !gone.includes(name) ? name : left ? source(f.wires.find(w => w?.to === name)?.from, left - 1) : undefined;
     f.wires.forEach((w, i) => {
-        object(w, `wire ${i + 1}`, ['from', 'to'], [], notes);
+        const mixer = isMixer(nodes.get(w?.to)), at = `wire ${i + 1}`;
+        object(w, at, ['from', 'to'], mixer ? ['input', ...Object.keys(cliTables.MIX_PARAMS)] : [], notes);
         if (gone.includes(w.to) || gone.includes(w.from) && source(w.from) === undefined) return;
         const [from, to] = [source(w.from), w.to].map(name => nodes.get(name) ?? fail(`wire ${i + 1}: there is no block ${JSON.stringify(name)}`));
         if (from === to || from.kind === KIND.OUT || from.kind === KIND.OUT_SUB || to.kind === KIND.IN) fail(`a wire from ${w.from} to ${w.to} is not possible`);
+        if (mixer) {
+            if (Object.hasOwn(w, 'input') && !(Number.isInteger(w.input) && w.input >= 1 && w.input <= MIX_INPUTS)) fail(`${at}.input: one of 1 to ${MIX_INPUTS} expected`);
+            const set = (k, usual) => Object.hasOwn(w, k) ? parameter(cliTables.MIX_PARAMS[k], w[k], `${at}.${k}`, notes) : usual;
+            graph.wires.push({ src: from.id, dst: to.id, pin: w.input - 1, invert: set('invert', 0), gain: set('gain', MIX_GAIN), off: Number(!set('enabled', 1)) });
+            return;
+        }
         if (graph.wires.some(v => v.dst === to.id)) fail(`${w.to}: two wires on one input`);
-        graph.wires.push({ src: from.id, dst: to.id, pin: 0, invert: 0, gain: 0 });
+        graph.wires.push({ src: from.id, dst: to.id, pin: 0, invert: 0, gain: 0, off: 0 });
     });
+    for (const [name, n] of nodes) {
+        const wires = graph.wires.filter(w => w.dst === n.id), pins = wires.map(w => w.pin).filter(p => !Number.isNaN(p)), twice = pins.find((p, i) => pins.indexOf(p) < i);
+        if (wires.length > MIX_INPUTS) fail(`${name}: more than ${MIX_INPUTS} wires`);
+        if (twice !== undefined) fail(`${name}: two wires on input ${twice + 1}`);
+        for (const w of wires) if (Number.isNaN(w.pin)) pins.push(w.pin = [...Array(MIX_INPUTS).keys()].find(p => !pins.includes(p)));
+    }
     const mono = f.version === 1 && graphCore.addSubMono(graph);
     if (mono) notes.push(`${mono}: added, the file is from when the sub was always mono`);
     schemCore.spread(graph);

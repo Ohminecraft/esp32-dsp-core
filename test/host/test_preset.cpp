@@ -75,6 +75,7 @@ static std::vector<float> sound() {
         if (m->getBlockType() == BLOCK_LEFTRIGHT_EQ) { auto& e = static_cast<LeftRightEQ&>(*m); awake(e.getEqLeft()); awake(e.getEqRight()); }
         if (m->getBlockType() == BLOCK_DYNAMIC_EQ) { auto& e = static_cast<DynamicEQ&>(*m); awake(e._eqLow); awake(e._eqHigh); }
     }
+    for (GraphStep& s : pl->_prog[pl->_active].step) if (s.op == GRAPH_OP_GAIN || s.op == GRAPH_OP_ADD) { MixInput& m = *static_cast<MixInput*>(s.m); m.reset(); m._gain = m._target; }
 #ifdef USING_SUB_OUT
     pl->_subWasActive = false;
 #endif
@@ -112,9 +113,11 @@ static void change(Rng& r) {
         if (r.pick(2)) insert(g, id, builtinType(id), PLACES[r.pick(sizeof(PLACES))]);
     }
     for (int i = r.pick(6); i > 0; i--) { const uint8_t id = 0x20 + r.pick(0x60); if (!graphFindNode(g, id)) insert(g, id, TYPES[r.pick(sizeof(TYPES))], PLACES[r.pick(sizeof(PLACES))]); }
+    if (r.pick(2)) insertMixer(g, 0x90, MODULE_ID_POST_GAIN, MODULE_ID_PRE_GAIN, (int16_t)-r.pick(3000), (uint8_t)r.pick(4));
     for (int i = 0; i < g.nNodes; i++) { g.node[i].x = (uint8_t)r.pick(256); g.node[i].y = (uint8_t)r.pick(256); }
     for (int i = 0; i < g.nNodes; i++) if (!r.pick(6)) setName(g, g.node[i].id, &"abcdefghijklmnopqrstuvwxyz012345"[r.pick(32)]);
     if (!use(g)) { check(false, "a graph of the test was refused"); exit(1); }
+    if (graphFindNode(g, 0x90)) for (int i = 0; i < 3; i++) if (!ok(send(CMD_SET_PARAM, 0x90, Bytes{ (uint8_t)(r.pick(2) + 16 * i) } + f32({ (float)r.pick(2) })))) check(false, "an input of a mixer was refused");
     static const uint8_t LIKE[BLOCK_TYPES] = { 0, MODULE_ID_POST_GAIN, MODULE_ID_EQ_DSP_1, MODULE_ID_COMPANDER, MODULE_ID_EXCITER, MODULE_ID_DYNAMIC_BASS, 0, MODULE_ID_DYNAMIC_EQ, MODULE_ID_ISF_1, MODULE_ID_LEFTRIGHT_EQ, MODULE_ID_DRC, MODULE_ID_EXCITER };
     for (int i = 0; i < g.nNodes; i++) {
         if (g.node[i].kind >= BLOCK_TYPES) continue;

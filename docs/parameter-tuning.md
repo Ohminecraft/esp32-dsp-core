@@ -34,6 +34,20 @@ Pre Gain (`pre_gain`), Post Gain (`post_gain`), Sub Gain (`sub`), added gain blo
 - The switch of Sub Gain turns the sub output on and off. Phase invert helps when sub and speakers cancel each other around the crossover: use the setting with more bass.
 - MM Gain is the volume of the display and has no settings here.
 
+### Mixer
+
+Adds up to four signals (`mix1`, ...). Every connected input has:
+
+| Parameter | CLI, input 2 | Range | New input |
+|---|---|---|---|
+| On | `mix1.in2.enabled` | on / off | on |
+| Gain | `mix1.in2.gain` | -60 to 24 dB | -6 |
+| Phase invert | `mix1.in2.invert` | on / off | off |
+
+- Two equal signals add up to 6 dB more. With -6 dB each, the sum is as loud as one of them.
+- Branches with different lookahead are kept in time by the device.
+- Filters shift the phase. If one input went through an EQ, a DRC with several bands, or a bass effect and the other did not, parts of the range can cancel out, most around the frequency of the filter. The app warns about it. A Compander, an Exciter or a DRC with one band does not shift it.
+
 ### EQ
 
 `eq1`, `eq2`. Left/Right EQ: `lreq.left`, `lreq.right`. 10 bands each, `eq1.b1` to `eq1.b10`.
@@ -230,6 +244,13 @@ Các bảng ở phần tiếng Anh cho biết tên trên bảng chỉnh, tên tr
 - Mono đưa (L+R)/2 ra cả hai kênh. Khối Mono trong hình vẽ cũng làm đúng việc đó và không có gì để chỉnh.
 - Công tắc của Sub Gain bật và tắt ngõ ra sub. Phase invert dùng khi sub và loa chính triệt nhau quanh điểm cắt: chọn vị trí nào nghe nhiều bass hơn.
 - MM Gain là âm lượng trên màn hình, không có gì để chỉnh ở đây.
+
+### [Mixer](#mixer)
+
+- Cộng tối đa bốn tín hiệu, mỗi ngõ vào có bật/tắt, gain và đảo pha riêng.
+- Cộng hai tín hiệu giống nhau thì to thêm 6 dB. Ngõ mới để sẵn -6 dB nên tổng vẫn to bằng một tín hiệu.
+- Các nhánh khác lookahead được thiết bị tự giữ cho khớp thời gian.
+- Filter làm lệch pha. Một ngõ đã qua EQ, DRC nhiều dải hoặc hiệu ứng bass mà ngõ kia chưa qua thì có thể triệt tiêu một phần dải tần, rõ nhất quanh tần số của filter; app sẽ cảnh báo. Compander, Exciter và DRC một dải không làm lệch pha.
 
 ### [EQ](#eq)
 

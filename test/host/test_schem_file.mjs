@@ -130,6 +130,36 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
     await c.request(buildLoadPreset(0));
 }
 
+// ── Mixers: their settings are those of the wires ──
+{
+    await c.use(g => { graphCore.add(g, 'mix', 'drc'); graphCore.connect(g, 'comp', 'mix1'); graphCore.connect(g, 'pre_gain', 'mix1'); Object.assign(graphCore.inputsOf(g, g.nodes.at(-1).id)[1], { gain: -4.25, invert: 1, off: 1 }); graphCore.cut(g, 'lreq', 'mix1'); });
+    const text = await c.write(), f = JSON.parse(text), base = c.graph(), r = schemFile.read(text, schemCore.factory(true));
+    check(text.includes('{ "from": "comp", "to": "mix1", "input": 2, "enabled": false, "gain": -4.25, "invert": true }') && text.includes('{ "from": "pre_gain", "to": "mix1", "input": 3, "enabled": true, "gain": -6, "invert": false }') && !('settings' in f.blocks.mix1),
+          'a wire to a mixer has its input, level, polarity and whether it is on', f.wires.filter(w => w.to === 'mix1'));
+    check(graphCore.same(r.graph, base) && !r.notes.length && schemFile.write(r.graph, blockSettings.ofGraph(c.device.model, r.graph)) === text, 'mixer: and back', r.notes);
+    const read = (...wires) => schemFile.read(JSON.stringify({ ...f, wires: [...f.wires.filter(w => w.to !== 'mix1'), ...wires.map(w => ({ to: 'mix1', ...w }))] }), base);
+    const list = (r) => graphCore.inputsOf(r.graph, r.graph.nodes.find(n => nameOf(r.graph, n.id) === 'mix1').id).map(w => [w.pin, nameOf(r.graph, w.src), w.gain, w.invert, w.off].join(' ')).join();
+    check(list(read({ from: 'comp' }, { from: 'eq1', input: 1 }, { from: 'eq2' })) === '0 eq1 -6 0 0,1 comp -6 0 0,2 eq2 -6 0 0', 'mixer: what is missing is the usual', list(read({ from: 'comp' }, { from: 'eq1', input: 1 }, { from: 'eq2' })));
+    const far = read({ from: 'comp', gain: 99, colour: 'red' }); check(list(far) === '0 comp 24 0 0' && far.notes.length === 2 && far.notes.some(n => /gain: 99 is not possible, 24 is used/.test(n)), 'mixer: a level outside the range is limited', far.notes);
+    const bad = [[/mix1: two wires on input 2/, { from: 'comp', input: 2 }, { from: 'eq1', input: 2 }], [/mix1: more than 4 wires/, ...['comp', 'eq1', 'eq2', 'drc', 'lreq'].map(from => ({ from }))], [/input: one of 1 to 4 expected/, { from: 'comp', input: 5 }],
+        [/input: one of 1 to 4/, { from: 'comp', input: '1' }], [/gain: a number expected/, { from: 'comp', gain: '3' }], [/invert: true or false expected/, { from: 'comp', invert: 1 }]].map(([want, ...wires]) => [want, throws(() => read(...wires))]).filter(([want, got]) => !want.test(got));
+    check(!bad.length, 'mixer: refused, and where', bad);
+
+    // To the device: levels alone are a change of the graph
+    await c.request(buildLoadPreset(0)); const file = schemFile.read(text, c.graph());
+    check(await c.apply(file.graph, file.settings) === '' && await c.write() === text, 'mixer: a file goes to the device with it', c.graph().wires);
+    const other = edited(file.graph, g => { graphCore.inputsOf(g, g.nodes.find(n => nameOf(g, n.id) === 'mix1').id)[0].gain = 1; });
+    check(await c.apply(other, file.settings) === '' && graphCore.same(c.graph(), other) && !c.device.model.flat[MODULE.POST_GAIN][1], 'mixer: only a level is different');
+    await c.request(buildLoadPreset(0));
+}
+
+// ── Which blocks change the phase, for a mixer ──
+{
+    const g = schemCore.factory(true), of = (name, s) => blockSettings.shiftsPhase(g.nodes.find(n => nameOf(g, n.id) === name), s), on = { enabled: 1 };
+    check(of('eq1', { enable: 1, b2: on }) && of('lreq', { enable: 1, left: {}, right: { b1: on } }) && of('drc', { enable: 1, mode: 1 }) && of('isf1', { enable: 1 }) && of('dyneq', { enable: 1 }) && of('dynbass', { enable: 1 }) && blockSettings.shiftsPhase({ id: 0x20, kind: TYPE.BASS_ENHANCER }, { enable: 1 }), 'phase: blocks with filters that are on');
+    check(![of('eq1', { enable: 0, b2: on }), of('eq1', { enable: 1, b2: { enabled: 0 } }), of('eq1', undefined), of('drc', { enable: 1, mode: 0 }), of('comp', { enable: 1 }), of('exciter', { enable: 1 }), of('pre_gain', { gain: 3 })].some(Boolean), 'phase: not the others');
+}
+
 // ── Does a block keep the highs from the sub? ──
 {
     const lp = { enabled: 1, type: 3, freq: 80, gain: 0, q: 0.707 }, other = { ...lp, type: 4 }, off = { ...lp, enabled: 0 };
@@ -204,7 +234,7 @@ text = await c.write();
     check(!bad.length, 'refused: parts that are missing or something else, and which', bad);
 
     bad = all([[/unknown block "foo"/, f => { f.blocks.foo = {}; }], ...['constructor', '__proto__', 'toString', 'eq0', 'eq64', 'comp1', 'EQ1', ''].map(n => [/unknown block/, f => { Object.defineProperty(f.blocks, n, { value: {}, enumerable: true }); }]),
-        [/no mixers/, f => { f.blocks.mix = {}; }], [/sub\.isf is there twice/, f => { f.blocks['sub.isf'] = {}; }], [/too many blocks/, f => { for (let i = 3; i < 60; i++) f.blocks[`eq${i}`] = {}; }],
+        [/sub\.isf is there twice/, f => { f.blocks['sub.isf'] = {}; }], [/too many blocks/, f => { for (let i = 3; i < 60; i++) f.blocks[`eq${i}`] = {}; }],
         [/pre_eq is missing/, f => { delete f.blocks.pre_eq; }], [/in is missing/, f => { delete f.blocks.in; }], [/without a sub output/, f => { delete f.blocks.out_sub; }],
         [/needs a sub output/, () => {}, small]]);
     check(!bad.length, 'refused: blocks that do not exist, are there twice or have to be there; made for a device with another sub output', bad);

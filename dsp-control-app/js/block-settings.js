@@ -23,6 +23,7 @@ import { cliTables } from './cli-core.js';
 export const blockSettings = (() => {
 const { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS, FILTER_PARAM, NUM_BANDS, NUM_PRESETS } = cliTables;
 const { emptyBand, emptyEq } = blockModel;
+const TYPE = graphCore.TYPE;
 const LOW_PASS = ['lp', 'lp1'].map(t => EQ_BAND_PARAMS.type.names.indexOf(t));
 const UNUSED_PRESET = { threshold: -30, pregain: 0, bands: [] };        // of an ISF, as the firmware creates it; it is not reported
 
@@ -136,6 +137,14 @@ function hasLowPass(settings) {
     return settings?.enable !== 0 && sides.every(e => Object.values(e).some(b => b.enabled && LOW_PASS.includes(b.type)));
 }
 
+/** Do they change the phase of what goes through? An Exciter only adds to a signal that it leaves as it is. */
+function shiftsPhase(n, settings) {
+    if (!settings?.enable) return false;
+    if (n.kind === TYPE.EQ || n.kind === TYPE.LEFTRIGHT_EQ) return [settings, settings.left, settings.right].some(bandOn);
+    return n.kind === TYPE.DRC ? settings.mode > 0 : [TYPE.DYNAMIC_EQ, TYPE.ISF, TYPE.DYNAMIC_BASS, TYPE.BASS_ENHANCER].includes(n.kind);
+}
+const bandOn = (eq) => Object.values(eq ?? {}).some(b => b?.enabled);
+
 // ─── To the device ───────────────────────────────────────────────────────────
 
 /** Every setting of a block in the order in which it is sent: { at: its name, is: what it is, frame }. */
@@ -190,5 +199,5 @@ function changes(n, now, file, override = null) {
     return { count: list.length, frames: [...(during !== now.mode ? [mode(during)] : []), ...frames(list.filter(i => i.at !== 'mode')), ...(during !== want.mode ? [mode(want.mode)] : [])] };
 }
 
-return { treeOf, isParameter, kept, of, ofGraph, merged, hasLowPass, changes };
+return { treeOf, isParameter, kept, of, ofGraph, merged, hasLowPass, shiftsPhase, changes };
 })();

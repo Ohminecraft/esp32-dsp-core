@@ -15,6 +15,7 @@ const at = (g, name) => { const n = g.nodes.find(b => graphCore.nameOf(g, b.id) 
 const names = (g, ids) => ids.map(id => graphCore.nameOf(g, id)).join(' ');
 const edited = (g, fn) => { const c = graphCore.clone(g); fn(c); return c; };
 const shuffled = (g) => edited(g, c => c.nodes.forEach((n, i) => { n.x = (i * 37) % 200; n.y = (i * 53) % 200; }));
+const byName = (g, name) => g.nodes.find(b => graphCore.nameOf(g, b.id) === name);
 const free = (g) => new Set(g.nodes.map(n => `${n.x},${n.y}`)).size === g.nodes.length;
 
 // ── The device: every frame it sends goes through createDevice() ──
@@ -40,6 +41,8 @@ check(m().graph && Object.keys(m().blocks).length === 19 && m().eq[`${MODULE.EQ_
 
 const factory = schemCore.factory(true);
 check(graphCore.same(factory, m().graph), 'factory() draws the factory graph of the firmware', [factory.nodes, m().graph?.nodes]);
+// comp also goes past the EQs, through one of its own
+const parallel = edited(factory, g => { graphCore.add(g, 'mix', 'drc'); graphCore.connect(g, 'comp', 'mix1'); graphCore.add(g, 'eq', 'mix1.in2'); });
 const small = schemCore.factory(false);
 check(small.nodes.length === 16 && small.wires.length === 15 && !small.nodes.some(n => n.id >= MODULE.SUB_GAIN && n.id < 0x80), 'factory() without a sub output', small.nodes);
 
@@ -135,6 +138,14 @@ check(sides(turned('left')) === 'right,top > bottom,left' && sides(turned('right
 check(sides(turned('top')) === 'bottom,left > right,top' && sides(turned('bottom', 'left')) === 'bottom,right > left,top', 'top and bottom are another pair', [sides(turned('top')), sides(turned('bottom', 'left'))]);
 check(sides(turned('left', 'right')) === sides({}), 'twice: as before');
 check(sides({ kind: graphCore.KIND.IN }) === ' > bottom,left,right,top' && sides({ kind: graphCore.KIND.OUT }) === 'bottom,left,right,top > ', 'IN and OUT: the same on every side');
+{
+    const M = graphCore.KIND.MIXER, held = (...at) => { const n = { x: 0, y: 0, kind: M }; at.forEach(q => schemCore.turn(n, q)); return `${sides(n)} ${n.flip}`; };
+    check(sides({ kind: M }) === 'left,right,top > bottom', 'a mixer: inputs on three sides, one output', sides({ kind: M }));
+    check(held('right') === 'bottom,left,top > right 1' && held('top') === 'bottom,left,right > top 2' && held('left') === 'bottom,right,top > left 3' && held('bottom') === held('top') && held('left', 'left') === held('right') && held('left', 'bottom') === 'left,right,top > bottom 0',
+          'a mixer: a pin that is held becomes the output, the output goes across', [held('right'), held('top'), held('left'), held('bottom'), held('left', 'left'), held('left', 'bottom')]);
+    const g = edited(factory, g => { byName(g, 'eq1').flip = 1; graphCore.add(g, 'mix', 'eq1'); graphCore.connect(g, 'comp', 'mix1'); byName(g, 'mix1').flip = 3; graphCore.add(g, 'eq', 'mix1.in1'); });
+    check(!byName(edited(factory, g => { byName(g, 'eq1').flip = 1; graphCore.add(g, 'mix', 'eq1'); }), 'mix1').flip && !byName(g, 'eq3').flip, 'a mixer: is turned in another way than its neighbours');
+}
 
 // ── Wires in the drawing ──
 const box = (x, y, flip) => schemCore.rect({ kind: 2, x, y, flip });
@@ -170,8 +181,91 @@ check(ends([10, 0], [10, 4, 1]) === 'bottom-top 284,48 284,80', 'wire: at the en
     check(n > 10000 && !wrong.length, `wire: starts at an output, ends at an input, never turns back or runs through its blocks (${n} cases)`, [wrong.length, ...wrong.slice(0, 5)]);
 }
 
+// Past the blocks that are between: a wire behind them could not be seen
+{
+    const crosses = (way, r) => way.slice(1).some((q, i) => { const p = way[i]; return Math.max(p.x, q.x) > r.x + 1 && Math.min(p.x, q.x) < r.x + r.w - 1 && Math.max(p.y, q.y) > r.y + 1 && Math.min(p.y, q.y) < r.y + r.h - 1; });
+    const drawn = (g) => { const at = new Map(g.nodes.map(n => [n.id, schemCore.rect(n)])), routes = schemCore.routes(g, at); return g.wires.map(w => ({ w, ...routes.get(w), behind: g.nodes.filter(n => crosses(routes.get(w).way, at.get(n.id))).map(n => graphCore.nameOf(g, n.id)) })); };
+    const bypass = edited(factory, g => { graphCore.add(g, 'mix', 'drc'); graphCore.connect(g, 'comp', 'mix1'); graphCore.connect(g, 'exciter', 'mix1'); schemCore.arrange(g); });
+    const mix = bypass.nodes.at(-1).id, list = drawn(bypass), own = list.filter(r => r.w.dst === mix).sort((a, b) => a.w.pin - b.w.pin);
+    check(list.every(r => !r.behind.length), 'wire: goes round the blocks between its ends', list.filter(r => r.behind.length).map(r => [r.w.src, r.w.dst, r.behind]));
+    check(own.length === 3 && own[0].to !== own[1].to, 'wire: the first two inputs of a mixer have a side each', own.map(r => r.to));
+    const right = drawn(edited(parallel, schemCore.arrange)).filter(r => r.w.dst === byName(parallel, 'mix1').id).map(r => r.to).join();
+    check(right === 'top,right', 'wire: a branch from the right comes in there', right);
+    const long = own.slice(1).map(r => r.way.find((p, i) => i && p.x === r.way[i - 1].x && Math.abs(p.y - r.way[i - 1].y) > 200)?.x);
+    check(long.every(x => x !== undefined) && Math.abs(long[0] - long[1]) >= 5, 'wire: two that go the same way are next to each other', long);
+    check(drawn(factory).every(r => { const [a, b] = [r.w.src, r.w.dst].map(id => schemCore.rect(factory.nodes.find(n => n.id === id))); return schemCore.route(a, b).d === r.d; }), 'wire: nothing in the way: the short one');
+    let seed = 5, bad = 0, n = 0; const rand = (k) => (seed = seed * 48271 % 2147483647) % k, t0 = Date.now();
+    for (let i = 0; i < 60; i++) {
+        const g = edited(bypass, g => { g.nodes.forEach(b => { b.x = 12 * rand(6); b.y = 5 * rand(12); }); schemCore.spread(g); });
+        for (const r of drawn(g)) { n++; if (r.behind.length) bad++; }
+    }
+    check(bad < n * 0.02, `wire: blocks anywhere, hardly one is behind a block (${bad} of ${n})`);
+    check((Date.now() - t0) / 60 < 25, `wire: fast enough to follow a block that is dragged (${((Date.now() - t0) / 60).toFixed(1)} ms for all)`);
+}
+
 const bend = schemCore.route(box(0, 0), box(10, 4)).way;
 check([[200, 24], [200, 34], [294, 60], [108, 24]].map(q => schemCore.distance(bend, ...q)).join() === '0,10,10,60', 'wire: distance of a point', bend);
+
+// ── Mixers ──
+const into = (g, name) => graphCore.inputsOf(g, byName(g, name).id).map(w => `${w.pin + 1} ${graphCore.nameOf(g, w.src)} ${w.gain}`).join(', ');
+const refusedBy = (g, fn) => throws(() => edited(g, fn));
+{
+    let g = edited(factory, g => graphCore.add(g, 'mix', 'drc'));
+    check(into(g, 'mix1') === '1 lreq -6' && into(g, 'drc') === '1 mix1 0', 'mixer: put into a wire, with half of the level', [into(g, 'mix1'), into(g, 'drc')]);
+    check(schemCore.titleOf(g, byName(g, 'mix1').id) === 'Mixer 1' && graphCore.blockNames(edited(g, c => graphCore.add(c, 'mix'))).at(-1) === 'mix2', 'mixer: names', graphCore.blockNames(g));
+    check(into(parallel, 'mix1') === '1 lreq -6, 2 eq3 -6' && into(parallel, 'eq3') === '1 comp 0', 'mixer: a second input, and a block in front of it that leaves its level alone', into(parallel, 'mix1'));
+    check(graphCore.same(edited(parallel, c => graphCore.connect(c, 'eq3', 'mix1')), parallel), 'mixer: the same wire again changes nothing');
+    g = edited(parallel, c => { graphCore.connect(c, 'pre_gain', 'mix1'); graphCore.connect(c, 'exciter', 'mix1'); });
+    check(into(g, 'mix1') === '1 lreq -6, 2 eq3 -6, 3 pre_gain -6, 4 exciter -6' && /mix1 has no free input/.test(refusedBy(g, c => graphCore.connect(c, 'isf1', 'mix1'))), 'mixer: four inputs', into(g, 'mix1'));
+    g = edited(g, c => { graphCore.inputsOf(c, byName(c, 'mix1').id)[1].gain = 3; graphCore.connect(c, 'isf1', 'mix1.in2'); graphCore.cut(c, 'pre_gain', 'mix1'); });
+    check(into(g, 'mix1') === '1 lreq -6, 2 isf1 3, 4 exciter -6', 'mixer: another source for one input, and one cut', into(g, 'mix1'));
+    g = edited(g, c => { graphCore.connect(c, 'eq1', 'mix1'); graphCore.cut(c, 'isf1', 'mix1.in2'); });
+    check(into(g, 'mix1') === '1 lreq -6, 3 eq1 -6, 4 exciter -6', 'mixer: the free input is used again', into(g, 'mix1'));
+    check(/before mix1\.in1/.test(refusedBy(parallel, c => graphCore.add(c, 'eq', 'mix1'))) && /nothing is connected to mix1\.in3/.test(refusedBy(parallel, c => graphCore.add(c, 'eq', 'mix1.in3'))) &&
+          ['mix1.in5', 'mix1.in0', 'comp.in1', 'mix2.in1'].every(n => /unknown block/.test(refusedBy(parallel, c => graphCore.connect(c, 'eq1', n))) || n === 'mix2.in1' && /not in the graph/.test(refusedBy(parallel, c => graphCore.connect(c, 'eq1', n)))) &&
+          /no wire from comp to mix1/.test(refusedBy(parallel, c => graphCore.cut(c, 'comp', 'mix1'))) && /no wire/.test(refusedBy(parallel, c => graphCore.cut(c, 'eq3', 'mix1.in1'))), 'mixer: wrong inputs are refused',
+          [refusedBy(parallel, c => graphCore.add(c, 'eq', 'mix1')), refusedBy(parallel, c => graphCore.connect(c, 'eq1', 'mix1.in5')), refusedBy(parallel, c => graphCore.connect(c, 'eq1', 'mix2.in1'))]);
+    check(/several inputs/.test(refusedBy(parallel, c => graphCore.move(c, 'mix1', 'post_gain'))) && into(edited(factory, c => { graphCore.add(c, 'mix', 'drc'); graphCore.move(c, 'mix1', 'comp'); }), 'mix1') === '1 pre_gain -6', 'mixer: only one with one input can go into another wire');
+    g = edited(parallel, c => graphCore.remove(c, 'mix1'));
+    check(into(g, 'drc') === '1 lreq 0' && into(g, 'eq3') === '1 comp 0' && !g.wires.some(w => w.src === byName(g, 'eq3').id), 'mixer: taken out, its first input goes on', into(g, 'drc'));
+    g = edited(parallel, c => graphCore.remove(c, 'eq3')); check(into(g, 'mix1') === '1 lreq -6, 2 comp -6', 'mixer: a block taken out of a branch', into(g, 'mix1'));
+
+    g = edited(parallel, c => { const [a, b] = graphCore.inputsOf(c, byName(c, 'mix1').id); Object.assign(a, { gain: -12.5, invert: 1 }); Object.assign(b, { gain: 6, off: 1 }); graphCore.setLabel(c, 'mix1', 'Tổng'); });
+    const back = graphCore.unpack(graphCore.pack(g)), w = graphCore.inputsOf(back, byName(back, 'mix1').id);
+    check(graphCore.same(back, g) && !graphCore.same(g, parallel) && w[0].invert === 1 && !w[0].off && w[0].gain === -12.5 && w[1].off === 1 && !w[1].invert && w[1].pin === 1, 'mixer: level, polarity and on/off are part of the graph', w);
+    sendGraph(g); await settle(); check(graphCore.same(m().graph, g) && byName(m().graph, 'mix1').label === 'Tổng', 'mixer: and the device keeps them', events);
+    send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+
+    // Where a block in front of the second input goes: beside the main path
+    const [mx, my] = at(parallel, 'mix1'), two = edited(parallel, c => { graphCore.add(c, 'gain', 'mix1.in2'); schemCore.spread(c); }), low = edited(factory, c => { graphCore.add(c, 'mix'); byName(c, 'mix1').x = 0; ['eq1', 'eq2'].forEach(n => graphCore.connect(c, n, 'mix1')); graphCore.add(c, 'eq', 'mix1.in2'); });
+    check(at(parallel, 'eq3').join() === [mx - 10, my - 4].join() && at(parallel, 'lreq')[1] === my - 4 && at(two, 'gain1').join() === [mx - 10, my].join() && at(two, 'mix1').join() === [mx, my].join() && at(low, 'eq3')[0] === 10,
+          'mixer: blocks of the second branch go beside the first, one below the other', [[mx, my], at(parallel, 'eq3'), at(two, 'gain1'), at(low, 'eq3')]);
+
+    // Ways and drawing
+    let p = schemCore.paths(parallel);
+    check(p.whole && p.lane[byName(parallel, 'eq3').id] === 'main' && p.lane[byName(parallel, 'mix1').id] === 'main' && p.lane[MODULE.SUB_EQ] === 'sub', 'mixer: every branch belongs to the output', p.lane);
+    check(!schemCore.paths(edited(parallel, c => graphCore.cut(c, 'comp', 'eq3'))).whole, 'mixer: a branch that is open');
+    check(!schemCore.paths(edited(parallel, c => graphCore.connect(c, 'drc', 'eq3'))).whole, 'mixer: a loop through the second input');
+    const drawn = edited(shuffled(parallel), schemCore.arrange), y = (n) => at(drawn, n)[1], x = (n) => at(drawn, n)[0];
+    check(free(drawn) && x('mix1') === x('comp') && y('mix1') === y('lreq') + 4 && x('eq3') > x('comp') && y('eq3') === y('comp') + 4 && x('sub.eq') !== x('eq3') && at(drawn, 'pre_gain').join() === '30,0',
+          'arrange: a branch goes next to the main path, the mixer below both', ['comp', 'eq3', 'lreq', 'mix1', 'sub.eq'].map(n => [n, at(drawn, n)]));
+    const longer = edited(shuffled(factory), c => { graphCore.add(c, 'mix', 'exciter'); graphCore.connect(c, 'pre_eq', 'mix1'); for (let i = 0; i < 4; i++) graphCore.add(c, 'eq', 'mix1.in2');
+        graphCore.add(c, 'mix', 'mix1.in2'); graphCore.connect(c, 'pre_gain', 'mix2'); graphCore.add(c, 'comp', 'mix2.in2'); graphCore.add(c, 'mix', 'sub.drc'); graphCore.connect(c, 'mono', 'mix3'); schemCore.arrange(c); });
+    check(free(longer) && longer.wires.every(w => { const [a, b] = [w.src, w.dst].map(id => longer.nodes.find(n => n.id === id)); return b.y > a.y || b.y === a.y && b.x > a.x; }), 'arrange: branches in branches, every wire goes down or to the right',
+          longer.nodes.map(n => [graphCore.nameOf(longer, n.id), n.x, n.y]));
+
+    // Warnings
+    const all = (ids) => (id) => ids.includes(id), filters = (g, ...on) => schemCore.warnings(g, lowPass, all(on.map(n => byName(g, n).id))).join(' | ');
+    check(warn(parallel) === '', 'warning: none for a branch by itself', warn(parallel));
+    check(/Mixer 1/.test(filters(parallel, 'eq3')) && filters(parallel, 'eq3', 'eq1') === '' && filters(parallel, 'pre_eq') === '' && filters(parallel, 'drc') === '', 'warning: a filtered signal is added to one that is not', filters(parallel, 'eq3'));
+    check(filters(edited(parallel, c => { graphCore.inputsOf(c, byName(c, 'mix1').id)[1].off = 1; }), 'eq3') === '', 'warning: not for an input that is off');
+    check(!/DRC/.test(warn(edited(parallel, c => { graphCore.remove(c, 'drc'); graphCore.add(c, 'drc', 'mix1.in2'); }))), 'warning: DRC in one branch, nothing comes after it');
+    check(/DRC/.test(warn(edited(factory, c => { graphCore.add(c, 'mix', 'post_gain'); graphCore.connect(c, 'drc', 'mix1.in2'); graphCore.add(c, 'eq', 'mix1.in2'); }))), 'warning: an effect behind the DRC in one branch');
+    const subBoth = edited(factory, c => { graphCore.add(c, 'mix', 'sub.drc'); graphCore.connect(c, 'mono', 'mix1'); });
+    check(/low-pass/.test(warn(subBoth)), 'warning: one way to the sub has no low-pass', warn(subBoth));
+    const bass = edited(factory, c => { graphCore.add(c, 'mix', 'drc'); graphCore.connect(c, 'mono', 'mix1'); });
+    check(!/mono/i.test(warn(bass)), 'warning: not mono if only a part of the signal is', warn(bass));
+}
 
 // ── Draft ──
 const d = schemCore.createDraft();
@@ -197,6 +291,20 @@ const other = edited(factory, g => graphCore.remove(g, 'isf1')); sendGraph(other
 check(d.load(m().graph) === true && !d.changed && !d.canUndo && at(d.graph, 'comp'), 'draft: given up for another graph, and says so');
 d.edit(g => graphCore.remove(g, 'comp'));
 check(d.load(factory, true) === false && d.changed && d.canUndo && !at(d.graph, 'comp') && graphCore.same(d.base, factory), 'draft: kept while it is on its way to the device, whatever that reports');
+
+// ── Settings of the inputs of a mixer: at once for those that the device has, like the settings of a block ──
+{
+    const d = schemCore.createDraft(), base = graphCore.clone(parallel), mix = byName(base, 'mix1').id, gain = (g, pin = 0) => graphCore.inputsOf(g, mix)[pin].gain;
+    d.load(base); d.edit(g => graphCore.add(g, 'comp', 'drc')); d.edit(g => graphCore.connect(g, 'exciter', 'mix1'));
+    check(d.input(mix, 0, { gain: -3 }) === true && gain(base) === -3 && gain(d.graph) === -3, 'input: the device has it: the change is one of the device');
+    d.undo(); d.undo(); check(gain(d.graph) === -3 && !d.changed, 'input: no step of Undo', [gain(d.graph), d.changed]);
+    d.redo(); d.redo();
+    check(d.input(mix, 2, { gain: -3 }) === false && gain(d.graph, 2) === -6, 'input: a new one waits for Apply');
+    d.edit(g => { graphCore.inputsOf(g, mix)[1].gain = 0; }); check(d.input(mix, 1, { off: 1 }) === false, 'input: one that was changed in the drawing too');
+    const now = edited(base, g => { Object.assign(graphCore.inputsOf(g, mix)[0], { gain: 2, invert: 1 }); });
+    check(d.load(now) === false && gain(d.graph) === 2 && gain(d.graph, 1) === 0 && at(d.graph, 'comp2') && d.changed && graphCore.same(d.base, now), 'input: set by the CLI, the drawing stays with it', [gain(d.graph), d.changed]);
+    d.undo(); d.undo(); d.undo(); check(!d.changed && gain(d.graph) === 2, 'input: also in the steps before');
+}
 
 // ── A drawing from a file: the settings of its blocks wait with it ──
 {

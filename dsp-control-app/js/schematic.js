@@ -16,7 +16,7 @@
  */
 
 import {
-    CMD, MODULE, buildFrame, buildEnableModule, buildDisableModule
+    CMD, MODULE, buildFrame, buildEnableModule, buildDisableModule, buildSetParam
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
@@ -25,6 +25,7 @@ import { blockSettings } from './block-settings.js';
 import { schemFile } from './schem-file.js';
 import { graphTransfer } from './graph-transfer.js';
 import { blockPanels } from './block-panels.js';
+import { cliTables } from './cli-core.js';
 import { downloadText } from './download.js';
 import { stretch } from './stretch.js';
 import { registerOutTab, getActiveOutTab } from './out-tabs.js';
@@ -34,7 +35,7 @@ const { KIND, TYPE } = graphCore;
 const { UNIT, WIDTH, HEIGHT } = schemCore;
 const ALWAYS_ON = new Set([MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.POST_GAIN]);      // no switch
 const PALETTE = [['eq', 'EQ'], ['lreq', 'Left/Right EQ'], ['dyneq', 'Dynamic EQ'], ['isf', 'ISF'], ['drc', 'DRC'], ['comp', 'Compander'],
-                 ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['bassenh', 'Bass Enhancer'], ['gain', 'Gain'], ['mono', 'Mono']];
+                 ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['bassenh', 'Bass Enhancer'], ['gain', 'Gain'], ['mix', 'Mixer'], ['mono', 'Mono']];
 const MARGIN = 20, MIN_ZOOM = 0.4, MAX_ZOOM = 1.5, FIT_ZOOM = 0.6;     // FIT_ZOOM: not smaller by itself
 const DRAG_FROM = 5;                                    // pixels; less is a tap
 const HOLD_MS = 500;                                    // a pin that is held so long turns the block
@@ -51,7 +52,7 @@ const overrides = {};                                   // ISF override by block
 const transfer = graphTransfer.create({ send: (frame) => api.sendFrame(frame), device, overrides });
 const debounce = {};
 
-let selected = null;                                    // { blocks: [ID] } | { wire: ID of the block it leads to }
+let selected = null;                                    // { blocks: [ID] } | { wire: see keyOf() }
 let mode = null;                                        // { place: type } | { from: ID } | { to: ID }: waiting for a tap
 let drag = null;                                        // see onDown()
 let applying = null;                                    // { graph, settings }: on its way to the device; settings: those of a file
@@ -93,7 +94,10 @@ const nodeOf   = (id) => graph()?.nodes.find(n => n.id === id);
 const nameOf   = (id) => graphCore.nameOf(graph(), id);
 const titleOf  = (id) => schemCore.titleOf(graph(), id);
 const labelOf  = (id) => schemCore.labelOf(graph(), id);
-const wireTo   = (id) => graph()?.wires.find(w => w.dst === id);
+const keyOf    = (w) => w.dst * 8 + w.pin;              // a wire is known by where it leads to: a mixer has several inputs
+const wireAt   = (key, g = graph()) => g?.wires.find(w => keyOf(w) === key);
+const wiresTo  = (id) => graphCore.inputsOf(graph(), id);
+const isMixer  = (n) => n?.kind === KIND.MIXER;
 const isEffect = (n) => n.kind < KIND.IN;
 const hasInput  = (n) => n.kind !== KIND.IN;
 const hasOutput = (n) => n.kind !== KIND.OUT && n.kind !== KIND.OUT_SUB;
@@ -115,7 +119,7 @@ function onFrame(frame) {
     else if (event === 'blocks') onBlocks();
     else if (frame.cmd === CMD.REPORT_CORE_LOAD) showCores();
     else panel?.meter?.(frame);
-    const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < 0x80 && frame.cmd !== CMD.ERROR;
+    const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < MODULE.SYSTEM && frame.cmd !== CMD.ERROR;
     if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${labelOf(frame.moduleId)}`, 'error');
     return ofBlock || OWN_FRAMES.has(frame.cmd);
 }
@@ -234,7 +238,7 @@ function afterEdit() {
 /** Another drawing: what is selected may not be in it. */
 function keepSelection() {
     if (selected?.blocks) selected.blocks = selected.blocks.filter(nodeOf);
-    if (selected && !(selected.blocks ? selected.blocks.length : wireTo(selected.wire))) selected = null;
+    if (selected && !(selected.blocks ? selected.blocks.length : wireAt(selected.wire))) selected = null;
 }
 
 function step(back) {
@@ -246,13 +250,14 @@ function step(back) {
 function connect(from, to) {
     if (from === to) return;
     edit(g => graphCore.connect(g, graphCore.nameOf(g, from), graphCore.nameOf(g, to)));
-    if (wireTo(to)?.src === from) select({ wire: to });
+    const w = wiresTo(to).find(w => w.src === from);
+    if (w) select({ wire: keyOf(w) });
 }
 
-/** A new block of a type: into the wire that leads to `into`, or at a place (upper left corner, in units). */
+/** A new block of a type: into the wire `into`, or at a place (upper left corner, in units). */
 function add(type, into, place) {
     const name = edit(g => {
-        const made = graphCore.add(g, type, into === undefined ? undefined : graphCore.nameOf(g, into), draft.base);
+        const made = graphCore.add(g, type, into === undefined ? undefined : graphCore.inputName(g, wireAt(into, g)), draft.base);
         if (into === undefined) schemCore.settle(g, Object.assign(g.nodes.at(-1), place));
         return made;
     });
@@ -265,8 +270,8 @@ const canRemove = () => !!selected && (selected.wire !== undefined || removable(
 function removeSelected() {
     if (!selected) return;
     if (selected.wire !== undefined) {
-        const to = selected.wire, from = wireTo(to).src;
-        edit(g => graphCore.cut(g, graphCore.nameOf(g, from), graphCore.nameOf(g, to)));
+        const w = wireAt(selected.wire);
+        edit(g => graphCore.cut(g, graphCore.nameOf(g, w.src), graphCore.inputName(g, w)));
         return;
     }
     const ids = canRemove() ? removable() : selected.blocks;       // only fixed ones: it says so
@@ -282,6 +287,19 @@ function setSwitch(id, on) {
     showStates();
     showNotes();
     if (id === MODULE.SUB_GAIN) lockPanel();
+}
+
+/** An input of a mixer: { gain }, { invert } or { off }. At once if the device has it, else it waits for Apply. */
+function setInput(id, pin, change) {
+    if (!draft.input(id, pin, change)) {
+        edit(g => Object.assign(graphCore.inputsOf(g, id).find(w => w.pin === pin), change), `mixer ${id} ${pin}`);
+        return;
+    }
+    const { gain, invert, enabled } = cliTables.MIX_PARAMS, w = wiresTo(id).find(w => w.pin === pin);
+    const [spec, value] = 'gain' in change ? [gain, w.gain] : 'invert' in change ? [invert, w.invert] : [enabled, 1 - w.off];
+    send(`${id}:${spec.id + pin}`, buildSetParam(id, spec.id + pin, value));
+    dom.wires.get(keyOf(w)).group.classList.toggle('sc-wire-off', !!w.off);
+    showNotesSoon();
 }
 
 // ─── Selection and modes ─────────────────────────────────────────────────────
@@ -325,8 +343,8 @@ function draw() {
     if (g) {
         const lane = schemCore.paths(g).lane;
         for (const w of g.wires) {
-            const group = shape(dom.svg, 'g', { class: `sc-wire sc-lane-${lane[w.dst] ?? 'none'}`, 'data-to': w.dst });
-            dom.wires.set(w.dst, { group, hit: shape(group, 'path', { class: 'sc-wire-hit' }), line: shape(group, 'path', { class: 'sc-wire-line' }) });
+            const group = shape(dom.svg, 'g', { class: `sc-wire sc-lane-${lane[w.dst] ?? 'none'}${w.off ? ' sc-wire-off' : ''}`, 'data-wire': keyOf(w) });
+            dom.wires.set(keyOf(w), { group, hit: shape(group, 'path', { class: 'sc-wire-hit' }), line: shape(group, 'path', { class: 'sc-wire-line' }) });
         }
         for (const n of g.nodes) dom.blocks.set(n.id, drawBlock(n, lane[n.id]));
         showStates();                                   // before the first layout: a switch that is on does not slide there
@@ -371,12 +389,12 @@ function drawBlock(n, lane) {
 
 /** Positions of the blocks and the course of the wires. moved: { ids, x, y }: blocks that are being dragged, and how far in pixels. */
 function placeAll(moved) {
-    const g = graph(), at = {};
+    const g = graph(), at = new Map();
     let right = 0, bottom = 0;
     for (const n of g.nodes) {
         const r = schemCore.rect(n);
         if (moved?.ids.includes(n.id)) { r.x += moved.x; r.y += moved.y; }
-        at[n.id] = r;
+        at.set(n.id, r);
         const b = dom.blocks.get(n.id);
         b.style.width = `${r.w}px`;
         b.style.height = `${r.h}px`;
@@ -384,12 +402,11 @@ function placeAll(moved) {
         right = Math.max(right, r.x + r.w);
         bottom = Math.max(bottom, r.y + r.h);
         b.querySelectorAll('.sc-pin').forEach(p => p.classList.remove('sc-used'));
-        b.classList.toggle('sc-open-in', !wireTo(n.id));
+        b.classList.toggle('sc-open-in', !wiresTo(n.id).length);
         b.classList.toggle('sc-open-out', !g.wires.some(w => w.src === n.id));
     }
-    for (const w of g.wires) {
-        if (!at[w.src] || !at[w.dst]) continue;
-        const r = schemCore.route(at[w.src], at[w.dst]), e = dom.wires.get(w.dst);
+    for (const [w, r] of schemCore.routes(g, at)) {
+        const e = dom.wires.get(keyOf(w));
         e.route = r;
         e.line.setAttribute('d', r.d);
         e.hit.setAttribute('d', r.d);
@@ -481,7 +498,7 @@ function showSelection() {
         b.classList.toggle('sc-target', !!n && (mode?.from !== undefined && mode.from !== id && hasInput(n) || mode?.to !== undefined && mode.to !== id && hasOutput(n)));
         b.querySelectorAll('.sc-pin').forEach(p => { p.tabIndex = isSelected(id) || mode ? 0 : -1; });
     });
-    dom.wires?.forEach((w, to) => w.group.classList.toggle('sc-selected', selected?.wire === to));
+    dom.wires?.forEach((w, key) => w.group.classList.toggle('sc-selected', selected?.wire === key));
     dom.view.classList.toggle('sc-placing', !!mode?.place);
     dom.view.classList.toggle('sc-from', mode?.from !== undefined);
     dom.view.classList.toggle('sc-to', mode?.to !== undefined);
@@ -512,7 +529,7 @@ function showNotes() {
     if (draft.file?.notes.length) note('sc-warning sc-list', draft.file.notes.join('\n'));
     if (!graph()) return;
     const settings = blockSettings.ofGraph(device.model, graph(), draft.file?.settings);
-    schemCore.warnings(graph(), (id) => blockSettings.hasLowPass(settings[id])).forEach(t => note('sc-warning', t));
+    schemCore.warnings(graph(), (id) => blockSettings.hasLowPass(settings[id]), (id) => blockSettings.shiftsPhase(nodeOf(id), settings[id])).forEach(t => note('sc-warning', t));
 }
 
 // ─── Panel ───────────────────────────────────────────────────────────────────
@@ -521,7 +538,8 @@ function showNotes() {
 function showPanel(again = false) {
     const n = selected?.blocks?.length === 1 ? nodeOf(selected.blocks[0]) : undefined;
     const id = n && graphCore.hasLabel(n) ? n.id : undefined, live = n && onDevice(n) && !fromFile(n.id);
-    if (!again && panel?.id === id && panel?.live === live) { showLabel(); return; }
+    const inputs = isMixer(n) ? wiresTo(id).map(w => ({ pin: w.pin, name: labelOf(w.src) })) : [], sources = JSON.stringify(inputs);
+    if (!again && panel?.id === id && panel?.live === live && (!panel || panel.sources === sources)) { showLabel(); panel?.refresh?.(); return; }
     const top = again && panel?.id === id ? dom.panel.scrollTop : 0;
     panel?.destroy?.();
     panel = dom.label = null;
@@ -534,13 +552,15 @@ function showPanel(again = false) {
     el(head, 'span', 'sc-cli-name', nameOf(id));
     const load = el(head, 'span', 'sc-load', '');
     button(head, 'btn-del', '×', () => select(null), 'Close');
-    if (!isEffect(n)) { panel = { id, live, load }; showLabel(); return; }          // Mono: there is nothing else to set
+    if (n.kind === KIND.MONO) { panel = { id, live, load, sources }; showLabel(); return; }          // there is nothing else to set
     const body = el(dom.panel, 'div', 'sc-panel-body');
-    if (live && !panelStale) {
-        panel = { id, live, load, ...blockPanels.build(body, { id, type: n.kind, model: device.model, ui: (ui[id] ||= {}), overrides, send, changed: showNotesSoon }) };
+    if (isMixer(n)) {
+        panel = { id, live, load, sources, ...blockPanels.mixer(body, inputs, (pin) => wiresTo(id).find(w => w.pin === pin), (pin, change) => setInput(id, pin, change)) };
+    } else if (live && !panelStale) {
+        panel = { id, live, load, sources, ...blockPanels.build(body, { id, type: n.kind, model: device.model, ui: (ui[id] ||= {}), overrides, send, changed: showNotesSoon }) };
     } else {
         el(body, 'p', 'hint', live ? 'Loading…' : 'Apply the graph to set this block up');
-        panel = { id, live, load };
+        panel = { id, live, load, sources };
     }
     showLabel();
     lockPanel();
@@ -613,13 +633,13 @@ function toStage(e) {
 const under = (e, what) => document.elementFromPoint(e.clientX, e.clientY)?.closest?.(what);
 const inView = (e) => { const r = dom.view.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
 
-/** The wire next to a point; not one of the block `except`. Returns the ID of the block it leads to. */
+/** The wire next to a point, see keyOf(); not one of the block `except`. */
 function wireNear(p, except) {
     let best, min = ON_WIRE;
     for (const w of graph().wires) {
         if (w.src === except || w.dst === except) continue;
-        const l = schemCore.distance(dom.wires.get(w.dst).route.way, p.x, p.y);
-        if (l < min) { min = l; best = w.dst; }
+        const l = schemCore.distance(dom.wires.get(keyOf(w)).route.way, p.x, p.y);
+        if (l < min) { min = l; best = keyOf(w); }
     }
     return best;
 }
@@ -695,11 +715,11 @@ function onMove(e) {
         const all = drag.ids.map(nodeOf), n = nodeOf(drag.block);
         const by = (k) => Math.max(-Math.min(...all.map(b => b[k])) * UNIT, p[k] - drag.from[k]);       // none leaves the drawing
         drag.by = { x: by('x'), y: by('y') };
-        if (all.length === 1 && !graphCore.isFixed(n)) into = wireNear({ x: n.x * UNIT + drag.by.x + WIDTH / 2, y: n.y * UNIT + drag.by.y + HEIGHT / 2 }, n.id);
+        if (all.length === 1 && !graphCore.isFixed(n) && wiresTo(n.id).length < 2) into = wireNear({ x: n.x * UNIT + drag.by.x + WIDTH / 2, y: n.y * UNIT + drag.by.y + HEIGHT / 2 }, n.id);
         placeAll({ ids: drag.ids, ...drag.by });
     }
     drag.into = into;
-    dom.wires.forEach((w, to) => w.group.classList.toggle('sc-over', to === into));
+    dom.wires.forEach((w, key) => w.group.classList.toggle('sc-over', key === into));
 }
 
 /** The box from where the button went down to p, and the blocks it touches. */
@@ -723,7 +743,7 @@ function onUp(e) {
         if (inside) add(d.type, d.into, corner(p));
     } else {
         edit(g => {
-            if (d.into !== undefined) graphCore.move(g, graphCore.nameOf(g, d.block), graphCore.nameOf(g, d.into));
+            if (d.into !== undefined) graphCore.move(g, graphCore.nameOf(g, d.block), graphCore.inputName(g, wireAt(d.into, g)));
             else schemCore.shift(g, d.ids, Math.round(d.by.x / UNIT), Math.round(d.by.y / UNIT));
         });
         placeAll();                                     // also back to its place if nothing has changed
@@ -755,7 +775,7 @@ function onCancel(e) {
 /** Taps, and Enter or Space on a pin. */
 function onClick(e) {
     if (!isTap(e) || !graph() || e.target.closest('.acc-toggle')) return;
-    const pin = e.target.closest('.sc-pin'), id = Number(e.target.closest('.sc-block')?.dataset.id), wire = Number(e.target.closest('.sc-wire')?.dataset.to);
+    const pin = e.target.closest('.sc-pin'), id = Number(e.target.closest('.sc-block')?.dataset.id), wire = Number(e.target.closest('.sc-wire')?.dataset.wire);
     const n = nodeOf(id);
     if (mode?.from !== undefined || mode?.to !== undefined) {
         const m = mode;
@@ -768,9 +788,10 @@ function onClick(e) {
         if (n) select({ blocks: [id] });                // changed their mind
         else add(type, Number.isNaN(near) ? undefined : near, corner(p));
     } else if (pin) {
+        const wires = wiresTo(id);
         if (pin.classList.contains('sc-out')) setMode({ from: id });
-        else if (wireTo(id)) select({ wire: id });
-        else setMode({ to: id });
+        else if (wires.length < (isMixer(n) ? graphCore.MIX_INPUTS : 1)) setMode({ to: id });
+        else select(isMixer(n) ? { blocks: [id] } : { wire: keyOf(wires[0]) });
     } else if (n) select({ blocks: [id] });
     else select(Number.isNaN(wire) ? null : { wire });
 }

@@ -897,6 +897,10 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
     // For flags/enums, convert to int; for numeric values, use as-is or convert to internal format
     int32_t iValue = (int32_t)fValue;
 
+    if (cmd.moduleId >= BLOCK_ID_PORT) {                            // input of a mixer: MIX_* + its number
+        ack(cmd.moduleId, _pipeline->setMixerInput(cmd.moduleId, paramId & 0x0F, paramId & 0xF0, fValue) ? 0 : 1);
+        return;
+    }
     DspModule* m = _pipeline->getModuleById(cmd.moduleId);
     if (cmd.moduleId == MODULE_ID_MMPARAM_GAIN) m = nullptr;        // belongs to the TFT menu
     if (paramId == PARAM_FILTER_FORM) {

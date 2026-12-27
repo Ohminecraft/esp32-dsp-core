@@ -18,6 +18,7 @@ static int fails = 0;
 static void check(bool ok, const char* mode, const char* name) { printf("%s  prof, %s: %s\n", ok ? "PASS" : "FAIL", mode, name); if (!ok) fails++; }
 
 struct Line { std::string tag, name; int count = 0; };
+static std::map<std::string, std::string> g_inputs;          // inputs of mixers in the last profile: name and core
 static DspPipeline* pl;
 static std::unique_ptr<DspSplit> split;                      // empty: one core
 static UartProtocol uart;
@@ -46,6 +47,7 @@ static std::map<int, Line> profile() {
     g_ms += 2000;                                            // the report is due, and leaves in frames of 64 bytes
     for (int i = 0; i < 100; i++, g_ms += 15) logStreamPoll(uart, *pl, 48000);
     std::map<int, Line> found;
+    g_inputs.clear();
     const std::string& text = g_text;
     for (size_t at = 0; at < text.size(); ) {
         const size_t end = std::min(text.find('\n', at), text.size());
@@ -56,6 +58,7 @@ static std::map<int, Line> profile() {
         l.count++;
         l.tag  = line.substr(7, 4);          l.tag.erase(0, l.tag.find_first_not_of(' ')); l.tag.erase(l.tag.find_last_not_of(' ') + 1);
         l.name = line.substr(12, x - 12);    l.name.erase(l.name.find_last_not_of(' ') + 1);
+        if (l.name.rfind("Mixer", 0) == 0) g_inputs[l.name] = l.tag;
     }
     return found;
 }
@@ -108,6 +111,21 @@ static void test(bool dual) {
     removeNode(g, 0x20); if (!use(g)) check(false, mode, "graph");
     p = profile();
     check(!p.count(0x20) && p.count(MODULE_ID_EQ_DSP_1), mode, "a removed block has no line any more");
+    check(g_inputs.empty(), mode, "no mixer, no line of an input");
+
+    // Both inputs of a mixer, on the core that mixes: one in the part of core 0, one in that of core 1, one in the sub
+    insertMixer(g, 0x90, MODULE_ID_EXCITER, MODULE_ID_PRE_GAIN); g.node[g.nNodes - 1].num = 1;
+    insertMixer(g, 0x91, MODULE_ID_POST_GAIN, MODULE_ID_EQ_DSP_1); g.node[g.nNodes - 1].num = 2;
+    std::map<std::string, std::string> want = { { "Mixer 1 input 1", first }, { "Mixer 1 input 2", first },
+                                                { "Mixer 2 input 1", second }, { "Mixer 2 input 2", second } };
+#ifdef USING_SUB_OUT
+    insertMixer(g, 0x92, MODULE_ID_SUB_GAIN, MODULE_ID_SUB_EQ); g.node[g.nNodes - 1].num = 3;
+    want["Mixer 3 input 1"] = want["Mixer 3 input 2"] = dual ? "sc1" : "-";
+#endif
+    if (!use(g)) { check(false, mode, "graph with mixers"); return; }
+    p = profile();
+    check(g_inputs == want, mode, "each input of a mixer has a line, with its core");
+    if (g_inputs != want) for (auto& i : g_inputs) printf("      %s: %s\n", i.first.c_str(), i.second.c_str());
     if (dual) split->flush();
 }
 

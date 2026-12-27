@@ -172,8 +172,7 @@ static void test(bool dual) {
     const GraphResult bad = p.prepareGraph(*u);
     check(bad.err != GRAPH_OK && !memcmp(p.getGraph(), &v->graph, sizeof(DspGraph)), mode, "a refused graph changes nothing", bad.err);
     p.factoryGraph(u->graph); u->graph.node[u->graph.nNodes++] = { 0x90, GRAPH_KIND_MIXER, 0, 0, 0 };
-    const GraphResult mix = p.prepareGraph(*u);
-    check(mix.err == GRAPH_ERR_BUFFERS && mix.node == 0x90, mode, "mixers are refused for now", mix.err);
+    check(p.prepareGraph(*u).err == GRAPH_OK && !p.isRunning(*u) == (GRAPH_MAX_LINES == 0), mode, "a mixer that is not wired yet changes nothing", 0);
 
     // A preset with another graph: silence first, then everything changes at once
     p.requestSilence(); for (blocks = 0; !p.isSilent() && blocks < 100; blocks++) a.block();
@@ -318,7 +317,7 @@ static void blocks(bool dual) {
 
     // Anything at any time: a random graph every few blocks, IDs that come back with the same or another type
     Rng r{ dual ? 77u : 5u };
-    int refused = 0;
+    int refused = 0, mixed = 0, tooMany = 0;
     for (int i = 0; i < 400; i++) {
         uint8_t ids[2][GRAPH_MAX_MODULES], type[0x80] = {}; size_t count[2] = {};
         static const uint8_t mainIds[] = { 0x02, 0x03, 0x04, 0x05, 0x0B, 0x06, 0x07, 0x0A, 0x08 }, subIds[] = { 0x11, 0x12, 0x13, 0x0C, 0x14 };
@@ -337,20 +336,139 @@ static void blocks(bool dual) {
         graphFromChains(m, count[0] + 4, nullptr, 0, 0, u->graph);
 #endif
         for (int k = 0; k < u->graph.nNodes; k++) { const uint8_t x = u->graph.node[k].id; if (x < 0x80 && type[x]) u->graph.node[k].kind = type[x]; }
-        if (p.prepareGraph(*u).err != GRAPH_OK) refused++;
-        else use();
+        // Up to three mixers, each with a second input from any block further up
+        int nMix = r.pick(4);
+        for (int k = 0; k < nMix && u->graph.nWires < GRAPH_MAX_WIRES - 1; k++) {
+            DspGraph& g = u->graph;
+            const GraphWire at = g.wire[r.pick(g.nWires)];
+            if (at.dst == MODULE_ID_MMPARAM_GAIN || at.dst == MODULE_ID_PRE_EQ || at.dst == 0x81 || at.dst == 0x82 || at.dst >= 0x90) continue;
+            uint8_t dry = at.src;
+            for (int up = r.pick(8); up > 0 && dry != MODULE_ID_PRE_EQ; up--) for (int w = 0; w < g.nWires; w++) if (g.wire[w].dst == dry && g.wire[w].pin == 0) { dry = g.wire[w].src; break; }
+            insertMixer(g, (uint8_t)(0x90 + k), at.dst, dry, (int16_t)(-r.pick(12 * 256)), (uint8_t)r.pick(4));
+        }
+        const GraphResult got = p.prepareGraph(*u);
+        if (got.err == GRAPH_ERR_BUFFERS && nMix) tooMany++;
+        else if (got.err != GRAPH_OK) { refused++; printf("      refused: error %d, block 0x%02X, %d mixers\n", got.err, got.node, nMix); }
+        else { use(); for (const GraphStep& s : u->prog.step) mixed += s.op == GRAPH_OP_ADD; }
         for (int k = r.pick(40); k > 0; k--) {
             if (dual) a.s->waitIdle();
             if (DspModule* m = p.getModuleById(0x01 + r.pick(0x30))) if (m->getModuleId() != MODULE_ID_SUB_GAIN || r.pick(4) == 0) m->setEnabled(r.pick(3) != 0);
+            p.setMixerInput((uint8_t)(0x90 + r.pick(3)), (uint8_t)r.pick(3), (uint8_t)(r.pick(3) << 4), r.pick(2) ? 1.0f : 0.0f);
             a.block();
             if (r.pick(2)) p.freeRetired();
         }
     }
+    check(mixed > 100 && tooMany < 200, mode, "mixer inputs in them; refused for want of buffers", tooMany);
     p.factoryGraph(u->graph); p.prepareGraph(*u); use(); calm(); p.freeRetired();
     bool finite = true;
     for (FakeChannel* c : g_ch) for (float x : c->dac) finite = finite && fabsf(x) <= 1.0f;
-    check(!refused && finite && sameHeap(base), mode, "400 random graphs while playing: bytes left on the heap", (double)(g_heap.bytes - base.bytes));
+    check(!refused && sameHeap(base), mode, "400 random graphs while playing: bytes left on the heap", (double)(g_heap.bytes - base.bytes));
 
+    check(finite, mode, "and every sample is a number", 0);
+
+    if (dual) { a.s->flush(); a.s->~DspSplit(); }
+}
+
+// Parallel branches
+static void mixers(bool dual) {
+    const char* mode = dual ? "two cores" : "one core";
+    Player a(dual);
+    DspPipeline& p = *a.p;
+    a.twoTones = true;
+#ifdef USING_SUB_OUT
+    p.getSubGain().enable(); p.getSubEq().disable();
+#endif
+    auto u = std::make_unique<Update>();
+    auto draw = [&](auto edit) { u->graph = *p.getGraph(); edit(u->graph); return p.prepareGraph(*u).err; };
+    auto use  = [&] { if (dual) a.s->waitIdle(); p.useGraph(*u); };
+    auto calm = [&] { int n = 0; while (p.graphBusy() && n++ < 1000) a.block(); a.run(3); p.freeRetired(); };
+    auto late = [&](DspModule* m, float ms) { Compander& c = *static_cast<Compander*>(m); c.setRatioBelow(100); c.setRatioAbove(100); c.setLookahead(ms); c.enable(); };     // 1:1, only a delay
+    auto live = [&](uint8_t pin, uint8_t what, float v) { if (dual) a.s->waitIdle(); return p.setMixerInput(0x90, pin, what, v); };
+    auto loudest = [&](size_t ch = 0) { for (FakeChannel* c : g_ch) c->dac.clear(); a.run(60); double most = 0; for (float x : g_ch[ch]->dac) most = std::max(most, (double)fabsf(x)); return most; };
+    a.run(100);
+    const HostHeap base = g_heap;
+    const double normal = loudest();
+    Player::clear(); a.run(100); const double step = Player::step(0);
+
+    // A branch with a lookahead against the direct one with the other polarity: silence only if they arrive together
+    check(draw([&](DspGraph& g) { insertMixer(g, 0x90, MODULE_ID_EQ_DSP_1, MODULE_ID_PRE_GAIN, 0, GRAPH_WIRE_INVERT); }) == GRAPH_OK, mode, "a mixer is accepted", 0);
+    use(); late(&p.getCompander(), 5.0f); calm(); a.run(20);
+    check(loudest() < 1e-6 && normal > 0.2, mode, "a branch minus the direct one, 5 ms of lookahead in it", loudest());
+    late(&p.getCompander(), 10.0f); a.run(20);
+    check(loudest() < 1e-6, mode, "10 ms", loudest());
+    p.getCompander().disable(); a.run(20);
+    check(loudest() < 1e-6, mode, "none", loudest());
+    late(&p.getCompander(), 3.3f); a.run(20);
+    p.setProfiling(true);
+    if (dual) { bool all = true; for (int k = 2; k <= 13; k++) { a.s->waitIdle(); p.setFixedSplit((size_t)k, (size_t)(k % 7)); all = all && loudest() < 1e-6; } check(all, mode, "wherever the split between the cores is", 0); a.s->waitIdle(); p.setFixedSplit(6, 2); }
+
+    // Inputs while playing: no fade, no click
+    Player::clear();
+    check(live(1, MIX_ON, 0) && !p.graphBusy(), mode, "an input can be switched off without a break", 0);
+    a.run(60);
+    check(Player::step(0) < 1.6 * step, mode, "largest step", Player::step(0) / step);
+    check(fabs(loudest() - normal) < 1e-3, mode, "then only the other one is heard", loudest() / normal);
+    Player::clear(); live(1, MIX_ON, 1); live(1, MIX_INVERT, 0); a.run(10); live(0, MIX_GAIN, -6.0f); live(1, MIX_GAIN, -6.0f); a.run(60);
+    check(Player::step(0) < 2.5 * step, mode, "polarity and gain: largest step", Player::step(0) / step);
+    check(fabs(loudest() / normal - 1.0024) < 1e-3, mode, "two times -6 dB is what it was", loudest() / normal);
+    const GraphWire& w = p.getGraph()->wire[p.getGraph()->nWires - 1];
+    check(w.src == MODULE_ID_PRE_GAIN && w.gainQ88 == -6 * 256 && w.flags == 0, mode, "the graph has the values, for presets and the app", w.gainQ88);
+    check(!live(2, MIX_GAIN, 0) && !live(0, 0x30, 0) && !live(0, MIX_GAIN, 24.1f) && !live(0, MIX_GAIN, NAN) && !live(0, MIX_GAIN, -61) && !p.setMixerInput(0x91, 0, MIX_GAIN, 0), mode, "no such input, no such mixer, out of range", 0);
+
+    // The same drawing with other gains: also without a break
+    check(draw([&](DspGraph& g) { for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == 0x90) g.wire[i].gainQ88 = -12 * 256; }) == GRAPH_OK && p.isRunning(*u), mode, "other gains are not another graph", 0);
+    Player::clear(); use();
+    const bool quiet = !p.graphBusy(); a.run(60);
+    check(quiet && Player::step(0) < 1.6 * step && fabs(loudest() / normal - 0.5024) < 1e-3, mode, "they are taken over while playing", loudest() / normal);
+    p.freeRetired();
+    draw([&](DspGraph& g) { insert(g, 0x20, BLOCK_VOLUME, 0x90); }); use(); live(0, MIX_GAIN, 0); live(1, MIX_ON, 0); calm();
+    check(fabs(loudest() / normal - 1) < 1e-3, mode, "a gain that changes while the graph is being switched", loudest() / normal);
+
+    // Four branches, each with its own lookahead, and what is left when they are taken out
+    draw([&](DspGraph& g) { removeNode(g, 0x20);
+        for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == 0x90) { g.wire[i].gainQ88 = -3083; g.wire[i].flags = 0; }     // -12.04 dB
+        for (uint8_t k = 0; k < 2; k++) { const uint8_t id = (uint8_t)(0x20 + k); g.node[g.nNodes++] = { id, BLOCK_COMPANDER, 0, 0, 0 };
+            g.wire[g.nWires++] = { MODULE_ID_PRE_GAIN, id, 0, 0, 0 }; g.wire[g.nWires++] = { id, 0x90, (uint8_t)(2 + k), 0, -3083 }; } });
+    use(); late(p.getModuleById(0x20), 7.0f); late(p.getModuleById(0x21), 1.0f); calm(); a.run(20);
+    check(fabs(loudest() / normal - 1) < 2e-3, mode, "four branches with 3.3, 0, 7 and 1 ms", loudest() / normal);
+#ifdef USING_SUB_OUT
+    auto apart = [&] { for (FakeChannel* c : g_ch) c->dac.clear(); a.run(60); const std::vector<float> &m = g_ch[0]->dac, &s = g_ch[2]->dac; double worst = 0;
+        for (size_t i = 0; i < m.size() / 2; i++) worst = std::max(worst, (double)fabsf(s[SUB_OUT_CHANNELS * i] - 0.5f * (m[2 * i] + m[2 * i + 1]))); return worst; };
+    check(apart() < 1e-3, mode, "the sub waits for the latest branch", apart());
+#endif
+    // A NaN in a delay line does not stay
+    if (dual) a.s->waitIdle();
+    p.setOutputGuard(true);
+    for (GraphStep& s : p._prog[p._active].step) if (s.op == GRAPH_OP_ADD && s.late) { MixInput& m = *static_cast<MixInput*>(s.m); m._ring[2 * ((m._w + m._size - 1) % m._size)] = NAN; }
+    a.run(100);
+    check(p.getNanResets() > 0 && p.getNanResets() < 5 && fabs(loudest() / normal - 1) < 2e-3, mode, "NaN in a delay line: times muted", p.getNanResets());
+    p.setOutputGuard(false);
+#ifdef USING_SUB_OUT
+    // The sub leaves the main path at two places
+    late(&p.getCompander(), 5.0f);
+    draw([&](DspGraph& g) { p.factoryGraph(g); insertMixer(g, 0x91, MODULE_ID_SUB_GAIN, MODULE_ID_COMPANDER, 0, GRAPH_WIRE_INVERT); g.wire[g.nWires - 1].src = 0x92;
+        g.node[g.nNodes++] = { 0x92, GRAPH_KIND_MONO, 0, 0, 0 }; g.wire[g.nWires++] = { MODULE_ID_COMPANDER, 0x92, 0, 0, 0 }; });
+    use(); calm(); p.getSubEq().disable(); a.run(20);
+    check(loudest(2) < 1e-6 && loudest() > 0.2, mode, "sub from two places of the main path, one minus the other", loudest(2));
+    draw([&](DspGraph& g) { for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == 0x91) { g.wire[i].flags = 0; g.wire[i].gainQ88 = -1541; } }); use(); a.run(20);
+    check(apart() < 1e-3, mode, "and their sum in step with the mains", apart());
+#endif
+    // A new sample rate keeps mixers; then nothing is left of them
+    if (dual) { a.s->waitIdle(); a.s->flush(); }
+    p.init(48000, 2); a.run(20);
+    if (dual) { a.s->waitIdle(); a.s->flush(); }
+    p.init((int32_t)FS, 2); a.run(20);
+    check(!p.graphBusy(), mode, "sample rate changed with mixers", 0);
+    {
+        const size_t room = g_heap.internalFree; const HostHeap now = g_heap;
+        draw([&](DspGraph& g) { p.factoryGraph(g); insertMixer(g, 0x93, MODULE_ID_EQ_DSP_1, MODULE_ID_PRE_GAIN); }); u->dropFresh();
+        g_heap.internalFree = BLOCK_HEAP_RESERVE + 10;
+        const GraphResult r = p.prepareGraph(*u);
+        check(r.err == GRAPH_ERR_MEMORY && r.node == 0x93 && g_heap.blocks == now.blocks, mode, "no memory for a mixer: refused, and says which", r.err);
+        g_heap.internalFree = room;
+    }
+    draw([&](DspGraph& g) { p.factoryGraph(g); }); use(); calm();
+    check(sameHeap(base), mode, "mixers removed: bytes left on the heap", (double)(g_heap.bytes - base.bytes));
     if (dual) { a.s->flush(); a.s->~DspSplit(); }
 }
 
@@ -432,6 +550,8 @@ int main() {
     test(true);
     blocks(false);
     blocks(true);
+    mixers(false);
+    mixers(true);
 #ifdef USING_SUB_OUT
     stereoSub(false);
     stereoSub(true);

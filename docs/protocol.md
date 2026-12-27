@@ -154,10 +154,12 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | DRC, common | 0 mode (0 full, 1 two bands, 2 three bands), 1 crossover (0 Butterworth 1st order, 1 Linkwitz-Riley 2nd, 2 Linkwitz-Riley 4th, 3 Q-controlled 2nd) |
 | DRC, common, SET | 2 frequency 1 Hz, 3 frequency 2 Hz, 4 Q 1, 5 Q 2 |
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
+| Mixer, input i | i gain -60 to 24 dB, `10` + i inverted, `20` + i on, i = 0 to 3. Only for an input with a wire |
 | Every type with filters | `40` how they are calculated: 0 biquad, 1 SVF. All types but Gain and Compander |
 | DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
 
 Parameter numbers from `10` on are hexadecimal.
+The values of a mixer belong to the wires of the graph: they are not reported on their own, but with the graph (`5D`).
 DRC bands: b = 0 in full mode; 1 low, 2 high with two bands; 1 low, 2 mid, 3 high with three.
 Apart from `40`, EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu and refuses `01`.
 Ranges and factory values: [Parameters](./parameter-tuning.md).
@@ -204,7 +206,7 @@ Keys from `70` on are hexadecimal.
 ```
 header   8 bytes   [version][number of nodes][number of wires][flags][0][0][CRC-16 of all other bytes]
 node     5 bytes   [ID][kind][x][y][number]
-wire     5 bytes   [from ID][to ID][input, bit 7 = inverted][gain dB x 256 i16]
+wire     5 bytes   [from ID][to ID][input, bit 6 = off, bit 7 = inverted][gain dB x 256 i16]
 name     2 to 34   [ID][length 1-32][UTF-8]
 ```
 
@@ -213,11 +215,11 @@ name     2 to 34   [ID][length 1-32][UTF-8]
 
 - The CRC-16 is that of `src/utils/crc16.h`.
 - Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer.
-- Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono. Mixers are still refused.
+- Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono. The IDs of mixers and Mono blocks are free ones from `83` on.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
-- Input, inversion and gain of a wire only matter for mixers.
+- Input, off, inversion and gain of a wire only matter for mixers. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.
 
-Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice, 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 the sub leaves the main path at several places without a common Mono block, 11 too many parallel branches, 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
+Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice, 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 no longer used, 11 more parallel branches than the device can run (the classic ESP32: any mixer), 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
 
 ### 8. HTTP
 
@@ -267,6 +269,7 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 ### 3. Những chỗ dễ nhầm
 
 - **Số của tham số** từ `10` trở lên trong bảng là số hex. Của Compander: `10`-`14` là detector, thời gian trung bình, attack/release của gain và make-up gain, `20` trở đi là năm điểm của đường cong. Tham số `40` chọn cách tính filter (0 biquad, 1 SVF) cho mọi khối có filter.
+- **Mixer**: gain, cực tính và bật/tắt của từng ngõ vào thuộc về dây trong sơ đồ. Lệnh `01` đổi được ngay khi đang phát, còn giá trị hiện tại thì đọc trong sơ đồ (`5D`), không có báo cáo riêng.
 - **Band EQ**: gửi đi thì gain là dB x 256, Q là Q x 1024; thiết bị báo về thì là giá trị thật.
 - **Ratio**: của Compander luôn là x 100. Của DRC gửi đi x 100, báo về giá trị thật.
 - **Tham số chung của DRC**: số 3 và 4 khi gửi và khi báo về khác nhau, xem [bảng tham số](#4-parameters-of-command-01).

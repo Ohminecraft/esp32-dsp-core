@@ -32,7 +32,7 @@ The drawing is what the device runs: every block is one effect, the wires are th
 |---|---|
 | add a block | drag it from **Add block** into the drawing. Dropped on a wire, it goes into the signal path. On a phone: tap it, then tap the wire or an empty place |
 | connect | drag from an output (orange) to an input (blue), or click one and then the other block |
-| swap input and output of a block | hold one of its pins for half a second |
+| swap input and output of a block, choose the side of the output of a mixer | hold one of its pins for half a second |
 | remove a block or a wire | click it, then **Delete** or the Delete key |
 | give a block a name of your own | double-click it, or press F2, and type into **Name** at the top of its panel. Up to 32 letters, fewer with accents |
 | move several blocks | draw a box around them with the left button, then drag one of them |
@@ -48,6 +48,8 @@ New blocks start switched off, so that you can set them up first. Only the gain 
 **The way to the sub** can leave the main path after any block. Put an EQ with a low pass into it, otherwise the sub gets the full range. The app warns if there is none.
 
 The sub output has two channels. The factory drawing has a **Mono** block on the way there, so both carry (L+R)/2. Remove it, and the sub output is stereo: left on one channel of the second DAC, right on the other. The classic ESP32 has only one channel there and mixes to mono by itself.
+
+**Mixer** adds signals, so that a part of the music can take another way, for example a strongly compressed branch next to the original. Put the Mixer into a wire, then draw further wires to it, up to four. Its panel has a switch, gain and phase for each input. A new input starts at -6 dB. What you set there is heard at once if the input is on the device already, otherwise after **Apply**. The classic ESP32 cannot run mixers.
 
 **Names** belong to the drawing: they are part of the draft, of presets and of files. In the CLI a block keeps its short name, `eq3`.
 
@@ -123,6 +125,9 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `graph add eq before drc`, then `graph apply` | add a block |
 | `graph connect eq1 mono` | take the signal of the sub after EQ 1 |
 | `graph remove mono` | make the sub output stereo |
+| `graph add mix before drc`, `graph connect comp mix1` | a mixer in front of the DRC, and a second signal into it |
+| `graph add comp before mix1.in2` | a block into the wire of its second input |
+| `set mix1.in2 gain=-3 invert=on` | set an input of the mixer that is in use |
 | `graph name eq3 Front speakers` | give a block a name; without a text the name is taken away |
 | `set comp.k2 level=-50 gain=6 width=6` | second point of the curve of the Compander. `set comp.k2 off` removes it |
 | `set eq1.filter svf` | how the filters of a block are calculated: `biquad` or `svf` |
@@ -213,7 +218,7 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 |---|---|
 | thêm khối | kéo từ cột **Add block** vào hình. Thả lên một dây thì khối chen vào đường tín hiệu đó. Trên điện thoại: chạm vào khối, rồi chạm vào dây hoặc chỗ trống |
 | nối dây | kéo từ ngõ ra (cam) đến ngõ vào (xanh dương), hoặc bấm một đầu rồi bấm khối kia |
-| đổi chỗ ngõ vào và ngõ ra của khối | giữ một đầu nối nửa giây |
+| đổi chỗ ngõ vào và ngõ ra của khối, chọn cạnh cho ngõ ra của Mixer | giữ một đầu nối nửa giây |
 | xoá khối hoặc dây | bấm chọn, rồi **Delete** hoặc phím Delete |
 | đặt tên riêng cho khối | bấm đúp vào khối, hoặc nhấn F2, rồi gõ vào ô **Name** trên đầu bảng chỉnh. Tối đa 32 chữ, có dấu thì ít hơn |
 | di chuyển nhiều khối | giữ chuột trái và kéo khung quanh chúng, rồi kéo một khối trong đó |
@@ -229,6 +234,8 @@ Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật.
 **Đường ra sub** có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
 
 Ngõ ra sub có hai kênh. Sơ đồ xuất xưởng có khối **Mono** trên đường này nên cả hai kênh đều là (L+R)/2. Xoá khối đó thì ngõ ra sub thành stereo: trái ra một kênh của DAC thứ hai, phải ra kênh kia. ESP32 đời cũ chỉ có một kênh ở đây và tự trộn thành mono.
+
+**Mixer** cộng các tín hiệu lại, để một phần nhạc đi theo đường khác, ví dụ một nhánh nén mạnh chạy song song với tín hiệu gốc. Đặt Mixer vào một dây rồi kéo thêm dây đến nó, tối đa bốn dây. Bảng chỉnh có công tắc, gain và đảo pha cho từng ngõ vào, ngõ mới để sẵn -6 dB. Ngõ nào đã có trên thiết bị thì chỉnh là nghe thấy ngay, ngõ mới vẽ thì phải bấm **Apply**. ESP32 đời cũ không chạy được Mixer.
 
 **Tên khối** thuộc về hình vẽ: nằm trong bản nháp, preset và file. Trong CLI khối vẫn dùng tên ngắn, `eq3`.
 
@@ -294,6 +301,7 @@ MM Gain, mute, các cài đặt `sys` và cài đặt WiFi không nằm trong pr
 Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `help eq1` cho biết tham số của khối và phạm vi. Các lệnh thường dùng nằm trong [bảng ở phần tiếng Anh](#5-cli-tab).
 
 - `graph add`, `graph connect`... chỉ là bản nháp, phải có `graph apply`.
+- `graph add mix before drc` rồi `graph connect comp mix1` để trộn thêm tín hiệu sau Compander, `set mix1.in2 gain=-3` chỉnh ngõ vào thứ hai, `graph add comp before mix1.in2` đặt thêm khối vào nhánh đó.
 - `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.

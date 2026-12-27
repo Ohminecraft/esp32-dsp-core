@@ -124,7 +124,9 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
     if (u && _graph) u->graph = *_graph;
     if (u && _graph && prepareGraph(*u).err == GRAPH_OK) {
         _next = _active ^ 1;
+        retireMixers(_prog[_next]);
         _prog[_next] = u->prog;
+        u->freshMix = nullptr;
         swapGraph();
     } else {
         LOG_ERROR("DSP", "No effect graph, audio passes unprocessed");
@@ -137,26 +139,25 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
 
 // ── Effect graph ────────────────────────────────────────────────────────────
 
+// A step that brings one input into a mixer; its module is a MixInput
+static inline bool isMix(const GraphStep& s) { return s.op == GRAPH_OP_GAIN || s.op == GRAPH_OP_ADD; }
+
 static DspModule* findBlock(DspModule* list, uint8_t id) {
     while (list && list->getModuleId() != id) list = list->nextBlock;
     return list;
 }
 
 void DspPipeline::GraphUpdate::dropFresh() {
-    while (fresh) { DspModule* m = fresh; fresh = m->nextBlock; destroyBlock(m); }
+    for (DspModule** list : { &fresh, &freshMix })
+        while (*list) { DspModule* m = *list; *list = m->nextBlock; destroyBlock(m); }
 }
 
 GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
     u.dropFresh();
-    // Mixers are for parallel branches, which need delay compensation first: branches with different lookahead would
-    // comb-filter each other.
-    for (size_t i = 0; i < u.graph.nNodes && i < GRAPH_MAX_NODES; i++)
-        if (u.graph.node[i].kind == GRAPH_KIND_MIXER) return { GRAPH_ERR_BUFFERS, u.graph.node[i].id };
-
 #ifdef USING_SUB_OUT
-    const GraphLimits lim = { GRAPH_MAX_BUFFERS, true, SUB_OUT_CHANNELS == 1 };
+    const GraphLimits lim = { GRAPH_MAX_BUFFERS, true, SUB_OUT_CHANNELS == 1, GRAPH_MAX_LINES };
 #else
-    const GraphLimits lim = { GRAPH_MAX_BUFFERS, false, false };
+    const GraphLimits lim = { GRAPH_MAX_BUFFERS, false, false, GRAPH_MAX_LINES };
 #endif
     const GraphResult r = compileGraph(u.graph, lim, u.prog);
     if (r.err != GRAPH_OK) return r;
@@ -173,6 +174,12 @@ GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
     }
     for (size_t i = 0; i < u.prog.nSteps; i++) {
         GraphStep& s = u.prog.step[i];
+        if (isMix(s)) {
+            s.m = createMixInput(s);
+            if (!s.m) { u.dropFresh(); return { GRAPH_ERR_MEMORY, s.block }; }
+            s.m->nextBlock = u.freshMix;
+            u.freshMix = s.m;
+        }
         if (s.op != GRAPH_OP_MODULE) continue;
         s.m = findBlock(u.fresh, s.block);
         if (!s.m) s.m = getModuleById(s.block);
@@ -198,12 +205,62 @@ void DspPipeline::useGraph(GraphUpdate& u) {
     while (u.fresh) { DspModule* m = u.fresh; u.fresh = m->nextBlock; m->nextBlock = _added; _added = m; }
 
     if (_graph) *_graph = u.graph;
-    if (isRunning(u)) _next = _active;              // blocks only moved in the drawing: nothing to switch
-    else {
+    if (isRunning(u)) {                             // blocks only moved in the drawing, or gains of mixers changed: nothing to switch
+        _next = _active;
+        const GraphProgram& p = _prog[_active];
+        for (size_t i = 0; i < p.nSteps; i++) if (isMix(p.step[i])) static_cast<MixInput*>(p.step[i].m)->setGain(u.prog.step[i].gain);
+        while (u.freshMix) { DspModule* m = u.freshMix; u.freshMix = m->nextBlock; m->nextBlock = _retired; _retired = m; }
+    } else {
+        retireMixers(_prog[_active ^ 1]);
         _prog[_active ^ 1] = u.prog;                // free: at most one switch per block (after a clock gap a silent block may still use it)
+        u.freshMix = nullptr;
         _next = _active ^ 1;
     }
     _wantSilence = false;
+}
+
+bool DspPipeline::isRunning(const GraphUpdate& u) const {
+    const GraphProgram &a = u.prog, &b = _prog[_active];
+    const size_t steps = offsetof(GraphProgram, step), behind = offsetof(GraphProgram, laneMain);
+    if (memcmp(&a, &b, steps) || memcmp((const uint8_t*)&a + behind, (const uint8_t*)&b + behind, sizeof(a) - behind)) return false;
+    for (size_t i = 0; i < a.nSteps; i++) {
+        if (memcmp(&a.step[i], &b.step[i], offsetof(GraphStep, gain))) return false;
+        if (!isMix(a.step[i]) && a.step[i].m != b.step[i].m) return false;
+    }
+    return true;
+}
+
+void DspPipeline::retireMixers(GraphProgram& p) {
+    for (size_t i = 0; i < p.nSteps; i++) {
+        GraphStep& s = p.step[i];
+        if (!isMix(s) || !s.m) continue;
+        s.m->nextBlock = _retired;
+        _retired = s.m;
+        s.m = nullptr;
+    }
+}
+
+bool DspPipeline::setMixerInput(uint8_t mixer, uint8_t pin, uint8_t what, float value) {
+    const bool dB = what == MIX_GAIN;
+    if (!_graph || !(dB ? value >= MIX_GAIN_MIN && value <= GRAPH_MAX_GAIN_DB : value == 0.0f || value == 1.0f)) return false;
+    const GraphNode* n = graphFindNode(*_graph, mixer);
+    if (!n || n->kind != GRAPH_KIND_MIXER) return false;
+    for (size_t i = 0; i < _graph->nWires; i++) {
+        GraphWire& w = _graph->wire[i];
+        if (w.dst != mixer || w.pin != pin) continue;
+        const uint8_t bit = what == MIX_INVERT ? GRAPH_WIRE_INVERT : GRAPH_WIRE_OFF;
+        if (dB) w.gainQ88 = (int16_t)lroundf(value * 256.0f);
+        else if (what == MIX_INVERT || what == MIX_ON) w.flags = (value != 0.0f) == (what == MIX_INVERT) ? w.flags | bit : w.flags & ~bit;
+        else return false;
+        // Also in a graph that still waits for silence
+        for (const GraphProgram& p : _prog)
+            for (size_t k = 0; k < p.nSteps; k++) {
+                const GraphStep& s = p.step[k];
+                if (isMix(s) && s.m && s.block == mixer && s.pin == pin) static_cast<MixInput*>(s.m)->setGain(graphWireGain(w));
+            }
+        return true;
+    }
+    return false;
 }
 
 static bool usesBlock(const GraphProgram& p, const DspModule* m) {
@@ -212,10 +269,10 @@ static bool usesBlock(const GraphProgram& p, const DspModule* m) {
 }
 
 void DspPipeline::freeRetired() {
-    if (!_retired) return;
     // A block in flight points to one of the two programs. Two frames after a switch, when graphBusy() ends, the old one
     // is out of use; before that, only a block that is in neither of them can go.
     const bool busy = graphBusy();
+    if (!busy) retireMixers(_prog[_active ^ 1]);
     for (DspModule** at = &_retired; *at;) {
         DspModule* m = *at;
         if (busy && (usesBlock(_prog[0], m) || usesBlock(_prog[1], m))) { at = &m->nextBlock; continue; }
@@ -243,16 +300,13 @@ void DspPipeline::swapGraph() {
         for (size_t i = 0; i < old.nSteps; i++) if (old.step[i].m == m) return subRuns || (old.step[i].use & GRAPH_USE_MAIN);
         return false;
     };
-    int mainLat = 0, subLat = 0;
     for (size_t i = 0; i < next.nSteps; i++) {
         const GraphStep& s = next.step[i];
-        if (s.op != GRAPH_OP_MODULE) continue;
-        if (!ran(s.m)) s.m->reset();                // holds old audio
-        if (!s.m->isEnabled()) continue;
-        if (s.use & GRAPH_USE_MAIN) mainLat += s.m->latencySamples();
-        if (s.use & GRAPH_USE_SUB)  subLat  += s.m->latencySamples();
+        if (s.op == GRAPH_OP_MODULE && !ran(s.m)) s.m->reset();                // holds old audio
     }
-    _settle = (mainLat > subLat ? mainLat : subLat) + 2 * DSP_FRAME_SIZE;
+    GraphDelays d;
+    planDelays(next, d);
+    _settle = d.total + 2 * DSP_FRAME_SIZE;
 
     // The display and the CPU profile list the modules in this order
     auto place = [&](DspModule* m) {
@@ -304,7 +358,7 @@ void DspPipeline::resetModules(uint8_t use) {
     const GraphProgram& p = _prog[_active];
     for (size_t i = 0; i < p.nSteps; i++) {
         const GraphStep& s = p.step[i];
-        if (s.op == GRAPH_OP_MODULE && ((s.use & GRAPH_USE_MAIN) ? GRAPH_USE_MAIN : GRAPH_USE_SUB) == use) s.m->reset();
+        if (s.m && ((s.use & GRAPH_USE_MAIN) ? GRAPH_USE_MAIN : GRAPH_USE_SUB) == use) s.m->reset();
     }
 }
 
@@ -386,17 +440,44 @@ bool DspPipeline::setOrder(DspGraph& g, bool sub, const uint8_t* ids, size_t n) 
     return true;
 }
 
-// Run the steps in `mask` in order. `subDelay`: alignment delay of the sub tap.
+// How long each input of a mixer and the sub have to wait. All of it is fixed when a block enters the pipeline.
+void IRAM_ATTR DspPipeline::planDelays(const GraphProgram& p, GraphDelays& d) const {
+    uint16_t lat[GRAPH_MAX_STEPS];
+    for (size_t i = 0; i < p.nSteps; i++) {
+        const GraphStep& s = p.step[i];
+        lat[i] = s.op == GRAPH_OP_MODULE && s.m->isEnabled() ? (uint16_t)s.m->latencySamples() : 0;
+    }
+    graphPlanDelays(p, lat, d);
+#ifdef USING_SUB_OUT
+    if (d.sub < 0) d.sub = 0;
+    if (d.sub > SUB_ALIGN_MAX) d.sub = SUB_ALIGN_MAX;
+#endif
+}
+
+static inline void addLoad(DspModule& m, uint32_t cycles) {
+    m.loadCyc = m.loadCyc ? m.loadCyc + (uint32_t)((int32_t)(cycles - m.loadCyc) >> 3) : cycles;
+}
+
+// Run the steps in `mask` in order.
 void IRAM_ATTR DspPipeline::runSteps(const GraphProgram& p, uint64_t mask, float* const* buf, size_t numSamples,
-                                     SharedScratchpad* pad, int subDelay)
+                                     SharedScratchpad* pad, const GraphDelays& delay)
 {
     const bool prof = _profiling;
     for (size_t i = 0; i < p.nSteps; i++) {
         if (!(mask & ((uint64_t)1 << i))) continue;
         const GraphStep& s = p.step[i];
+        if (isMix(s)) {
+            MixInput* m = static_cast<MixInput*>(s.m);
+            const uint32_t c0 = esp_cpu_get_cycle_count();
+            m->mix(buf[s.dst], buf[s.src], numSamples, s.op == GRAPH_OP_ADD, s.late ? delay.line[s.line] : 0);
+            const uint32_t c = esp_cpu_get_cycle_count() - c0;
+            addLoad(*m, c);
+            if (prof) m->profAdd(c);
+            continue;
+        }
         if (s.op != GRAPH_OP_MODULE) {
 #ifdef USING_SUB_OUT
-            if (s.align) { tapSub(s, buf, numSamples, subDelay); continue; }
+            if (s.align) { tapSub(s, buf, numSamples, delay.sub); continue; }
 #endif
             graphRunUtility(s, buf, numSamples);
             continue;
@@ -407,12 +488,9 @@ void IRAM_ATTR DspPipeline::runSteps(const GraphProgram& p, uint64_t mask, float
         const uint32_t c0 = esp_cpu_get_cycle_count();
         m->process(buf[s.dst], numSamples);
         const uint32_t c = esp_cpu_get_cycle_count() - c0;
-        m->loadCyc = m->loadCyc ? m->loadCyc + (uint32_t)((int32_t)(c - m->loadCyc) >> 3) : c;
+        addLoad(*m, c);
         if (prof) m->profAdd(c);
     }
-#ifndef USING_SUB_OUT
-    (void)subDelay;
-#endif
 }
 
 // One cheap pass: track the peak and catch NaN/Inf/runaway values.
@@ -445,9 +523,12 @@ float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples)
     _subWasActive = subOn;
     _mainIn  = samples;
     _subTapN = subOn ? numSamples : 0;
-    runSteps(p, p.cutMain[p.nMain] & (subOn ? p.allMask : p.mainMask), buf, numSamples, &scratchpad, subOn ? subAlignDelay(p) : 0);
+    planDelays(p, _delays);
+    runSteps(p, p.cutMain[p.nMain] & (subOn ? p.allMask : p.mainMask), buf, numSamples, &scratchpad, _delays);
 #else
-    runSteps(p, p.mainMask, buf, numSamples, &scratchpad, 0);
+    GraphDelays delay;
+    planDelays(p, delay);
+    runSteps(p, p.mainMask, buf, numSamples, &scratchpad, delay);
 #endif
     samples = buf[p.mainBuf];
 
@@ -474,13 +555,13 @@ void IRAM_ATTR DspPipeline::planStages(DspFrame& f, size_t numSamples) {
     graphClampCut(p, k, j);
     f.prog = &p;
     f.n    = numSamples;
+    planDelays(p, f.delay);
     uint64_t run = p.mainMask;
 #ifdef USING_SUB_OUT
     f.subOn = _subGain.isEnabled() && numSamples <= DSP_FRAME_SIZE;
     // Reset here: stage A is idle and the pending block cannot hold sub audio (the sub was off for it).
     if (f.subOn && !_subWasActive) resetSubState();
     _subWasActive = f.subOn;
-    f.subDelay = f.subOn ? subAlignDelay(p) : 0;
     if (f.subOn) run = p.allMask;
 #endif
     f.maskA = run & (p.cutMain[k] | p.cutSub[j]);
@@ -512,11 +593,7 @@ void IRAM_ATTR DspPipeline::runStageA(DspFrame& f) {
     const uint32_t t0   = prof ? esp_cpu_get_cycle_count() : 0;
     float* buf[GRAPH_MAX_BUFFERS];
     frameBuffers(f, buf);
-#ifdef USING_SUB_OUT
-    runSteps(*f.prog, f.maskA, buf, f.n, &_padA, f.subDelay);
-#else
-    runSteps(*f.prog, f.maskA, buf, f.n, &_padA, 0);
-#endif
+    runSteps(*f.prog, f.maskA, buf, f.n, &_padA, f.delay);
     if (prof) _profStageA.profAdd(esp_cpu_get_cycle_count() - t0);
 }
 
@@ -525,11 +602,7 @@ void IRAM_ATTR DspPipeline::runStageB(DspFrame& f) {
     const uint32_t t0   = prof ? esp_cpu_get_cycle_count() : 0;
     float* buf[GRAPH_MAX_BUFFERS];
     frameBuffers(f, buf);
-#ifdef USING_SUB_OUT
-    runSteps(*f.prog, f.maskB, buf, f.n, &scratchpad, f.subDelay);
-#else
-    runSteps(*f.prog, f.maskB, buf, f.n, &scratchpad, 0);
-#endif
+    runSteps(*f.prog, f.maskB, buf, f.n, &scratchpad, f.delay);
     float* out = buf[f.prog->mainBuf];
     const size_t total = f.n * DSP_NUM_CHANNELS;
     if (_guardOn && outputIsBad(out, total)) {
@@ -563,18 +636,20 @@ void DspPipeline::rebalance(size_t numSamples) {
 #else
     const bool subOn = false;
 #endif
-    // Load of the first k modules of a lane
+    // Load of the first k modules of a lane, with the mixer inputs that go with them
     uint32_t mainUpTo[GRAPH_MAX_MODULES + 1], subUpTo[GRAPH_MAX_MODULES + 1];
-    auto sumUp = [&](const uint8_t* lane, size_t count, uint32_t* upTo) {
+    auto sumUp = [&](const uint64_t* cut, size_t count, uint32_t* upTo) {
         upTo[0] = 0;
-        for (size_t i = 0; i < count; i++) {
-            const GraphStep& s = p.step[lane[i]];
-            const bool runs = s.m->isEnabled() && (subOn || (s.use & GRAPH_USE_MAIN));
-            upTo[i + 1] = upTo[i] + (runs ? s.m->loadCyc : 0);
+        for (size_t k = 1; k <= count; k++) {
+            upTo[k] = upTo[k - 1];
+            for (uint64_t more = cut[k] & ~cut[k - 1]; more; more &= more - 1) {
+                const GraphStep& s = p.step[__builtin_ctzll(more)];
+                if (s.m && (isMix(s) || s.m->isEnabled()) && (subOn || (s.use & GRAPH_USE_MAIN))) upTo[k] += s.m->loadCyc;
+            }
         }
     };
-    sumUp(p.laneMain, p.nMain, mainUpTo);
-    sumUp(p.laneSub, p.nSub, subUpTo);
+    sumUp(p.cutMain, p.nMain, mainUpTo);
+    sumUp(p.cutSub, p.nSub, subUpTo);
     const uint32_t total = mainUpTo[p.nMain] + subUpTo[p.nSub];
     const uint32_t cap   = (uint32_t)(_cycPerSample * (float)numSamples * (DSP_CORE0_CAP_PCT / 100.0f));
 
@@ -687,21 +762,6 @@ void DspPipeline::applySubEnableMask(uint8_t m) {
     _subGain.setEnabled((m & 0x01) != 0);   // output switch last
 }
 
-// Lookahead on the main path delays the mains: delay the sub by the same amount, minus what the lookaheads on its own
-// path already add. Blocks both paths share cancel out. Holds as long as neither path has parallel branches.
-int IRAM_ATTR DspPipeline::subAlignDelay(const GraphProgram& p) const {
-    int d = 0;
-    for (size_t i = 0; i < p.nSteps; i++) {
-        const GraphStep& s = p.step[i];
-        if (s.op != GRAPH_OP_MODULE || !s.m->isEnabled()) continue;
-        if (s.use == GRAPH_USE_MAIN)     d += s.m->latencySamples();
-        else if (s.use == GRAPH_USE_SUB) d -= s.m->latencySamples();
-    }
-    if (d < 0) d = 0;
-    if (d > SUB_ALIGN_MAX) d = SUB_ALIGN_MAX;
-    return d;
-}
-
 void DspPipeline::resetSubState() {
     // Modules are not run while the sub is off, so their state is stale: start from a clean state.
     resetModules(GRAPH_USE_SUB);
@@ -771,7 +831,7 @@ const float* IRAM_ATTR DspPipeline::processSub(size_t numSamples) {
     const GraphProgram& p = _prog[_active];
     float* buf[GRAPH_MAX_BUFFERS] = { _mainIn };
     for (size_t i = 1; i < GRAPH_MAX_BUFFERS; i++) buf[i] = _buf[i - 1];
-    runSteps(p, p.allMask & ~p.cutMain[p.nMain], buf, numSamples, &scratchpad, 0);
+    runSteps(p, p.allMask & ~p.cutMain[p.nMain], buf, numSamples, &scratchpad, _delays);
     float* out = buf[p.subBuf];
     if (guardSub(out, numSamples)) resetModules(GRAPH_USE_SUB);
     if (prof) _profSub.profAdd(esp_cpu_get_cycle_count() - profT0);

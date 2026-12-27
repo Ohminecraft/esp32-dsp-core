@@ -13,7 +13,7 @@ import { graphCore } from './graph-core.js';
 export const schemCore = (() => {
 const { KIND, TYPE, nameOf, clone, same } = graphCore;
 const UNIT = 20, WIDTH = 168, HEIGHT = 48;              // a block in the drawing
-const PORT_WIDTH = 96, PORT_HEIGHT = 32;                // IN, OUT, OUT SUB, Mono: in the middle of the same place
+const PORT_WIDTH = 96, PORT_HEIGHT = 32;                // IN, OUT, OUT SUB, Mono, Mixer: in the middle of the same place
 const MAX = 255;                                        // last step of the drawing
 const STUB = 16;                                        // pixels a wire goes straight on from a block, and its distance from one it passes
 const OUTWARD = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 } };
@@ -42,41 +42,75 @@ function labelOf(g, id) {
 
 // ─── Ways through the graph ──────────────────────────────────────────────────
 
-/** main, sub: IDs from the input to each output, as far as they are connected. whole: both begin at IN.
- *  lane[id]: the output a block works for, main comes first; undefined: none. */
+/** The blocks that feed one, by all ways, with itself. through(n): false = not further up than this one. A wire that is off feeds
+ *  nothing if `heard`. */
+function above(g, id, through = () => true, heard = false) {
+    const out = new Set([id]);
+    for (const at of out) if (at === id || through(g.nodes.find(n => n.id === at))) for (const w of g.wires) if (w.dst === at && !(heard && w.off)) out.add(w.src);
+    return out;
+}
+
+/** main, sub: IDs from the input to each output, as far as they are connected; at a mixer by its first input. whole: both begin at IN,
+ *  with all of their branches. lane[id]: the output a block works for, main comes first; undefined: none. */
 function paths(g) {
-    const byId = new Map(g.nodes.map(n => [n.id, n]));
     const way = (kind) => {
-        const ids = [], seen = new Set();
-        for (let n = g.nodes.find(b => b.kind === kind); n && !seen.has(n.id); n = byId.get(g.wires.find(w => w.dst === n.id)?.src)) {
-            seen.add(n.id);
-            ids.unshift(n.id);
-        }
+        const ids = [];
+        for (let id = g.nodes.find(b => b.kind === kind)?.id; id !== undefined && !ids.includes(id); id = graphCore.inputsOf(g, id)[0]?.src) ids.unshift(id);
         return ids;
     };
     const main = way(KIND.OUT), sub = way(KIND.OUT_SUB), lane = {};
-    sub.forEach(id => { lane[id] = 'sub'; });
-    main.forEach(id => { lane[id] = 'main'; });
-    const fromIn = (ids) => byId.get(ids[0])?.kind === KIND.IN;
-    return { main, sub, lane, whole: fromIn(main) && (!sub.length || fromIn(sub)) };
+    if (sub.length) above(g, sub.at(-1)).forEach(id => { lane[id] = 'sub'; });
+    if (main.length) above(g, main.at(-1)).forEach(id => { lane[id] = 'main'; });
+    return { main, sub, lane, whole: main.length > 0 && !!depths(g, Object.keys(lane).map(Number)) };
+}
+
+/** How many blocks there are between IN and each of these, by the longest way: a Map. null: one is open, or in a loop. */
+function depths(g, ids) {
+    const out = new Map(), fromIn = (id) => g.nodes.find(n => n.id === id)?.kind === KIND.IN;
+    for (let left = ids, before = Infinity; left.length < before;) {
+        before = left.length;
+        left = left.filter(id => {
+            const from = graphCore.inputsOf(g, id).map(w => out.get(w.src));
+            if (from.length ? from.includes(undefined) : !fromIn(id)) return true;
+            out.set(id, from.length ? Math.max(...from) + 1 : 0);
+            return false;
+        });
+        if (!left.length) return out;
+    }
+    return null;
 }
 
 // ─── Drawing by itself ───────────────────────────────────────────────────────
 
-/** IN and the first blocks in a row, the main path down from there, the sub next to it from where it leaves; what is not
- *  connected goes below the row. */
+/** IN and the first blocks in a row, the main path down from there. Next to it its branches and the sub, each in the first column
+ *  that has room, from where it leaves; what is not connected goes below the row. Every block is below all that feed it. */
 function arrange(g) {
     const p = paths(g);
     if (!p.whole) throw new Error('Connect both outputs first');
-    const place = (id, col, row) => Object.assign(g.nodes.find(n => n.id === id), { x: col * COLUMN, y: row * ROW, flip: 0 });
-    const shared = p.sub.filter(id => p.lane[id] === 'main').length;
-    const head = shared ? Math.min(HEAD, shared) : HEAD;
-    const rowOf = (i) => Math.max(0, i - head + 1);
-    p.main.forEach((id, i) => place(id, Math.min(i, head - 1), rowOf(i)));
-    p.sub.slice(shared).forEach((id, i) => place(id, head, rowOf(shared - 1) + 1 + i));
+    const place = (id, col, row) => Object.assign(g.nodes.find(n => n.id === id), { x: Math.min(MAX, col * COLUMN), y: Math.min(MAX, row * ROW), flip: 0 });
+    const used = (id) => g.wires.filter(w => w.src === id && p.lane[w.dst]).length;
+    const fork = p.main.findIndex(id => used(id) > 1), head = fork < 0 ? HEAD : Math.min(HEAD, fork + 1);
+    const deep = depths(g, Object.keys(p.lane).map(Number)), rowOf = (id) => Math.max(0, deep.get(id) - head + 1);
+    const done = new Set(), columns = [];               // [column]: rows that are taken, [first, last]
+    const branches = (ids) => ids.forEach(id => graphCore.inputsOf(g, id).slice(1).forEach(w => branch(w.src)));
+    const branch = (end) => {
+        const ids = [];
+        for (let id = end; id !== undefined && !done.has(id); id = graphCore.inputsOf(g, id)[0]?.src) { done.add(id); ids.unshift(id); }
+        if (!ids.length) return;
+        const [a, b] = [rowOf(ids[0]), rowOf(ids.at(-1))];
+        let col = head;
+        while (columns[col]?.some(([c, d]) => a <= d && c <= b)) col++;
+        (columns[col] ??= []).push([a, b]);
+        ids.forEach(id => place(id, col, rowOf(id)));
+        branches(ids);
+    };
+    p.main.forEach((id, i) => { done.add(id); place(id, Math.min(i, head - 1), rowOf(id)); });
+    branches(p.main);
+    if (p.sub.length) branch(p.sub.at(-1));
+    const beside = Math.max(head + 1, columns.length);
     g.nodes.filter(n => !p.lane[n.id]).forEach((n, i) => {
         const col = Math.floor(i / LOOSE_ROWS);
-        place(n.id, col < head - 1 ? col : col + 2, 2 + i % LOOSE_ROWS);
+        place(n.id, col < head - 1 ? col : col - head + 1 + beside, 2 + i % LOOSE_ROWS);
     });
 }
 
@@ -107,34 +141,51 @@ function factory(withSub) {
 
 // ─── Warnings ────────────────────────────────────────────────────────────────
 
-/** Things that are allowed and probably not wanted. hasLowPass(id): is the block an EQ with a low-pass that is on? */
-function warnings(g, hasLowPass) {
+/** Things that are allowed and probably not wanted. hasLowPass(id): is the block an EQ with a low-pass that is on?
+ *  shiftsPhase(id): does it have filters that are on? */
+function warnings(g, hasLowPass, shiftsPhase = () => false) {
     const { main, sub, whole } = paths(g), out = [];
     if (!whole) return out;                             // half a drawing: too early
-    const kind = (id) => g.nodes.find(n => n.id === id).kind;
-    const late = (ids) => {                             // effects between the last DRC and the gain in front of the output
-        const drc = ids.findLastIndex(id => kind(id) === TYPE.DRC);
-        return drc >= 0 && drc < ids.length - 3;
-    };
+    const heard = (id, through) => [...above(g, id, through, true)], kind = (id) => g.nodes.find(n => n.id === id).kind;
+    const late = (ids) => ids.length > 2 && heard(ids.at(-2), n => n.kind !== TYPE.DRC)       // effects that no DRC follows, but one is before them
+        .some(id => kind(id) < KIND.IN && kind(id) !== TYPE.DRC && id !== ids.at(-2) && heard(id).some(up => kind(up) === TYPE.DRC));
+    const straight = (ids, through) => ids.length > 0 && heard(ids.at(-1), through).includes(ids[0]);           // from IN to the output, not only through certain blocks
     if (late(main)) out.push('DRC is not the last effect of the main path. Effects after it can raise the level again, its protection does not cover them.');
     if (late(sub)) out.push('DRC is not the last effect of the sub path. Effects after it can raise the level again, its protection does not cover them.');
-    if (sub.length && !sub.some(hasLowPass)) out.push('No EQ with a low-pass on the way to the sub: it gets the full range.');
-    if (main.some(id => kind(id) === KIND.MONO)) out.push('The main output is mono: its signal comes from a Mono block.');
+    if (straight(sub, n => !hasLowPass(n.id))) out.push('No EQ with a low-pass on the way to the sub: it gets the full range.');
+    if (heard(main.at(-1)).includes(main[0]) && !straight(main, n => n.kind !== KIND.MONO)) out.push('The main output is mono: its signal comes from a Mono block.');
+    for (const n of g.nodes) {
+        if (n.kind !== KIND.MIXER || !heard(main.at(-1)).includes(n.id) && !(sub.length && heard(sub.at(-1)).includes(n.id))) continue;
+        const ways = graphCore.inputsOf(g, n.id).filter(w => !w.off).map(w => heard(w.src));
+        const own = ways.map(ids => ids.some(id => shiftsPhase(id) && !ways.every(way => way.includes(id))));       // filters that not all of them have
+        if (own.includes(true) && own.includes(false)) out.push(`${labelOf(g, n.id)} adds a signal from an effect with filters to one without. Their phases differ, so parts of the range can cancel out.`);
+    }
     return out;
 }
 
 // ─── Geometry ────────────────────────────────────────────────────────────────
 
+const ACROSS = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+const MIXER_OUT = ['bottom', 'right', 'top', 'left'];   // by n.flip
+
 /** Which sides of a block are inputs and which are outputs, the preferred one first. IN and OUT have only one kind, the other
- *  blocks an output across from every input. n.flip swaps them: 1 left and right, 2 top and bottom. */
+ *  blocks an output across from every input. n.flip swaps them: 1 left and right, 2 top and bottom. A mixer has one output, and
+ *  n.flip says where. */
 function sides(n) {
+    if (n.kind === KIND.MIXER) {
+        const out = MIXER_OUT[n.flip | 0];
+        return { in: [ACROSS[out], ...['left', 'right', 'top', 'bottom'].filter(s => s !== out && s !== ACROSS[out])], out: [out] };
+    }
     if (n.kind === KIND.IN) return { in: [], out: ['right', 'bottom', 'left', 'top'] };
     if (n.kind === KIND.OUT || n.kind === KIND.OUT_SUB) return { in: ['top', 'left', 'bottom', 'right'], out: [] };
     const x = n.flip & 1, y = n.flip & 2;
     return { in: [y ? 'bottom' : 'top', x ? 'right' : 'left'], out: [x ? 'left' : 'right', y ? 'top' : 'bottom'] };
 }
-/** Input and output change places, on this side and the one across. */
-const turn = (n, side) => { n.flip ^= side === 'left' || side === 'right' ? 1 : 2; };
+/** Input and output change places, on this side and the one across. An input of a mixer becomes its output. */
+function turn(n, side) {
+    if (n.kind === KIND.MIXER) n.flip = MIXER_OUT.indexOf(sides(n).out[0] === side ? ACROSS[side] : side);
+    else n.flip ^= side === 'left' || side === 'right' ? 1 : 2;
+}
 
 /** Place of a block in pixels, and its sides. */
 function rect(n) {
@@ -197,14 +248,28 @@ function corners(points) {
     return way;
 }
 
-/** Course of a wire between two blocks, a short one with few corners: { way: its corners, d: SVG path, from, to: sides }. */
-function route(a, b) {
-    // lines it can take: past both blocks, or between them
+/** How many pieces of a line run through a block. */
+const through = (r, way) => way.filter((q, i) => { const p = way[i - 1] ?? q;
+    return Math.max(p.x, q.x) > r.x + 1 && Math.min(p.x, q.x) < r.x + r.w - 1 && Math.max(p.y, q.y) > r.y + 1 && Math.min(p.y, q.y) < r.y + r.h - 1; }).length;
+
+/** Course of a wire between two blocks, a short one with few corners: { way: its corners, d: SVG path, from, to: sides }.
+ *  others: blocks it does not run behind if there is a way round them. taken: sides of b that are not as good, another wire is there.
+ *  apart: pixels between it and one that goes the same way. */
+function route(a, b, { others = [], taken = [], apart = 0 } = {}) {
+    const past = [];                                    // blocks that were in the way
+    for (;;) {
+        const best = shortest(a, b, others, past, taken, apart), hit = others.filter(r => !past.includes(r) && through(r, best.way));
+        if (!hit.length || past.length > 12) return { way: best.way, d: rounded(best.way), from: best.from, to: best.to };
+        past.push(...hit);
+    }
+}
+
+function shortest(a, b, others, past, taken, apart) {
+    // lines it can take: past both blocks and what is in the way, or between them
     const lines = (at, size) => [(Math.max(a[at], b[at]) + Math.min(a[at] + a[size], b[at] + b[size])) / 2,
-                                 Math.min(a[at], b[at]) - STUB, Math.max(a[at] + a[size], b[at] + b[size]) + STUB];
+                                 Math.min(a[at], b[at]) - STUB, Math.max(a[at] + a[size], b[at] + b[size]) + STUB,
+                                 ...past.flatMap(r => [r[at] - STUB, r[at] + r[size] + STUB])].map((v, i) => i ? v + apart : v);
     const xs = lines('x', 'w'), ys = lines('y', 'h');
-    const through = (r, way) => way.filter((q, i) => { const p = way[i - 1] ?? q;
-        return Math.max(p.x, q.x) > r.x + 1 && Math.min(p.x, q.x) < r.x + r.w - 1 && Math.max(p.y, q.y) > r.y + 1 && Math.min(p.y, q.y) < r.y + r.h - 1; }).length;
     const length = (way) => way.reduce((sum, q, i) => sum + (i ? Math.abs(q.x - way[i - 1].x) + Math.abs(q.y - way[i - 1].y) : 0), 0);
     let best = { cost: Infinity };
     a.out.forEach((from, i) => b.in.forEach((to, k) => {
@@ -215,11 +280,28 @@ function route(a, b) {
         for (const middle of [...[e1.x, s1.x, ...xs].map(x => [{ x, y: s1.y }, { x, y: e1.y }]), ...[e1.y, s1.y, ...ys].map(y => [{ x: s1.x, y }, { x: e1.x, y }])]) {
             const way = corners([s, s1, ...middle, e1, e]);
             if (!way) continue;
-            const cost = length(way) + 100 * way.length + 30 * (i + k) + 1000 * (through(a, way) + through(b, way));
+            const near = length(way) + 100 * way.length + 30 * (i + k) + (taken.includes(to) ? 300 : 0);
+            if (near >= best.cost) continue;
+            const cost = near + 3000 * (through(a, way) + through(b, way)) + 1000 * others.reduce((sum, r) => sum + through(r, way), 0);
             if (cost < best.cost) best = { cost, way, from, to };
         }
     }));
-    return { way: best.way, d: rounded(best.way), from: best.from, to: best.to };
+    return best;
+}
+
+/** The course of every wire: a Map. at: a Map with the place of every block, see rect(). */
+function routes(g, at) {
+    const out = new Map(), all = [...at.entries()];
+    for (const n of g.nodes) {
+        const taken = [];
+        for (const w of graphCore.inputsOf(g, n.id)) {
+            if (!at.has(w.src)) continue;
+            const r = route(at.get(w.src), at.get(w.dst), { others: all.filter(([id]) => id !== w.src && id !== w.dst).map(([, r]) => r), taken, apart: [0, 0, -6, 6][w.pin] });
+            taken.push(r.to);
+            out.set(w, r);
+        }
+    }
+    return out;
 }
 
 /** How far a point is from a wire. All of its pieces are horizontal or vertical. */
@@ -241,6 +323,8 @@ function createDraft(steps = 100) {
     let base = null, list = [], now = 0;                // list: { graph, file, key }
     const push = (graph, file, key) => { list = [...list.slice(0, now + 1), { graph, file, key }].slice(-steps); now = list.length - 1; };
     const only = (file, g) => file && { ...file, settings: Object.fromEntries(Object.entries(file.settings).filter(([id]) => g.nodes.some(n => n.id === Number(id)))) };
+    /** Every step gets the inputs of mixers as they are in `g`. false: that is another graph. */
+    const take = (g) => !!base && graphCore.takeInputs(clone(base), base, g) && list.every(l => l.graph === base || graphCore.takeInputs(l.graph, base, g));
     const draft = {
         get graph()   { return list[now]?.graph ?? null; },
         get file()    { return list[now]?.file ?? null; },
@@ -259,6 +343,18 @@ function createDraft(steps = 100) {
             if (!same(g, draft.graph)) push(g, only(file, g), key);
             return r;
         },
+        /** An input of a mixer is set. true: the device has it as it is drawn. Then the change is one of the device, and there is nothing to apply or
+         *  to undo; it is up to the caller to send it. false: nothing has happened, it takes an edit. */
+        input(mixer, pin, change) {
+            const at = (g) => g.nodes.some(n => n.id === mixer && n.kind === KIND.MIXER) && g.wires.find(w => w.dst === mixer && w.pin === pin);
+            const own = base && at(base), drawn = at(draft.graph), is = (w) => [w.src, w.invert, w.gain, w.off ?? 0].join();
+            if (!own || !drawn || is(own) !== is(drawn)) return false;
+            const now = clone(base);
+            Object.assign(at(now), change);
+            take(now);
+            Object.assign(own, change);
+            return true;
+        },
         /** Another drawing, from a file. */
         open(g, file) { push(g, file); },
         /** The device has the drawing and the settings. */
@@ -268,6 +364,11 @@ function createDraft(steps = 100) {
         load(g, keep = false) {
             const was = base;
             if (same(g, was)) return false;
+            if (take(g)) {                              // the CLI has set a mixer
+                list.forEach(l => { if (l.graph === was) l.graph = g; });
+                base = g;
+                return false;
+            }
             const other = !same(g, draft.graph), lost = !keep && draft.changed && other;
             base = g;
             if (other && !keep) { list = [{ graph: g, file: null }]; now = 0; }
@@ -278,5 +379,5 @@ function createDraft(steps = 100) {
     return draft;
 }
 
-return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, sides, turn, rect, settle, spread, shift, pinAt, route, distance, createDraft };
+return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, sides, turn, rect, settle, spread, shift, pinAt, route, routes, distance, createDraft };
 })();

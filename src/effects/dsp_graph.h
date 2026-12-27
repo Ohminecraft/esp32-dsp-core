@@ -12,10 +12,13 @@
  *   - one IN, one OUT and (with a sub output) one OUT_SUB
  *   - IN -> MM Param Gain -> Pre EQ is fixed at the head; OUT is fed by Post Gain, OUT_SUB by Sub Gain
  *   - no loops, no open input on the way to an output (blocks that reach no output are ignored)
- *   - the sub leaves the main path at a single place, or all its ways go through one common Mono block: the delay that
- *     aligns it with the mains sits there
  *
- * The sub is stereo unless a Mono block is on its way. For an output with one channel the compiler puts one there.
+ * The sub is stereo unless a Mono block is on its way. For an output with one channel the compiler puts one there. The delay
+ * that aligns it with the mains sits where the sub leaves the main path. If it does so at several places: at the first Mono
+ * block all of them go through, else behind the mixer where they come together.
+ *
+ * A mixer adds up its inputs as they are finished, so any number of parallel branches needs three buffers. An input that can be
+ * earlier than another one, because of blocks with a lookahead, has a delay line: graphPlanDelays() sets them for every block.
  *
  * Dual core: the steps form two lanes, "main" (everything the main output needs, plus what must come before it) and
  * "sub". Any prefix of the main lane together with a prefix of the sub lane can run on core 0 with the rest one block
@@ -80,18 +83,33 @@ uint8_t builtinType(uint8_t id);
   #define GRAPH_MAX_STEPS    64        // not more: step masks have 64 bits
 #endif
 
-// Stereo buffers of one block. Two reordered chains need one each; parallel branches need more.
+// Stereo buffers of one block: three for parallel branches (what they start from, their sum, the one at work), one more for the
+// sub. Two plain chains need one each, and that is all the classic ESP32 has room for: no mixers there (GRAPH_MAX_LINES 0).
 #ifndef GRAPH_MAX_BUFFERS
-  #ifdef USING_SUB_OUT
-    #define GRAPH_MAX_BUFFERS 2
+  #ifdef CONFIG_IDF_TARGET_ESP32
+    #ifdef USING_SUB_OUT
+      #define GRAPH_MAX_BUFFERS 2
+    #else
+      #define GRAPH_MAX_BUFFERS 1
+    #endif
+  #elif defined(USING_SUB_OUT)
+    #define GRAPH_MAX_BUFFERS 4
   #else
-    #define GRAPH_MAX_BUFFERS 1
+    #define GRAPH_MAX_BUFFERS 3
   #endif
 #endif
+#ifdef CONFIG_IDF_TARGET_ESP32
+  #define GRAPH_MAX_LINES    0
+#else
+  #define GRAPH_MAX_LINES    8         // mixer inputs with a delay line
+#endif
+#define GRAPH_MAX_GAIN_DB    24.0f     // of a mixer input
 
 // x, y: place in the drawing, in steps of its grid. num: bits 0-5 the 3 of "eq3", 0 = none; bits 6, 7 how the app has turned the block
 struct GraphNode { uint8_t id, kind, x, y, num; };
-struct GraphWire { uint8_t src, dst, pin, invert; int16_t gainQ88; };   // node IDs; invert and gain (dB*256): mixer inputs only
+struct GraphWire { uint8_t src, dst, pin, flags; int16_t gainQ88; };    // node IDs; flags and gain (dB*256): mixer inputs only
+#define GRAPH_WIRE_INVERT 1
+#define GRAPH_WIRE_OFF    2
 
 // What the user calls the blocks, one after another: [ID][length 1..GRAPH_NAME_MAX][UTF-8], not in every graph and not for every
 // block. Only the app shows them.
@@ -116,8 +134,8 @@ enum GraphError : uint8_t {
     GRAPH_ERR_OPEN_INPUT,
     GRAPH_ERR_LOOP,
     GRAPH_ERR_LOCKED,            // a fixed block is not in its place
-    GRAPH_ERR_SUB_MONO,          // the sub leaves the main path at several places and has no common Mono block
-    GRAPH_ERR_BUFFERS,           // too many parallel branches
+    GRAPH_ERR_SUB_MONO,          // older firmware: the sub leaves the main path at several places and has no common Mono block
+    GRAPH_ERR_BUFFERS,           // too many parallel branches, or a mixer on a chip without memory for them
     GRAPH_ERR_STEPS,
     GRAPH_ERR_DATA,              // transfer incomplete or damaged
     GRAPH_ERR_MEMORY
@@ -128,6 +146,7 @@ struct GraphLimits {
     uint8_t  buffers;            // 1..8
     bool     sub;                // firmware has a sub output (and the built-in sub blocks)
     bool     monoSub;            // it has one channel: a sub path without a Mono block gets one
+    uint8_t  lines;              // up to GRAPH_MAX_LINES; 0: no mixers
 };
 
 enum GraphOp : uint8_t {
@@ -143,8 +162,11 @@ enum GraphOp : uint8_t {
 struct GraphStep {
     uint8_t    op, dst, src;
     uint8_t    use;              // GRAPH_USE_*: which outputs need this step
-    uint8_t    block;            // block ID (GRAPH_OP_MODULE)
+    uint8_t    block;            // block ID (GRAPH_OP_MODULE), or that of the mixer (GRAPH_OP_GAIN, GRAPH_OP_ADD)
     uint8_t    align;            // GRAPH_OP_MONO or GRAPH_OP_COPY: the sub alignment delay sits here
+    uint8_t    pin;              // mixer: its input
+    uint8_t    late;             // mixer: another input can have up to this many blocks with a lookahead more; 0: no delay line
+    uint8_t    line;             // number of the delay line, if late
     float      gain;
     DspModule* m;                // filled in by the pipeline
 };
@@ -154,6 +176,7 @@ struct GraphProgram {
     uint8_t   nBuffers;
     uint8_t   mainBuf, subBuf;                    // where the outputs are after the last step
     uint8_t   nMain, nSub;                        // modules in each lane
+    uint8_t   nLines;
     GraphStep step[GRAPH_MAX_STEPS];
     uint8_t   laneMain[GRAPH_MAX_MODULES];        // step index of the n-th module of the lane
     uint8_t   laneSub[GRAPH_MAX_MODULES];
@@ -163,7 +186,7 @@ struct GraphProgram {
     uint64_t  cutSub[GRAPH_MAX_MODULES + 1];
 };
 
-/** `p` is only valid when the result is GRAPH_OK. Not for the audio path of a running block (about 1 KB of stack). */
+/** `p` is only valid when the result is GRAPH_OK. Not for the audio path of a running block (about 1.5 KB of stack). */
 GraphResult compileGraph(const DspGraph& g, const GraphLimits& lim, GraphProgram& p);
 
 /** The graph of two plain chains (IDs of built-in blocks in order); the sub leaves the main chain after its first `tap`
@@ -177,7 +200,7 @@ bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* 
 // Storage and transfer format, little-endian:
 //   header 8 bytes  [version][nodes][wires][flags][0][0][CRC-16 of all other bytes]
 //   node   5 bytes  [id][kind][x][y][num]
-//   wire   5 bytes  [source][destination][input pin, bit 7 = inverted][gain int16, dB*256]
+//   wire   5 bytes  [source][destination][input pin, bit 7 = inverted, bit 6 = off][gain int16, dB*256]
 //   names           see DspGraph, up to the end: version 3. A graph without names is written as version 2, which has none.
 // A Virtual Bass, which older firmware had, is left out by graphUnpack(): what fed it feeds what it fed.
 // Version 1 is still read. Firmware without added blocks wrote it: nodes of 4 bytes, where the ID is only the place in
@@ -196,6 +219,17 @@ const GraphNode* graphFindNode(const DspGraph& g, uint8_t id);
 
 /** Limit a wanted core split to one that is allowed: k main modules (at least 2) and j sub modules on core 0. */
 void graphClampCut(const GraphProgram& p, size_t& k, size_t& j);
+
+/** Factor of a mixer input: 0 when it is off, negative when it is inverted, at most GRAPH_MAX_GAIN_DB. */
+float graphWireGain(const GraphWire& w);
+
+struct GraphDelays {
+    uint16_t line[GRAPH_MAX_LINES + 1];           // frames each delay line has to wait
+    int32_t  sub;                                 // frames the mains arrive later than the sub
+    int32_t  total;                               // until the last output has the sound of now
+};
+/** lat[n]: what the module of step n delays now, in frames. */
+void graphPlanDelays(const GraphProgram& p, const uint16_t* lat, GraphDelays& out);
 
 /** Run a COPY, MONO, GAIN or ADD step on n stereo frames. */
 void graphRunUtility(const GraphStep& s, float* const* buf, size_t n);

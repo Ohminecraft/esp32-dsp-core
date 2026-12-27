@@ -99,7 +99,7 @@ const value = (spec) => {
 };
 const paths = (l) => {
     const m = l.match(/^(\S+(?:, \S+)*) {3}(\S.*)$/);
-    return !m || m[2].startsWith('(') ? [] : m[1].split(', ').map(p => [p.replace(/<full\|low\|mid\|high>/, 'mid').replace(/p1\.\.p10/, 'p1').replace(/b(\d)\.\.b\d+/, 'b2').replace(/k2\.\.k5/, 'k5'), value(m[2])]);
+    return !m || m[2].startsWith('(') ? [] : m[1].split(', ').map(p => [p.replace(/<full\|low\|mid\|high>/, 'mid').replace(/p1\.\.p10/, 'p1').replace(/b(\d)\.\.b\d+/, 'b2').replace(/k2\.\.k5/, 'k5').replace(/in1\.\.in4/, 'in2'), value(m[2])]);
 };
 async function everyParameter(name, title) {
     const all = (await run(`help ${name}`)).flatMap(paths);
@@ -144,6 +144,23 @@ o = await run('graph apply', 'graph', 'get sub.eq', 'get sub.eq.pregain'); check
 o = await run('graph name drc', 'graph apply'); check(o.some(l => l === 'names: sub.eq = Loa siêu trầm') && !has(o, 'drc ='), 'name: without a text it is gone', o);
 o = await run('graph name', 'graph name foo a', 'graph name in a'); check(has(o, 'usage: graph', 'unknown block "foo"', 'in keeps its name') && !has(o, 'draft', 'internal'), 'name: wrong lines are refused', o);
 check(cli.complete('graph n').join() === 'name' && cli.complete('graph name sub.e').join() === 'sub.eq' && !cli.complete('graph name sub.eq d').length, 'name: completion', [cli.complete('graph n').join()]);
+
+// Mixers
+await run('graph factory');
+o = await run('graph add mix before drc', 'graph connect comp mix1', 'graph add eq before mix1.in2');
+check(has(o, 'main: in > [menu_gain] > [pre_eq] > pre_gain > comp > exciter > dynbass > dyneq > isf1 > eq1 > eq2 > lreq > mix1 > drc > [post_gain] > out', 'mix1.in2: comp > eq3 > mix1', 'levels: mix1.in1 -6 dB, mix1.in2 -6 dB', 'draft'), 'mixer: a parallel branch', o);
+o = await run('get mix1'); check(has(o, 'unknown group "mix1"'), 'mixer: on the device after apply only', o);
+o = await run('graph apply', 'get', 'get mix1'); check(has(o, 'ok', '# Mixer 1', 'mix1.in1  gain=-6 dB  invert=off  from lreq', 'mix1.in2  gain=-6 dB  invert=off  from eq3') && o.some(l => l.startsWith('groups:') && / mix1( |$)/.test(l)), 'mixer: applied', o);
+o = await run('set mix1.in2 gain=-3.5 invert=on', 'set mix1.in1 off', 'get mix1', 'get mix1.in2.gain', 'graph');
+check(has(o, 'ok  mix1.in2.gain = -3.5 dB', 'ok  mix1.in2.invert = on', 'ok  mix1.in1.enabled = off', 'mix1.in1  off', 'mix1.in2.gain = -3.5 dB', 'levels: mix1.in1 off, mix1.in2 -3.5 dB inverted') && !has(o, 'draft'), 'mixer: inputs are set at once', o);
+o = await run('graph add comp before drc', 'set mix1.in1 on', 'graph'); check(has(o, 'mix1 > comp2 > drc', 'levels: mix1.in1 -6 dB, mix1.in2 -3.5 dB inverted', 'draft:') && !has(o, 'dropped'), 'mixer: a draft stays when an input is set', o);
+o = await run('graph revert', 'set mix1.in3 gain=0', 'set mix1.in2 gain=30', 'set mix1.gain 3', 'set mix1.in2.freq 3', 'enable mix1', 'set mix1 on', 'get mix1.in4', 'get mix1.in7', 'set mix1.in1.gain.x 1', 'set mix1.filter svf');
+check(o.length >= 10 && has(o, 'nothing is connected to mix1.in3', 'outside -60..24 dB', 'unknown parameter mix1.gain', 'unknown parameter mix1.in2.freq') && !o.some(l => l.startsWith('ok') || l.includes('internal')), 'mixer: wrong lines are refused', o);
+await everyParameter('mix1', 'mixer');
+o = await run('graph cut lreq mix1.in1', 'graph connect isf1 mix1.in1', 'graph remove mix1', 'graph apply'); check(has(o, 'isf1 > drc', 'ok', 'not used: eq1, eq2, lreq, eq3'), 'mixer: removed, its first input goes on', o);
+await run('graph factory'); await run('graph add mix before drc', 'graph connect comp mix1', 'graph apply', 'get');
+check(cli.complete('set mix1.in2.').join() === 'mix1.in2.enabled,mix1.in2.gain,mix1.in2.invert' && cli.complete('graph add eq before mix1').join() === 'mix1,mix1.in1,mix1.in2' && cli.complete('graph add mi').join() === 'mix', 'mixer: completion', [cli.complete('set mix1.in2.').join(), cli.complete('graph add eq before mix1').join()]);
+o = await run('set mix1.in2 gain=-9 invert=on', 'save 3', 'graph factory', 'load 3', 'get mix1'); check(has(o, 'mix1.in2  gain=-9 dB  invert=on  from comp'), 'mixer: comes back with the preset', o);
 
 // More than the device can hold
 await run('graph factory');

@@ -43,6 +43,7 @@
 #include "leftrighteq.h"
 #include "dsp_split_cfg.h"
 #include "dsp_graph.h"
+#include "mix_input.h"
 #include <mutex>
 #include <string.h>
 
@@ -73,8 +74,8 @@ struct DspFrame {
     const GraphProgram* prog = nullptr;
     uint64_t maskA = 0, maskB = 0;          // steps of stage A (core 0) and stage B (core 1, one frame later)
     size_t   n = 0;
+    GraphDelays delay = {};
 #ifdef USING_SUB_OUT
-    int      subDelay = 0;
     bool     subOn = false;
 #endif
 };
@@ -195,6 +196,7 @@ public:
         DspGraph     graph;
         GraphProgram prog;
         DspModule*   fresh = nullptr;                               // blocks made by prepareGraph() that useGraph() has not taken yet
+        DspModule*   freshMix = nullptr;                            // the same for the mixer inputs `prog` points to
         GraphUpdate() = default;
         GraphUpdate(const GraphUpdate&) = delete;
         GraphUpdate& operator=(const GraphUpdate&) = delete;
@@ -214,7 +216,11 @@ public:
     /** Any task: fade out ahead of a useGraph() that comes together with other changes (preset load). useGraph() ends it. */
     void     requestSilence()  { _isSilent = false; _wantSilence = true; }
     bool     isSilent() const  { return _isSilent; }
-    bool     isRunning(const GraphUpdate& u) const { return memcmp(&u.prog, &_prog[_active], sizeof(GraphProgram)) == 0; }
+    /** Only the gains of mixers can be different: useGraph() does not interrupt the sound. */
+    bool     isRunning(const GraphUpdate& u) const;
+    /** Audio task: set one input of a mixer in the graph and in what runs. `what`: MIX_GAIN, MIX_INVERT or MIX_ON. false: no such
+     *  mixer, nothing connected there, or a value out of range. */
+    bool     setMixerInput(uint8_t mixer, uint8_t pin, uint8_t what, float value);
     /** The graph asked for last (the switch may still be waiting for silence). nullptr: no memory for it at start.
      *  Other tasks than the audio task: hold graphLock(). */
     const DspGraph* getGraph() const { return _graph; }
@@ -226,6 +232,8 @@ public:
     /** The blocks that are wired up, in the order they run (at most GRAPH_MAX_MODULES); sub: those that only the sub needs.
      *  Core 0, holding graphLock(). */
     size_t   getLane(bool sub, DspModule** m) const;
+    /** What runs, for the CPU profile. Core 0, holding graphLock(). */
+    const GraphProgram& getProgram() const { return _prog[_active]; }
     // Chain order: only for a graph that is still two plain chains with every built-in block in them. MM Param Gain, Pre EQ
     // and Pre Gain at the head, Post Gain and Sub Gain at the end are locked; `ids` are the modules in between.
     static const size_t CHAIN_FIXED_HEAD = 3;
@@ -256,12 +264,13 @@ private:
     bool readChains(const DspGraph& g, uint8_t* mainIds, uint8_t* subIds, size_t& tap) const;
     void swapGraph();                                        // the prepared program takes over
     void resetModules(uint8_t use);                          // GRAPH_USE_MAIN: all on the main path, GRAPH_USE_SUB: sub only
-    void runSteps(const GraphProgram& p, uint64_t mask, float* const* buf, size_t numSamples, SharedScratchpad* pad, int subDelay);
+    void runSteps(const GraphProgram& p, uint64_t mask, float* const* buf, size_t numSamples, SharedScratchpad* pad, const GraphDelays& delay);
+    void planDelays(const GraphProgram& p, GraphDelays& d) const;        // from the lookaheads that are on now
+    void retireMixers(GraphProgram& p);                      // the mixer inputs of a program that is not used any more
     bool outputIsBad(const float* samples, size_t total);   // output guard scan, tracks the peak
 #ifdef USING_SUB_OUT
     void resetSubState();                                    // before the sub runs again after being off
     void tapSub(const GraphStep& s, float* const* buf, size_t numSamples, int delay);       // MONO or COPY step, delayed
-    int  subAlignDelay(const GraphProgram& p) const;         // frames to delay the tap
     bool guardSub(float* buf, size_t numSamples);            // true: NaN/Inf found, buffer muted
 #endif
 
@@ -300,7 +309,7 @@ private:
     volatile int  _settle = 0;              // frames to stay silent after a switch: old audio in delay lines and core 1's block
     volatile bool _wantSilence = false, _isSilent = false;
     DspModule*   _added = nullptr;          // blocks the user added, changed by useGraph() only
-    DspModule*   _retired = nullptr;        // removed ones that wait for freeRetired()
+    DspModule*   _retired = nullptr;        // removed ones, and mixer inputs, that wait for freeRetired()
     int32_t      _rate = DSP_SAMPLE_RATE_DEFAULT;
     std::recursive_mutex _graphLock;
 #if GRAPH_MAX_BUFFERS > 1
@@ -319,7 +328,8 @@ private:
     DspModule*    _subDefaultChain[SUB_CHAIN_LENGTH];
     float*        _mainIn  = nullptr;           // one core: block of the last processFrame()
     size_t        _subTapN = 0;                 // one core: frames waiting for processSub(), 0 = none
-    static const int SUB_ALIGN_MAX = 5 * 960;   // compander, dyn bass, dyn EQ, ISF, DRC: 10 ms each @ 96 kHz
+    GraphDelays   _delays = {};                 // one core: those of the same block
+    static const int SUB_ALIGN_MAX = 5 * MIX_LATE_MAX;   // compander, dyn bass, dyn EQ, ISF, DRC: 10 ms each @ 96 kHz
     float*        _subDelay  = nullptr;         // PSRAM ring, SUB_ALIGN_MAX + 1 frames of SUB_OUT_CHANNELS floats
     int           _subDelayW = 0;
     bool          _subWasActive = false;

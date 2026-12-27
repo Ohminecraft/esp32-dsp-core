@@ -34,6 +34,14 @@ static bool blockExists(uint8_t id, uint8_t type, bool sub) {
     return builtinType(id) == type && (sub || !isSub);
 }
 
+// Can a block of this type have a lookahead? A new type counts as one that can, which costs memory at most.
+static bool canBeLate(uint8_t type) {
+    switch (type) {
+        case BLOCK_VOLUME: case BLOCK_EQ: case BLOCK_EXCITER: case BLOCK_LEFTRIGHT_EQ: case BLOCK_BASS_ENHANCER: return false;
+        default: return isModule(type);
+    }
+}
+
 static uint8_t pinsOf(uint8_t kind) {
     return kind == GRAPH_KIND_IN ? 0 : (kind == GRAPH_KIND_MIXER ? GRAPH_MAX_PINS : 1);
 }
@@ -54,7 +62,8 @@ struct Compiler {
     uint8_t need[N];                                  // GRAPH_USE_*: outputs that depend on the node
     uint8_t order[N], nOrder = 0;
     uint8_t uses[N];                                  // consumers that have not read the node's buffer yet
-    uint8_t bufOf[N];
+    uint8_t bufOf[N];                                 // NONE: nothing in it yet
+    uint64_t passed[N];                               // blocks that can be late and are on every way from IN to the node
     uint8_t usedBufs = 0;                             // bit n = buffer n holds something that is still needed
     uint8_t out = NONE, outSub = NONE, input = NONE;  // the ports
     GraphResult res = { GRAPH_OK, NONE };
@@ -88,6 +97,8 @@ struct Compiler {
                 if (++modules > GRAPH_MAX_MODULES) return fail(GRAPH_ERR_LIMIT, i);
             } else if (k != GRAPH_KIND_MIXER && k != GRAPH_KIND_MONO) {
                 return fail(GRAPH_ERR_NODE, i);
+            } else if (k == GRAPH_KIND_MIXER && !lim.lines) {
+                return fail(GRAPH_ERR_BUFFERS, i);
             }
         }
         if (input == NONE || out == NONE || (lim.sub && outSub == NONE)) return fail(GRAPH_ERR_PORT);
@@ -189,31 +200,46 @@ struct Compiler {
         return lockedOutput(out, MODULE_ID_POST_GAIN) && (outSub == NONE || lockedOutput(outSub, MODULE_ID_SUB_GAIN));
     }
 
-    // Is there a way from the main path to OUT_SUB that does not go through node `without`?
-    bool subBypasses(uint8_t without) const {
-        uint64_t todo = bit(outSub), seen = bit(without);
+    // Is there a way from the main path to `end` that does not go through node `without`? seen: the sub's own nodes on the ways
+    bool fromMain(uint8_t end, uint8_t without, uint64_t& seen) const {
+        uint64_t todo = bit(end);
+        bool found = false;
+        seen = without == NONE ? 0 : bit(without);
         while (todo) {
             uint8_t n = 0;
             while (!(todo & bit(n))) n++;
             todo &= ~bit(n);
-            if (need[n] & GRAPH_USE_MAIN) return true;
+            if (need[n] & GRAPH_USE_MAIN) { found = true; continue; }
             seen |= bit(n);
             for (uint8_t pin = 0; pin < GRAPH_MAX_PINS; pin++)
                 if (in[n][pin] != NONE) todo |= bit(from[in[n][pin]]) & ~seen;
         }
-        return false;
+        return found;
     }
+    bool subBypasses(uint8_t without) const { uint64_t seen; return fromMain(outSub, without, seen); }
     bool isSubTap(uint8_t n) const { return (kind[n] == GRAPH_KIND_MONO || kind[n] == KIND_TAP) && need[n] == GRAPH_USE_SUB && !subBypasses(n); }
 
-    // A sub path that has no Mono block of its own gets a tap where it leaves the main path, if that is a single place.
+    // A sub path that has no Mono block of its own gets a tap where it leaves the main path, or behind the first block that all of
+    // it goes through.
     void addSubTap() {
         if (outSub == NONE) return;
         for (uint8_t n = 0; n < nNodes; n++) if (isSubTap(n)) return;
         uint8_t src = NONE;
+        bool several = false;
         for (uint8_t w = 0; w < nWires; w++) {
             if (need[to[w]] != GRAPH_USE_SUB || !(need[from[w]] & GRAPH_USE_MAIN)) continue;
-            if (src != NONE && src != from[w]) return;
+            several |= src != NONE && src != from[w];
             src = from[w];
+        }
+        if (several) {
+            uint64_t least = 0;
+            src = NONE;
+            for (uint8_t n = 0; n < nNodes; n++) {
+                uint64_t up;
+                if (n == outSub || need[n] != GRAPH_USE_SUB || subBypasses(n)) continue;
+                fromMain(n, NONE, up);                       // the first one has the fewest nodes before it, and all others have it
+                if (src == NONE || (up & ~least) == 0) { src = n; least = up; }
+            }
         }
         if (src == NONE) return;
         for (uint8_t w = 0; w < nWires; w++) if (need[to[w]] == GRAPH_USE_SUB && from[w] == src) from[w] = nNodes;
@@ -240,7 +266,7 @@ struct Compiler {
     GraphStep* emit(uint8_t op, uint8_t dst, uint8_t src, uint8_t n) {
         if (p.nSteps >= GRAPH_MAX_STEPS) { fail(GRAPH_ERR_STEPS, n); return nullptr; }
         GraphStep& s = p.step[p.nSteps++];
-        s.op = op; s.dst = dst; s.src = src; s.use = need[n]; s.gain = 1.0f;
+        s.op = op; s.dst = dst; s.src = src; s.use = need[n]; s.block = id[n]; s.gain = 1.0f;
         return &s;
     }
     uint8_t alloc(uint8_t n) {
@@ -257,35 +283,38 @@ struct Compiler {
         if (--uses[src] == 0) usedBufs &= (uint8_t)~(1u << bufOf[src]);
     }
 
-    bool emitMixer(uint8_t n) {
-        uint8_t first = NONE;                       // start from an input nobody else needs: no extra buffer
-        for (uint8_t pin = 0; pin < GRAPH_MAX_PINS; pin++) {
-            if (in[n][pin] == NONE) continue;
-            if (first == NONE || (uses[from[in[n][first]]] > 1 && uses[from[in[n][pin]]] == 1)) first = pin;
+    // The most blocks with a lookahead that are on one way to mixer `n` and not on every way to its input `src`
+    uint8_t lateBlocks(uint8_t n, uint8_t src) const {
+        uint8_t most[N] = {0};
+        for (uint8_t o = 0; o < nOrder; o++) {
+            const uint8_t k = order[o];
+            for (uint8_t pin = 0; pin < GRAPH_MAX_PINS; pin++)
+                if (in[k][pin] != NONE && most[from[in[k][pin]]] > most[k]) most[k] = most[from[in[k][pin]]];
+            if (k == n) break;
+            if (canBeLate(kind[k]) && !(passed[src] & bit(k))) most[k]++;
         }
-        for (uint8_t k = 0; k < GRAPH_MAX_PINS; k++) {
-            const uint8_t pin = k == 0 ? first : (k <= first ? k - 1 : k);
-            const uint8_t w = in[n][pin];
-            if (w == NONE) continue;
-            const uint8_t src  = from[w];
-            const float   gain = (g.wire[w].invert ? -1.0f : 1.0f) * (g.wire[w].gainQ88 ? powf(10.0f, (float)g.wire[w].gainQ88 / (256.0f * 20.0f)) : 1.0f);
-            const uint8_t sb = bufOf[src];
-            if (pin == first) {
-                const bool inPlace = uses[src] == 1;
-                bufOf[n] = inPlace ? sb : alloc(n);
-                if (bufOf[n] == NONE) return false;
-                if (!inPlace || gain != 1.0f) {
-                    GraphStep* s = emit(GRAPH_OP_GAIN, bufOf[n], sb, n);
-                    if (!s) return false;
-                    s->gain = gain;
-                }
-                if (inPlace) uses[src] = 0; else release(src);
-            } else {
-                GraphStep* s = emit(GRAPH_OP_ADD, bufOf[n], sb, n);
-                if (!s) return false;
-                s->gain = gain;
-                release(src);
+        return most[n];
+    }
+
+    // What node n has made goes into the mixers it feeds. The first input of a mixer becomes the sum the others are added to.
+    bool feedMixers(uint8_t n) {
+        for (uint8_t w = 0; w < nWires; w++) {
+            const uint8_t mix = to[w];
+            if (from[w] != n || kind[mix] != GRAPH_KIND_MIXER || !need[mix]) continue;
+            const uint8_t sb = bufOf[n];
+            const bool first = bufOf[mix] == NONE, inPlace = first && uses[n] == 1;
+            if (first) bufOf[mix] = inPlace ? sb : alloc(mix);
+            if (bufOf[mix] == NONE) return false;
+            GraphStep* s = emit(first ? GRAPH_OP_GAIN : GRAPH_OP_ADD, bufOf[mix], sb, mix);
+            if (!s) return false;
+            s->pin  = g.wire[w].pin;
+            s->gain = graphWireGain(g.wire[w]);
+            s->late = lateBlocks(mix, n);
+            if (s->late) {
+                if (p.nLines >= lim.lines) return fail(GRAPH_ERR_BUFFERS, mix);
+                s->line = p.nLines++;
             }
+            if (inPlace) uses[n] = 0; else release(n);
         }
         return true;
     }
@@ -293,30 +322,33 @@ struct Compiler {
     bool emitSteps(uint8_t tap) {
         memset(uses, 0, sizeof(uses));
         for (uint8_t w = 0; w < nWires; w++) if (need[to[w]]) uses[from[w]]++;
+        memset(bufOf, NONE, sizeof(bufOf));
         for (uint8_t o = 0; o < nOrder; o++) {
             const uint8_t n = order[o], k = kind[n];
-            if (n == input) { bufOf[n] = alloc(n); if (bufOf[n] == NONE) return false; continue; }
-            if (k == GRAPH_KIND_MIXER) { if (!emitMixer(n)) return false; continue; }
-            const uint8_t src = source(n), sb = bufOf[src];
-            if (k == GRAPH_KIND_OUT)     { p.mainBuf = sb; continue; }       // the buffer stays reserved
-            if (k == GRAPH_KIND_OUT_SUB) { p.subBuf  = sb; continue; }
-            // Module, mono or tap: in place when nobody else reads the source any more
-            const bool inPlace = uses[src] == 1;
-            bufOf[n] = inPlace ? sb : alloc(n);
-            if (bufOf[n] == NONE) return false;
-            if (inPlace) uses[src] = 0; else release(src);
-            if (k == GRAPH_KIND_MONO || k == KIND_TAP) {
-                GraphStep* s = emit(k == KIND_TAP ? GRAPH_OP_COPY : GRAPH_OP_MONO, bufOf[n], sb, n);
-                if (!s) return false;
-                s->align = n == tap;
-            } else {
-                if (!inPlace && !emit(GRAPH_OP_COPY, bufOf[n], sb, n)) return false;
-                GraphStep* s = emit(GRAPH_OP_MODULE, bufOf[n], bufOf[n], n);
-                if (!s) return false;
-                s->block = id[n];
-            }
+            passed[n] = n == input ? 0 : ~(uint64_t)0;
+            for (uint8_t pin = 0; pin < GRAPH_MAX_PINS; pin++) if (in[n][pin] != NONE) passed[n] &= passed[from[in[n][pin]]];
+            if (canBeLate(k)) passed[n] |= bit(n);
+            if (!emitNode(n, k, tap) || !feedMixers(n)) return false;
         }
         return true;
+    }
+    bool emitNode(uint8_t n, uint8_t k, uint8_t tap) {
+        if (n == input) { bufOf[n] = alloc(n); return bufOf[n] != NONE; }
+        if (k == GRAPH_KIND_MIXER) return true;                      // see feedMixers()
+        const uint8_t src = source(n), sb = bufOf[src];
+        if (k == GRAPH_KIND_OUT)     { p.mainBuf = sb; return true; }        // the buffer stays reserved
+        if (k == GRAPH_KIND_OUT_SUB) { p.subBuf  = sb; return true; }
+        // Module, mono or tap: in place when nobody else reads the source any more
+        const bool inPlace = uses[src] == 1;
+        bufOf[n] = inPlace ? sb : alloc(n);
+        if (bufOf[n] == NONE) return false;
+        if (inPlace) uses[src] = 0; else release(src);
+        if (k == GRAPH_KIND_MONO || k == KIND_TAP) {
+            GraphStep* s = emit(k == KIND_TAP ? GRAPH_OP_COPY : GRAPH_OP_MONO, bufOf[n], sb, n);
+            if (s) s->align = n == tap;
+            return s;
+        }
+        return (inPlace || emit(GRAPH_OP_COPY, bufOf[n], sb, n)) && emit(GRAPH_OP_MODULE, bufOf[n], bufOf[n], n);
     }
 
     // Steps that must be finished before step j: those that touch the same buffer, unless both only read it.
@@ -538,6 +570,12 @@ static void addSubMono(DspGraph& g) {
     g.node[g.nNodes++] = mono;
 }
 
+float graphWireGain(const GraphWire& w) {
+    if (w.flags & GRAPH_WIRE_OFF) return 0.0f;
+    const float dB = (float)w.gainQ88 / 256.0f, g = w.gainQ88 ? powf(10.0f, (dB < GRAPH_MAX_GAIN_DB ? dB : GRAPH_MAX_GAIN_DB) / 20.0f) : 1.0f;
+    return w.flags & GRAPH_WIRE_INVERT ? -g : g;
+}
+
 static uint16_t graphCrc(const uint8_t* b, size_t len) { return blobCrc(b + 8, len - 8, blobCrc(b, 6)); }   // [6..7] = the CRC itself
 
 size_t graphPack(const DspGraph& g, uint8_t* out) {
@@ -551,7 +589,7 @@ size_t graphPack(const DspGraph& g, uint8_t* out) {
     }
     for (uint8_t i = 0; i < g.nWires; i++, b += 5) {
         const GraphWire& w = g.wire[i];
-        b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.invert ? 0x80 : 0));
+        b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.flags & GRAPH_WIRE_INVERT ? 0x80 : 0) | (w.flags & GRAPH_WIRE_OFF ? 0x40 : 0));
         b[3] = (uint8_t)(w.gainQ88 & 0xFF); b[4] = (uint8_t)((uint16_t)w.gainQ88 >> 8);
     }
     memcpy(b, g.names, g.namesSize);
@@ -581,7 +619,7 @@ bool graphUnpack(const uint8_t* b, size_t len, DspGraph& g) {
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += node) g.node[i] = { b[0], b[1], b[2], b[3], old ? (uint8_t)0 : b[4] };
     for (uint8_t i = 0; i < g.nWires; i++, b += 5)
-        g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x7F), (uint8_t)(b[2] >> 7), (int16_t)(b[3] | (b[4] << 8)) };
+        g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x3F), (uint8_t)((b[2] >> 7) | ((b[2] >> 5) & GRAPH_WIRE_OFF)), (int16_t)(b[3] | (b[4] << 8)) };
     if (old) fromVersion1(g);
     if (!areNames(b, len - bare, g)) return false;
     g.namesSize = (uint16_t)(len - bare);
@@ -601,6 +639,23 @@ void IRAM_ATTR graphClampCut(const GraphProgram& p, size_t& k, size_t& j) {
 const GraphNode* graphFindNode(const DspGraph& g, uint8_t id) {
     for (size_t i = 0; i < g.nNodes; i++) if (g.node[i].id == id) return &g.node[i];
     return nullptr;
+}
+
+void IRAM_ATTR graphPlanDelays(const GraphProgram& p, const uint16_t* lat, GraphDelays& out) {
+    int32_t at[8] = {0}, in[GRAPH_MAX_LINES + 1] = {0};            // when the sound in each buffer, and that of each line, arrives
+    uint8_t mixer[GRAPH_MAX_LINES + 1] = {0};
+    size_t  lines = 0;
+    for (size_t i = 0; i < p.nSteps; i++) {
+        const GraphStep& s = p.step[i];
+        const int32_t src = at[s.src];
+        if (s.op == GRAPH_OP_MODULE)                        at[s.dst] = src + lat[i];
+        else if (s.op != GRAPH_OP_ADD || src > at[s.dst])   at[s.dst] = src;
+        if (s.op != GRAPH_OP_GAIN && s.op != GRAPH_OP_ADD) continue;
+        if (s.late) { in[s.line] = src; mixer[s.line] = s.block; lines = s.line + 1; }     // numbered in the order of the steps
+        for (size_t k = 0; k < lines; k++) if (mixer[k] == s.block) out.line[k] = (uint16_t)(at[s.dst] - in[k]);
+    }
+    out.sub   = at[p.mainBuf] - at[p.subBuf];
+    out.total = at[p.mainBuf] > at[p.subBuf] ? at[p.mainBuf] : at[p.subBuf];
 }
 
 void IRAM_ATTR graphRunUtility(const GraphStep& s, float* const* buf, size_t n) {

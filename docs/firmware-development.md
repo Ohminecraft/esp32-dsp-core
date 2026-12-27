@@ -78,7 +78,7 @@ Every line goes to two places:
 One block of 256 frames has to be done in 2.67 ms at 96 kHz (5.33 ms at 48 kHz, 5.80 ms at 44.1 kHz). With two cores this is the limit for each core.
 
 - The Schematic tab shows the load of both cores and of every block.
-- `prof on` prints `[PROF]` lines with the average and the maximum of every block, and `[PERF]` lines with these totals:
+- `prof on` prints `[PROF]` lines with the average and the maximum of every block and of every input of a mixer, and `[PERF]` lines with these totals:
 
 | In `[PERF]` | Meaning |
 |---|---|
@@ -104,7 +104,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 
 | Test | Checks |
 |---|---|
-| `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks, mono and stereo sub |
+| `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks, mixers and their delays, mono and stereo sub |
 | `filter`, `compander`, `bassenh` | curves and noise of both kinds of filters, the Compander and the Bass Enhancer against their formulas |
 | `preset`, `slots` | presets, and those of older firmware |
 | `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
@@ -170,7 +170,7 @@ Mỗi dòng log đi đến hai nơi:
 Một block 256 frame phải xong trong 2.67 ms ở 96 kHz (5.33 ms ở 48 kHz, 5.80 ms ở 44.1 kHz). Khi chạy hai nhân, đây là giới hạn của từng nhân.
 
 - Tab Schematic hiện tải của hai nhân và của từng khối.
-- `prof on` in các dòng `[PROF]` với mức trung bình và lớn nhất của từng khối, và các dòng `[PERF]` với số liệu tổng.
+- `prof on` in các dòng `[PROF]` với mức trung bình và lớn nhất của từng khối và từng ngõ vào của mixer, và các dòng `[PERF]` với số liệu tổng.
 - Trong `[PERF]`: `TX miss` tăng khi đang phát nghĩa là dữ liệu ra DAC bị trễ, sẽ có chỗ ngắt. `DAC clip samples` là số mẫu vượt mức tối đa. `Peak` và `NaN resets` cần bật output guard (`set sys.guard on`).
 
 Muốn biết code nhanh hay chậm thì đo trên board, số đo trên máy tính không nói lên nhiều về ESP32-S3.

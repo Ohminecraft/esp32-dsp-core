@@ -24,7 +24,9 @@
 
 /** A block of its own on the heap with factory values. nullptr: unknown type, or too little internal RAM left. */
 DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate);
-/** Only for blocks from createBlock() that no task uses any more. */
+/** What a GRAPH_OP_GAIN or GRAPH_OP_ADD step runs (mix_input.h). nullptr: no memory. */
+DspModule* createMixInput(const GraphStep& s);
+/** Only for blocks from these two that no task uses any more. */
 void       destroyBlock(DspModule* m);
 
 /** Returns the length of the record, 0 when `cap` is too small. */

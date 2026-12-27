@@ -44,7 +44,7 @@ struct Base : Draw {                    // IN -> MM -> Pre EQ, Post Gain -> OUT,
 
 static GraphProgram prog;
 static GraphResult build(const DspGraph& g, int buffers = 4, bool sub = true, bool monoSub = false) {
-    return compileGraph(g, GraphLimits{ (uint8_t)buffers, sub, monoSub }, prog);
+    return compileGraph(g, GraphLimits{ (uint8_t)buffers, sub, monoSub, GRAPH_MAX_LINES }, prog);
 }
 static void expect(const Draw& d, GraphError err, uint8_t node, const char* name, int buffers = 4, bool sub = true) {
     const GraphResult r = build(d.g, buffers, sub);
@@ -71,7 +71,7 @@ static Block evalNode(const DspGraph& g, uint8_t id, const Block& in, States& st
     if (kind == GRAPH_KIND_IN) out = in;
     for (int w = 0; w < g.nWires; w++) if (g.wire[w].dst == id) {
         const Block a = evalNode(g, g.wire[w].src, in, st, done, val);
-        for (int k = 0; k < 2 * N; k++) out[k] += g.wire[w].invert && kind == GRAPH_KIND_MIXER ? -a[k] : a[k];
+        for (int k = 0; k < 2 * N; k++) out[k] += kind != GRAPH_KIND_MIXER ? a[k] : g.wire[w].flags & GRAPH_WIRE_OFF ? 0.0f : g.wire[w].flags & GRAPH_WIRE_INVERT ? -a[k] : a[k];
     }
     if (kind == GRAPH_KIND_MONO) for (int k = 0; k < N; k++) out[2 * k] = out[2 * k + 1] = 0.5f * (out[2 * k] + out[2 * k + 1]);
     if (kind < 0x80) moduleRun(id, out.data(), st);
@@ -124,7 +124,7 @@ static DspGraph randomGraph() {
             const int what = rnd(10);
             auto pick = [&] { return rnd(3) ? src.back() : src[rnd((int)src.size())]; };    // mostly go on where we are
             if (what < 7 && !mods.empty()) { const uint8_t m = mods.back(), at = pick(); src.push_back(m >= 0x80 ? d.moreAfter(at, m - 0x80) : d.after(at, m)); mods.pop_back(); }
-            else if (what < 9) { const uint8_t m = d.add(GRAPH_KIND_MIXER); const int pins = 1 + rnd(4); for (int p = 0; p < pins; p++) d.wire(pick(), m, (uint8_t)((p + 1) % 4), rnd(2)); src.push_back(m); }
+            else if (what < 9) { const uint8_t m = d.add(GRAPH_KIND_MIXER); const int pins = 1 + rnd(4); for (int p = 0; p < pins; p++) { d.wire(pick(), m, (uint8_t)((p + 1) % 4), rnd(2)); if (!rnd(8)) d.g.wire[d.g.nWires - 1].flags |= GRAPH_WIRE_OFF; } src.push_back(m); }
             else src.push_back(d.after(pick(), GRAPH_KIND_MONO));
         }
     };
@@ -149,7 +149,7 @@ static void testBlob() {
     check(n == 233 && b[0] == 2 && b[3] == 1 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
     bool ok = true;
     for (int i = 0; i < 300; i++) { const DspGraph r = randomGraph(); const size_t m = graphPack(r, b); ok = ok && m <= GRAPH_BLOB_MAX && graphUnpack(b, m, back) && sameGraph(r, back); }
-    check(ok, "blob: random graphs with mixers, gains and polarity read back equal");
+    check(ok, "blob: random graphs with mixers, gains, polarity and inputs that are off read back equal");
 
     n = graphPack(g, b);
     int missed = 0;
@@ -257,7 +257,7 @@ static void testOldBlob() {
     const bool ok = graphUnpack(b, n, g);
     int monos = 0; bool ids = true;
     for (int i = 0; i < g.nNodes; i++) { monos += g.node[i].kind == GRAPH_KIND_MONO; ids = ids && (g.node[i].kind < 0x80) == (g.node[i].id < 0x80); }
-    check(ok && monos == 2 && ids && g.wire[4].src == MODULE_ID_DRC && g.wire[4].invert == 1 && g.wire[4].pin == 1 && g.wire[4].gainQ88 == 256 && g.wire[2].gainQ88 == -1536, "old blob: mixer wires keep pin, polarity and gain");
+    check(ok && monos == 2 && ids && g.wire[4].src == MODULE_ID_DRC && g.wire[4].flags == GRAPH_WIRE_INVERT && g.wire[4].pin == 1 && g.wire[4].gainQ88 == 256 && g.wire[2].gainQ88 == -1536, "old blob: mixer wires keep pin, polarity and gain");
     check(ok && build(g, 3).err == GRAPH_OK && g.node[3].x == 255, "old blob: compiles, positions stay in range");
     n = packOld({ { GRAPH_KIND_IN, 0, 0 }, { 0x1F, 0, 0 }, { GRAPH_KIND_OUT, 0, 0 } }, { { 0, 1, 0, 0 }, { 1, 2, 0, 0 }, { 1, 9, 0, 0 } }, b);
     check(graphUnpack(b, n, g) && build(g).err != GRAPH_OK, "old blob: an unknown module is refused by the compiler");
@@ -387,6 +387,60 @@ static void testChains() {
     { DspGraph e{}; check(!graphToChains(e, m, nm, s, ns, tap), "chains: an empty drawing"); }
 }
 
+// ── Delay compensation ──────────────────────────────────────────────────────
+// What each block adds, by its ID; only effects that can have a lookahead have one
+static int ownDelay(const DspGraph& g, uint8_t id, const std::vector<int>& d) {
+    const uint8_t k = graphFindNode(g, id)->kind;
+    return k == BLOCK_COMPANDER || k == BLOCK_DYNAMIC_BASS || k == BLOCK_DYNAMIC_EQ || k == BLOCK_ISF || k == BLOCK_DRC ? d[id] : 0;
+}
+// When the sound arrives behind a node: at a mixer with the latest of its inputs
+static int arrival(const DspGraph& g, uint8_t id, const std::vector<int>& d) {
+    int t = 0;
+    for (int w = 0; w < g.nWires; w++) if (g.wire[w].dst == id) t = std::max(t, arrival(g, g.wire[w].src, d));
+    return t + ownDelay(g, id, d);
+}
+static bool plan(const DspGraph& g, const std::vector<int>& d, GraphDelays& out) {
+    uint16_t lat[GRAPH_MAX_STEPS] = {};
+    for (int i = 0; i < prog.nSteps; i++) if (prog.step[i].op == GRAPH_OP_MODULE) lat[i] = (uint16_t)ownDelay(g, prog.step[i].block, d);
+    graphPlanDelays(prog, lat, out);
+    return true;
+}
+// Every input of every mixer has to wait for the latest one, and the line has to be long enough for that
+static bool aligned(const DspGraph& g, const std::vector<int>& d, int most) {
+    GraphDelays is; plan(g, d, is);
+    uint8_t out = 0, sout = 0; for (int i = 0; i < g.nNodes; i++) { if (g.node[i].kind == GRAPH_KIND_OUT) out = g.node[i].id; if (g.node[i].kind == GRAPH_KIND_OUT_SUB) sout = g.node[i].id; }
+    for (int i = 0; i < prog.nSteps; i++) {
+        const GraphStep& s = prog.step[i];
+        if (s.op != GRAPH_OP_GAIN && s.op != GRAPH_OP_ADD) continue;
+        int from = -1; for (int w = 0; w < g.nWires; w++) if (g.wire[w].dst == s.block && g.wire[w].pin == s.pin) from = g.wire[w].src;
+        if (from < 0) return false;
+        const int want = arrival(g, s.block, d) - arrival(g, (uint8_t)from, d), have = s.late ? is.line[s.line] : 0;
+        if (want != have || want > s.late * most) return false;
+    }
+    return is.sub == arrival(g, out, d) - arrival(g, sout, d);
+}
+static void testDelays() {
+    std::vector<int> d(256, 0);
+    { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER); a.wire(a.pre, m, 0); a.wire(a.after(a.pre, MODULE_ID_COMPANDER), m, 1); a.wire(m, a.post);
+      bool ok = build(a.g).err == GRAPH_OK && prog.nLines == 1; d[MODULE_ID_COMPANDER] = 480;
+      check(ok && aligned(a.g, d, 960), "delays: the dry branch waits for the lookahead, one line"); }
+    { Base a; a.plainSub(); const uint8_t c = a.after(a.pre, MODULE_ID_DRC), m = a.add(GRAPH_KIND_MIXER); a.wire(c, m, 0); a.wire(a.after(c, MODULE_ID_EXCITER), m, 1); a.wire(m, a.post);
+      d[MODULE_ID_DRC] = 960; check(build(a.g).err == GRAPH_OK && prog.nLines == 0 && aligned(a.g, d, 960), "delays: no line where no branch can be late"); }
+    { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER), n = a.add(GRAPH_KIND_MIXER), o = a.add(GRAPH_KIND_MIXER);
+      for (int i = 0; i < 4; i++) { a.wire(a.moreAfter(a.pre, BLOCK_DRC), m, (uint8_t)i); a.wire(a.moreAfter(a.pre, BLOCK_DRC), n, (uint8_t)i); }
+      a.wire(m, o, 0); a.wire(n, o, 1); a.wire(a.moreAfter(a.pre, BLOCK_EQ), o, 2); a.wire(o, a.post);
+      expect(a, GRAPH_ERR_BUFFERS, 0xFF, "delays: more lines than there are are refused"); }
+    int seen = 0, wrong = 0, lines = 0;
+    for (int n = 0; n < 5000; n++) {
+        const DspGraph g = randomGraph();
+        if (build(g).err != GRAPH_OK) continue;
+        seen++; lines += prog.nLines;
+        for (int k = 0; k < 4; k++) { for (int& x : d) x = k == 0 || rnd(3) == 0 ? 0 : k == 1 ? 960 : 1 + rnd(960); wrong += !aligned(g, d, 960); }
+    }
+    printf("      %d graphs, %d delay lines\n", seen, lines);
+    check(seen > 2000 && lines > 1000 && !wrong, "delays: random graphs, every mixer input waits for the latest one");
+}
+
 int main() {
     testBlob();
     testNames();
@@ -470,6 +524,9 @@ int main() {
             const Result got = execute(a, true, k, j); same = got.main == r.main && got.sub == r.sub; }
         char text[120]; snprintf(text, sizeof(text), "%s: %s", name, monoSub ? "one channel" : "stereo"); check(same, text);
     };
+    // The delay of the sub: one, on what comes out of a mixer
+    auto delayedAfterMixer = [&] { int n = 0, at = -1; for (int i = 0; i < prog.nSteps; i++) if (prog.step[i].align) { n++; at = i; }
+        return n == 1 && at > 0 && prog.step[at - 1].op == GRAPH_OP_ADD && prog.step[at - 1].dst == prog.step[at].src; };
     auto twin = [&](const DspGraph& without, const DspGraph& with, const char* name) { runsAs(without, without, false, name); runsAs(without, with, true, name); };
     { Base d; d.wire(d.pre, d.post); d.wire(d.pre, d.sgain); expect(d, GRAPH_OK, 0xFF, "the sub straight from the main path fits into two buffers", 2); }
     { Base a, b; for (Base* d : { &a, &b }) { const uint8_t c = d->after(d->pre, MODULE_ID_COMPANDER); d->wire(d->after(c, MODULE_ID_DRC), d->post);
@@ -480,16 +537,25 @@ int main() {
         d->wire(d->after(s, MODULE_ID_SUB_EQ), m, 0); d->wire(d->after(s, MODULE_ID_SUB_DRC), m, 1); d->wire(m, d->sgain); } twin(a.g, b.g, "two sub branches from one main effect"); }
     { Base d; d.wire(d.pre, d.post); const uint8_t m = d.add(GRAPH_KIND_MIXER); d.wire(d.pre, m, 0); d.wire(d.mm, m, 1); d.wire(m, d.sgain); expect(d, GRAPH_ERR_LOCKED, d.mm, "sub taken before Pre EQ"); }
     { Base d; const uint8_t c = d.after(d.pre, MODULE_ID_COMPANDER), m = d.add(GRAPH_KIND_MIXER); d.wire(c, d.post); d.wire(d.pre, m, 0); d.wire(c, m, 1); d.wire(m, d.sgain);
-      expect(d, GRAPH_ERR_SUB_MONO, 0xFF, "sub from two places of the main path without Mono"); }
+      expect(d, GRAPH_OK, 0xFF, "sub from two places of the main path: delayed behind the mixer"); check(delayedAfterMixer(), "and at one place only"); runsAs(d.g, d.g, false, "sub from two places"); }
     { Base d; const uint8_t c = d.after(d.pre, MODULE_ID_COMPANDER), m = d.add(GRAPH_KIND_MIXER); d.wire(c, d.post); d.wire(d.after(d.pre, GRAPH_KIND_MONO), m, 0); d.wire(d.after(c, GRAPH_KIND_MONO), m, 1); d.wire(m, d.sgain);
-      expect(d, GRAPH_ERR_SUB_MONO, 0xFF, "two Mono blocks at different places of the main path"); }
+      expect(d, GRAPH_OK, 0xFF, "two Mono blocks at different places of the main path"); check(delayedAfterMixer(), "delayed where they come together"); runsAs(d.g, d.g, false, "two Mono blocks"); }
     { Base d; d.plainSub(); const uint8_t m = d.add(GRAPH_KIND_MIXER); d.wire(d.after(d.pre, MODULE_ID_COMPANDER), m, 0); d.wire(d.after(d.pre, MODULE_ID_DRC), m, 1); d.wire(m, d.post);
       expect(d, GRAPH_ERR_BUFFERS, 0xFF, "parallel branches with two buffers", 2); expect(d, GRAPH_OK, 0xFF, "the same with three", 3); }
+    // Branches are added up as they are finished: four take no more buffers than three
+    { Base d; d.plainSub(); const uint8_t s = d.after(d.pre, MODULE_ID_PRE_GAIN), m = d.add(GRAPH_KIND_MIXER);
+      for (int i = 0; i < 4; i++) d.wire(d.moreAfter(d.moreAfter(s, BLOCK_EQ), BLOCK_DRC), m, (uint8_t)i); d.wire(m, d.post);
+      expect(d, GRAPH_OK, 0xFF, "four branches and a sub in four buffers", 4); }
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); const uint8_t m = d.add(GRAPH_KIND_MIXER);
+      const GraphResult q = compileGraph(d.g, GraphLimits{ 2, true, false, 0 }, prog); check(q.err == GRAPH_ERR_BUFFERS && q.node == m, "a firmware without delay lines has no mixers"); }
     { Base d; d.plainSub(); const uint8_t m = d.add(GRAPH_KIND_MIXER); d.wire(d.pre, m, 0, false, -6.0f); d.wire(d.after(d.pre, MODULE_ID_DRC), m, 1, true, 3.5f); d.wire(m, d.post);
       const bool ok = build(d.g).err == GRAPH_OK; float a = 0, b = 0;
       for (int i = 0; ok && i < prog.nSteps; i++) { if (prog.step[i].op == GRAPH_OP_GAIN) a = prog.step[i].gain; if (prog.step[i].op == GRAPH_OP_ADD) b = prog.step[i].gain; }
       if (a < 0) std::swap(a, b);
       check(ok && fabsf(a - 0.501187f) < 1e-5f && fabsf(b + 1.496236f) < 1e-5f, "mixer gains in dB, polarity"); }
+    { const GraphWire off = { 1, 2, 0, GRAPH_WIRE_OFF, 256 }, loud = { 1, 2, 0, 0, 32767 }, one = { 1, 2, 0, 0, 0 };
+      check(graphWireGain(off) == 0.0f && fabsf(graphWireGain(loud) - 15.8489f) < 1e-3f && graphWireGain(one) == 1.0f, "mixer input: off, at most +24 dB, 0 dB is exactly 1"); }
+    testDelays();
 
     // ── Random graphs ──
     int compiled = 0, refused = 0, other = 0, wrong = 0, cuts = 0, copies = 0, mixes = 0;

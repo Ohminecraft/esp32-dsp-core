@@ -50,7 +50,8 @@ What the app draws is a list of blocks and wires. The device checks it and compi
 - IN → MM Gain → Pre EQ is fixed at the start. Post Gain feeds OUT, Sub Gain feeds OUT SUB.
 - Where the subwoofer path leaves the main path it is delayed, to match the lookahead of the main path. It is stereo, or (L+R)/2 if there is a Mono block on it, as in the factory graph. On the classic ESP32 it is always mono.
 - A block has a type (what it does) and an ID (its address in commands and presets). Built-in blocks have fixed IDs, added ones get an ID from 0x20 on. A name that the user gives it is stored with the graph and only shown by the app.
-- Loops, open inputs and two wires on one input are refused, and the answer names the block. Mixers, that is parallel branches that are added again, are part of the format but still refused.
+- Loops, open inputs and two wires on one input are refused, and the answer names the block.
+- A Mixer adds up to four signals, each with its own gain and polarity (`mix_input.*`). Branches with less lookahead than the others are delayed in front of it, so that all of them arrive at the same time. The delays follow every change of a lookahead. The ESP32-S3 can hold a few branches at once (4 buffers, 3 without a sub output) and delay 8 inputs; the classic ESP32 has no PSRAM for this and refuses mixers.
 
 When a new graph is applied, the control task compiles it and creates the new blocks. The output fades out, the audio task changes over between two blocks, and the output fades in. Blocks that were removed are deleted later on core 0. A graph that leads to the same steps does not interrupt the sound.
 
@@ -126,7 +127,8 @@ Thứ app vẽ ra là một danh sách khối và dây. Thiết bị kiểm tra 
 - IN → MM Gain → Pre EQ cố định ở đầu. Post Gain nối vào OUT, Sub Gain nối vào OUT SUB.
 - Tại chỗ rời đường chính, đường sub được làm trễ cho khớp lookahead của đường chính. Đường này là stereo, hoặc là (L+R)/2 nếu trên đó có khối Mono, như sơ đồ xuất xưởng. Trên ESP32 đời cũ nó luôn là mono.
 - Mỗi khối có loại (làm gì) và ID (địa chỉ trong lệnh và preset). Khối có sẵn có ID cố định, khối thêm vào nhận ID từ 0x20. Tên do người dùng đặt được lưu cùng sơ đồ và chỉ để app hiển thị.
-- Vòng lặp, ngõ vào hở và hai dây vào một ngõ đều bị từ chối, câu trả lời chỉ rõ khối nào. Mixer (tách nhánh song song rồi cộng lại) đã có trong định dạng nhưng vẫn bị từ chối.
+- Vòng lặp, ngõ vào hở và hai dây vào một ngõ đều bị từ chối, câu trả lời chỉ rõ khối nào.
+- Mixer cộng tối đa bốn tín hiệu, mỗi ngõ có gain và cực tính riêng (`mix_input.*`). Nhánh nào có lookahead ngắn hơn thì được làm trễ trước khi vào Mixer, để mọi nhánh đến cùng lúc; đổi lookahead thì độ trễ tự đổi theo. ESP32-S3 giữ được vài nhánh cùng lúc (4 buffer, bản không có sub là 3) và làm trễ được 8 ngõ vào. ESP32 đời cũ không có PSRAM cho việc này nên từ chối Mixer.
 
 Khi áp dụng sơ đồ mới, task Control biên dịch và tạo các khối mới. Âm thanh nhỏ dần, task Audio chuyển sang sơ đồ mới giữa hai block, rồi âm thanh to lại. Khối bị bỏ được xoá sau đó trên core 0. Sơ đồ cho ra cùng các bước thì không làm gián đoạn âm thanh.
 

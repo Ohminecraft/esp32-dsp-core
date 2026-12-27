@@ -1531,6 +1531,7 @@ body {
 .sc-wire.sc-lane-main .sc-wire-line { stroke: var(--wire-main); }
 .sc-wire.sc-lane-sub .sc-wire-line { stroke: var(--wire-sub); }
 .sc-wire.sc-lane-none .sc-wire-line { stroke-dasharray: 5 4; }
+.sc-wire.sc-wire-off .sc-wire-line { stroke-dasharray: 2 6; }        /* input of a mixer that is off */
 .sc-wire:hover .sc-wire-line { stroke-width: 3; }
 .sc-wire.sc-selected .sc-wire-line, .sc-wire.sc-over .sc-wire-line { stroke: var(--accent); stroke-width: 4; }
 .sc-wire-new { stroke: var(--accent); stroke-dasharray: 5 4; }
@@ -1637,6 +1638,8 @@ body {
 .sc-panel-head .btn-del { margin-left: auto; font-size: 20px; line-height: 1; }
 .sc-panel-body { padding: 12px 14px; }
 .sc-panel-body[inert] { opacity: 0.5; }
+.mix-input + .mix-input { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.mix-input h3 { font-size: 13px; font-weight: 600; margin-bottom: 6px; overflow-wrap: anywhere; }
 
 @media (pointer: coarse) {
     .sc-pin::before { inset: -11px; }

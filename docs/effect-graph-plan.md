@@ -9,8 +9,8 @@ Trạng thái: **đã duyệt**. Bản đầu duyệt ngày 26/12/2026; cùng ng
 | 3a. Block tự do trong firmware và CLI | Xong. Host test và build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 3b. Tab Schematic | Xong. Test trên máy tính đạt với Electron (cổng COM giả và WebSocket), UI nhúng và cỡ màn hình điện thoại; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 3c. Xuất/nạp file | Xong, firmware không đổi. Host test, Electron, UI nhúng và cỡ màn hình điện thoại đều đạt; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
-| 3d. Việc làm thêm trước giai đoạn 4 | Code và test trên máy tính xong, xem [mục 10](#viec-lam-them). Chưa chạy trên board. Nguồn thứ hai đang chờ chốt |
-| 4. Nhánh song song | Chưa. Tới lúc đó Mixer vẫn bị từ chối, vì trộn hai nhánh khác lookahead khi chưa bù trễ sẽ bị comb |
+| 3d. Việc làm thêm trước giai đoạn 4 | Code và test trên máy tính xong, xem [mục 10](#viec-lam-them). Người dùng báo app đã ổn, chưa có số đo CPU trên board. Nguồn thứ hai đang chờ chốt |
+| 4. Nhánh song song | Code và test trên máy tính xong ngày 27/12, xem [mục 4.5](#bu-tre). Chưa chạy trên board |
 | 5. Hoàn thiện | Chưa |
 
 ## 1. Mục tiêu
@@ -59,14 +59,15 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 - Đồ thị EQ có ô chọn thang gain từ ±3 đến ±48 dB, mặc định ±24 như trước, dùng chung cho mọi EQ và nhớ trong trình duyệt. Band vẫn chỉnh được tối đa ±24 dB; band nằm ngoài thang được vẽ thành mũi tên ở mép.
 - Thêm block: kéo từ danh sách vào hình, hoặc chạm tên rồi chạm chỗ đặt. Thả trúng một dây thì block chen vào dây đó. Kéo một block có sẵn lên dây khác cũng vậy: đó là cách đổi thứ tự, thay cho danh sách chuỗi cũ.
 - Chọn dây hoặc block rồi Delete để xoá.
-- Một chân ra nối được nhiều dây. Chân vào chỉ nhận một dây; muốn cộng tín hiệu thì dùng Mixer.
+- Một chân ra nối được nhiều dây. Chân vào chỉ nhận một dây; muốn cộng tín hiệu thì dùng Mixer, nó nhận tối đa bốn dây.
+- Dây đi vòng qua các block nằm giữa hai đầu, vì dây chạy khuất sau block thì không thấy và không bấm được. Dây của ngõ Mixer đang tắt vẽ nét chấm.
 - Chọn block thì mở panel chỉnh của block đó (đồ thị EQ, DRC, ISF, đồng hồ mức như bây giờ). Công tắc bật/tắt nằm ngay trên block.
 - Sửa dây và thêm/bớt block chỉ có hiệu lực khi bấm **Apply**. Chỉnh tham số có tác dụng ngay như cũ.
 - **Factory** cũng chỉ sửa hình vẽ, Undo được, bấm Apply mới có hiệu lực.
 - **Export** ghi hình vẽ kèm tham số của mọi block ra file. **Import** mở file thành bản nháp: block có nhãn `from file` và chưa chỉnh được, Undo trả lại hình cũ, bấm Apply mới có hiệu lực.
 - % CPU hiện trên từng block và cho cả hai lõi. Số của lõi đổi màu khi quá 75 % và 90 %.
 - Thiết bị từ chối thì báo lý do và tô đỏ đúng block gây lỗi. Mất kết nối rồi có lại thì bản nháp vẫn còn, nếu sơ đồ trên thiết bị không đổi.
-- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ nào có low-pass, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono.
+- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ nào có low-pass, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono; Mixer cộng tín hiệu đã qua filter với tín hiệu chưa qua.
 - Dây vẽ bằng SVG, block là phần tử HTML nằm trên, kéo thả bằng pointer events. Không thêm thư viện, để chạy được cả trong UI nhúng.
 
 ## 4. Firmware
@@ -82,7 +83,7 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 
 - Mặc định: `IN → MM Param Gain → Pre EQ → Pre Gain`, rồi chia hai: main (Compander đến Post Gain) và sub (Mono đến Sub Gain).
 - **Khoá**: `IN → MM Param Gain → Pre EQ` ở đầu, `Post Gain` ngay trước OUT, `Sub Gain` ngay trước OUT SUB. Lý do: volume và tone trên TFT phải tác động lên cả hai đầu ra, và Sub Gain là công tắc của sub.
-- Delay căn sub đặt ở chỗ đường sub rời đường main. Sub rời main ở nhiều chỗ thì phải gom qua một Mono chung.
+- Delay căn sub đặt ở chỗ đường sub rời đường main. Sub rời main ở nhiều chỗ (qua Mixer) thì delay đặt ở chỗ mọi nhánh của sub đều đi qua.
 - Trên đường sub có block Mono thì sub là mono (sơ đồ mặc định), không có thì sub là stereo (từ 3d). ESP32 thường luôn mono.
 - Main lấy tín hiệu từ một effect của sub được, nhưng phần đó là mono.
 
@@ -97,9 +98,16 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 
 Mỗi bước được gán cho core 0 hoặc core 1; cân lại mỗi 64 frame theo tải đo được. Block thêm vào được chia tải như block có sẵn.
 
-### 4.5 Bù trễ (giai đoạn 4)
+<a name="bu-tre"></a>
 
-Tính latency từng nhánh, chèn delay vào nhánh ngắn hơn trước Mixer. Mỗi đường delay stereo tối đa 4800 frame, tốn 38 KB PSRAM, cho phép tối đa 4 đường.
+### 4.5 Mixer và bù trễ (giai đoạn 4)
+
+- Mỗi ngõ vào của Mixer có gain (-60 đến +24 dB), đảo pha và bật/tắt, là thuộc tính của dây trong sơ đồ. Chỉnh khi đang phát bằng lệnh `01`, gain trượt trong một block nên không click; sơ đồ dịch ra như cũ nên không ngắt tiếng.
+- Latency từng nhánh được tính lại ở mỗi block, nhánh ngắn hơn được làm trễ ngay trước Mixer. Đổi lookahead khi đang phát thì delay đổi theo.
+- Đường delay chỉ dài bằng số block có lookahead mà nhánh kia có thể có: khoảng 7,7 KB PSRAM cho mỗi block, cộng 2 KB. Tối đa 8 đường. Bản kế hoạch đầu tính 4 đường cố định, mỗi đường 38 KB.
+- Tối đa 4 buffer trên S3 (bản không có sub là 3), trước là 2; tốn thêm khoảng 13 KB RAM trong. Quá thì từ chối với mã 11.
+- Tải của từng ngõ vào được đo, tính khi chia việc cho hai core, và có dòng riêng trong `prof on` (`Mixer 1 input 2`).
+- ESP32 thường không có PSRAM nên vẫn từ chối Mixer.
 
 ### 4.6 ESP32 thường
 
@@ -156,8 +164,8 @@ Board của người dùng còn khoảng 100 KB RAM trong và 8 MB PSRAM, nên g
 - **Giải phóng block khi đang phát**: nhả sớm một frame là audio task đọc vùng nhớ đã mất. Host test phải chạy luồng audio thật và kiểm tra lỗi bộ nhớ.
 - **Đổi định dạng preset**: đọc sai slot cũ là mất cài đặt của người dùng. Host test phải lấy slot do code v20 thật ghi ra, nạp bằng code mới rồi so cả tham số lẫn âm thanh.
 - **Quá tải CPU**: app cảnh báo, nhưng firmware không chặn. Bật nhiều block nặng vẫn vỡ tiếng như trước.
-- **Trộn tín hiệu gốc với tín hiệu đã qua IIR** (giai đoạn 4) có thể bị lõm tần số do lệch pha. Bù trễ không sửa được việc này.
-- **Cộng hai nhánh giống nhau tăng 6 dB**, mà sau Post Gain chưa có limiter. Mixer mới tạo sẽ để mỗi chân -6 dB.
+- **Trộn tín hiệu gốc với tín hiệu đã qua IIR** có thể bị lõm tần số do lệch pha. Bù trễ không sửa được việc này, app chỉ cảnh báo.
+- **Cộng hai nhánh giống nhau tăng 6 dB**, mà sau Post Gain chưa có limiter. Mỗi ngõ của Mixer để sẵn -6 dB.
 
 ## 8. Các giai đoạn
 
@@ -205,7 +213,7 @@ Phải đo trên board: CPU của SVF, Compander mới và Bass Enhancer (`prof 
 **Nguồn thứ hai (IN 2, ví dụ AUX qua PCM1808): chưa làm, người dùng đang nghiêng về B.**
 
 - PCM1808 cần clock hệ thống 256, 384 hoặc 512 fs kể cả khi là slave, nên ESP32 phải là master của đường này. Thạch anh của ESP32 và của QCC5125 lệch nhau, nên clock của ESP32 phải bám theo QCC5125, nếu không thì phải resample.
-- Mixer cần bù trễ của giai đoạn 4.
+- Cần Mixer, đã có từ giai đoạn 4.
 
 | Hướng | Nghĩa là | Đổi lại |
 |---|---|---|

@@ -115,6 +115,9 @@ const ISF_PARAMS = {
     rms:       int(10, 30000, 'ms'), slew: int(10, 30000, 'ms'), lookahead: num(0, 10, 'ms'),
     override:  num(-96, 0, 'dB', { auto: true })
 };
+// An input of a mixer. The values are those of its wire in the graph; the ID is this plus the number of the input, from 0
+const MIX_PARAMS = { enabled: { ...flag(), id: 0x20 }, gain: { ...num(-60, 24, 'dB', { grid: 256 }), id: 0 }, invert: { ...flag(), id: 0x10 } };
+const MIX_INPUTS = Object.fromEntries(Array.from({ length: graphCore.MIX_INPUTS }, (_, i) => [`in${i + 1}`, MIX_PARAMS]));
 const FILTER_PARAM = { ...pick(['biquad', 'svf']), id: PARAM_FILTER_FORM };          // <group>.filter, see hasFilters()
 const ISF_PRESET_PARAMS = { threshold: num(-96, 0, 'dB', { grid: 256 }), pregain: num(-24, 24, 'dB', { grid: 256 }) };
 
@@ -130,7 +133,7 @@ const SYS_PARAMS = {
 
 // ─── Groups ──────────────────────────────────────────────────────────────────
 // kind: flat (SET_PARAM; a table in its table is a part with parameters of its own, <group>.k2.gain) | eq | lr (two EQs) | dyneq | drc |
-// isf | sys.  mod = module that receives the frames.
+// isf | mix (a mixer) | sys.  mod = module that receives the frames.
 // filters: a flat one that has some; all the other kinds do.
 
 const GROUPS = {
@@ -180,7 +183,7 @@ const isSpec = (s) => typeof s?.kind === 'string';
 /** What is behind a path in a group of kind flat: a parameter, a part of the block or nothing. */
 const flatSpec = (g, rest) => rest.reduce((at, k) => at && !isSpec(at) && Object.hasOwn(at, k) ? at[k] : undefined, g.params);
 
-const hasFilters = (g) => g.kind !== 'sys' && (g.kind !== 'flat' || !!g.filters);
+const hasFilters = (g) => g.kind !== 'sys' && g.kind !== 'mix' && (g.kind !== 'flat' || !!g.filters);
 
 // Groups with two EQs: the side in a path -> the side in the model
 const EQ_SIDES = { dyneq: { low: 'lo', high: 'hi' }, lr: { left: 'm', right: 'r' } };
@@ -352,6 +355,7 @@ function createCli(io, opts = {}) {
         for (const n of model.graph ? model.graph.nodes : []) {
             const t = graphCore.isAdded(n.id) && TYPE_GROUPS[n.kind];
             if (t) all[graphCore.nameOf(model.graph, n.id)] = { ...t, mod: n.id, added: true, title: `${t.title} ${n.num || ''}`.trim() };
+            if (n.kind === graphCore.KIND.MIXER) all[graphCore.nameOf(model.graph, n.id)] = { kind: 'mix', params: MIX_INPUTS, locked: true, mod: n.id, title: `Mixer ${n.num || ''}`.trim() };
         }
         return all;
     }
@@ -385,6 +389,19 @@ function createCli(io, opts = {}) {
         const { enabled, ...own } = spec;
         if (enabled && !flatValue(g, enabled)) return print(`${path}  off`);
         return print(`${path}  ` + Object.entries(own).map(([k, s]) => { const v = flatValue(g, s); return `${k}=${v === undefined ? '?' : fmtNum(v)}`; }).join(' '));
+    }
+
+    /** The wire on an input of a mixer, in2. */
+    const mixWire = (g, input) => graphCore.inputsOf(model.graph, g.mod).find(w => `in${w.pin + 1}` === input);
+    const mixValue = (w, key) => key === 'enabled' ? Number(!w.off) : w[key];
+
+    function showMix(g, name, rest) {
+        const spec = flatSpec(g, rest), w = mixWire(g, rest[0]), path = [name, ...rest].join('.');
+        if (!spec) fail(`unknown parameter ${path}`);
+        if (!w) fail(`nothing is connected to ${name}.${rest[0]}`);
+        if (isSpec(spec)) return print(`${path} = ${formatValue(spec, mixValue(w, rest[1]))}`);
+        const { enabled, ...own } = MIX_PARAMS;
+        print(`${path}  ${w.off ? 'off' : Object.entries(own).map(([k, s]) => `${k}=${formatValue(s, mixValue(w, k))}`).join('  ')}  from ${graphCore.nameOf(model.graph, w.src)}`);
     }
 
     const filterOf = (g) => model.flat[g.mod]?.[FILTER_PARAM.id];           // undefined: older firmware, or no filters
@@ -432,6 +449,8 @@ function createCli(io, opts = {}) {
         if (filterOf(g) !== undefined) print(`${name}.filter = ${formatValue(FILTER_PARAM, filterOf(g))}`);
         if (g.kind === 'flat') {
             for (const [k, spec] of Object.entries(g.params)) if (reported(g, spec)) showFlat(g, `${name}.${k}`, spec);
+        } else if (g.kind === 'mix') {
+            graphCore.inputsOf(model.graph, g.mod).forEach(w => showMix(g, name, [`in${w.pin + 1}`]));
         } else if (g.kind === 'eq') {
             showEq(name, eqOf(name, g, []).key, g.bands || NUM_BANDS);
         } else if (EQ_SIDES[g.kind]) {
@@ -535,6 +554,8 @@ function createCli(io, opts = {}) {
                 const spec = flatSpec(g, rest);
                 if (!spec) fail(`unknown parameter ${path}`);
                 showFlat(g, path.toLowerCase(), spec);
+            } else if (g.kind === 'mix') {
+                showMix(g, name, rest);
             } else if (g.kind === 'lr') {
                 fail(`${path}: use ${name}.left or ${name}.right`);
             } else if (g.kind === 'dyneq') {
@@ -558,7 +579,7 @@ function createCli(io, opts = {}) {
 
     /**
      * "set a.b 1" or "set a.b c=1 d=2 on" → [[fullPath, valueText], ...]
-     * A bare on/off after a prefix means <prefix>.enabled (EQ band, point of a curve) or <prefix>.enable (module).
+     * A bare on/off after a prefix means <prefix>.enabled (EQ band, point of a curve, input of a mixer) or <prefix>.enable (module).
      */
     function assignments(args) {
         if (!args.length) fail('usage: set <path> <value>   or   set <group> key=value key=value');
@@ -580,7 +601,7 @@ function createCli(io, opts = {}) {
             const i = a.indexOf('=');
             if (i < 0) {
                 if (!['on', 'off'].includes(a.toLowerCase())) fail(`"${a}": expected key=value`);
-                out.push([`${prefix}.${/\.[bk]\d+$/.test(prefix) ? 'enabled' : 'enable'}`, a]);
+                out.push([`${prefix}.${/\.([bk]|in)\d+$/.test(prefix) ? 'enabled' : 'enable'}`, a]);
             } else {
                 if (i === 0 || i === a.length - 1) fail(`"${a}": expected key=value`);
                 out.push([`${prefix}.${a.slice(0, i).toLowerCase()}`, a.slice(i + 1)]);
@@ -699,6 +720,14 @@ function createCli(io, opts = {}) {
                 const wire = spec.scale ? Math.round(v * spec.scale) : v;
                 (model.flat[g.mod] ||= {})[spec.id] = wire;
                 job(`p#${g.mod}#${spec.id}`, () => buildSetParam(g.mod, spec.id, wire));
+                changed.push([path, spec, v]);
+            } else if (g.kind === 'mix') {
+                if (rest.length === 1 && /^(on|off)$/i.test(value)) { rest = [...rest, 'enabled']; path = `${path}.enabled`; }          // set mix1.in2 off
+                const spec = flatSpec(g, rest), w = mixWire(g, rest[0]);
+                if (!isSpec(spec)) fail(`unknown parameter ${path} (help ${name})`);
+                if (!w) fail(`nothing is connected to ${name}.${rest[0]}`);
+                const v = parseValue(spec, value, path), id = spec.id + w.pin;
+                job(`p#${g.mod}#${id}`, () => buildSetParam(g.mod, id, v));
                 changed.push([path, spec, v]);
             } else if (g.kind === 'dyneq') {
                 const spec = DYNEQ_PARAMS[key];
@@ -874,6 +903,7 @@ function createCli(io, opts = {}) {
         if (rest.length === 1 && key === 'enable') return enabledOf(g);
         if (rest.length === 1 && key === 'filter') return filterOf(g);
         if (g.kind === 'flat') return flatValue(g, flatSpec(g, rest));
+        if (g.kind === 'mix') return mixValue(mixWire(g, rest[0]) ?? {}, rest[1]);
         const at = eqOf(name, g, rest);
         if (at) {
             const eq = model.eq[at.key], [what, field = 'enabled'] = at.rest;
@@ -922,6 +952,7 @@ function createCli(io, opts = {}) {
     async function graphCommand(args) {
         await refreshed();
         if (!model.graph) fail('this firmware has no effect graph (update the firmware)');
+        if (draft && graphCore.takeInputs(draft.graph, draft.base, model.graph)) draft.base = model.graph;           // no more than a mixer was set
         if (draft && !graphCore.same(draft.base, model.graph)) {
             draft = null;
             print('the graph on the device has changed: the draft was dropped', 'cli-dim');
@@ -1014,6 +1045,7 @@ function createCli(io, opts = {}) {
         'graph                             show the effect graph, and what its blocks need',
         'graph add <block> [before <block>]    e.g. graph add eq before drc    (it gets its own name, eq3, and starts switched off)',
         'graph move <block> before <block>     graph remove <block>     graph connect|cut <a> <b>',
+        'graph connect <block> <mixer>     to its next free input, or to one of them: mix1.in2    (graph add eq before mix1.in2, set mix1.in2 gain=-3 invert=on)',
         'graph name <block> [<text>]       what you call it    e.g. graph name eq3 Front speakers',
         'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
@@ -1043,6 +1075,7 @@ function createCli(io, opts = {}) {
         if (g.kind === 'flat') {
             table(name, Object.fromEntries(Object.entries(g.params).filter(([, s]) => isSpec(s))));
             if (g.params.k1) { table(`${name}.k1`, g.params.k1); table(`${name}.k2..k5`, g.params.k2); }
+        } else if (g.kind === 'mix') { table(`${name}.in1..in${graphCore.MIX_INPUTS}`, MIX_PARAMS);
         } else if (g.kind === 'eq') { print(`${name}.pregain   ${describe(EQ_PREGAIN)}`); table(`${name}.b1..b${g.bands || NUM_BANDS}`, EQ_BAND_PARAMS); }
         else if (EQ_SIDES[g.kind]) {
             const [a, b] = Object.keys(EQ_SIDES[g.kind]);
@@ -1162,7 +1195,8 @@ function createCli(io, opts = {}) {
             if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'name', 'apply', 'revert', 'factory'];
             else if (words.length > 3 && words[1] === 'name') list = [];
             else if (words.length === 4 && /^(add|move)$/.test(words[1])) list = ['before'];
-            else list = !g ? [] : words.length === 3 && words[1] === 'add' ? graphCore.addNames(g) : graphCore.blockNames(g);
+            else list = !g ? [] : words.length === 3 && words[1] === 'add' ? graphCore.addNames(g) : /^(remove|name)$/.test(words[1]) ? graphCore.blockNames(g)
+                      : g.nodes.flatMap(n => [graphCore.nameOf(g, n.id), ...(n.kind === graphCore.KIND.MIXER ? graphCore.inputsOf(g, n.id).map(w => graphCore.inputName(g, w)) : [])]);
         } else {
             list = [];
             for (const [name, g] of Object.entries(allGroups())) {
@@ -1170,6 +1204,7 @@ function createCli(io, opts = {}) {
                 const add = (o, at = name) => Object.entries(o).forEach(([k, s]) => { list.push(`${at}.${k}`); if (!isSpec(s)) add(s, `${at}.${k}`); });
                 const addEq = (at) => { list.push(`${at}.pregain`); for (let i = 1; i <= (g.bands || NUM_BANDS); i++) list.push(`${at}.b${i}`); };
                 if (g.kind === 'flat') add(g.params);
+                else if (g.kind === 'mix') graphCore.inputsOf(model.graph, g.mod).forEach(w => { list.push(`${name}.in${w.pin + 1}`); add(MIX_PARAMS, `${name}.in${w.pin + 1}`); });
                 else if (g.kind === 'eq') addEq(name);
                 else if (EQ_SIDES[g.kind]) { if (g.kind === 'dyneq') add(DYNEQ_PARAMS); Object.keys(EQ_SIDES[g.kind]).forEach(side => addEq(`${name}.${side}`)); }
                 else if (g.kind === 'drc') { add(DRC_PARAMS); ['full', 'low', 'mid', 'high'].forEach(b => add(DRC_BAND_PARAMS, `${name}.${b}`)); }
@@ -1186,7 +1221,7 @@ function createCli(io, opts = {}) {
 }
 
 return { createCli, tables: { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS,
-                              FILTER_PARAM, hasFilters, NUM_BANDS, NUM_PRESETS, DUMP_FRAMES, flag } };
+                              MIX_PARAMS, FILTER_PARAM, hasFilters, NUM_BANDS, NUM_PRESETS, DUMP_FRAMES, flag } };
 })();
 
 export const createCli = cliModule.createCli;

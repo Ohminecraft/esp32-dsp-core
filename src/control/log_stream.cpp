@@ -36,16 +36,20 @@ static void profLine(const char* fmt, ...) {
     if (n > 0) logPush(b, ((size_t)n < sizeof(b)) ? (size_t)n : sizeof(b) - 1);
 }
 
-/** `num`: the 3 of "EQ 3", 0 = none. */
-static void profModule(const char* tag, DspModule& m, float budget, uint32_t frameLen, int num = 0) {
+/** `num`: the 3 of "EQ 3", 0 = none. `input`: of a mixer, 0 = none. */
+static void profModule(const char* tag, DspModule& m, float budget, uint32_t frameLen, int num = 0, int input = 0) {
     const uint32_t n = m.profN, sum = m.profSum, mx = m.profMax;
     m.profN = 0; m.profSum = 0; m.profMax = 0;       // the audio task may add in between: one sample of error
     if (n == 0 || frameLen == 0) return;
     const float avg = (float)sum / (float)n;
     char name[24];
-    snprintf(name, sizeof(name), num ? "%s %d" : "%s", m.getName(), num);
+    snprintf(name, sizeof(name), input ? "%s %d input %d" : num ? "%s %d" : "%s", m.getName(), num, input);
     profLine("[PROF] %-4s %-18.18s 0x%02X  avg %5.1f%%  max %5.1f%%  %5.0f cyc/smp\n", tag, name, m.getModuleId(),
              100.0f * avg / budget, 100.0f * (float)mx / budget, avg / (float)frameLen);
+}
+
+static const char* profTag(bool sub, bool two, bool core0) {
+    return !two ? " -" : core0 ? (sub ? "sc0" : " c0") : (sub ? "sc1" : " c1");
 }
 
 /** The blocks of one lane; the first `core0` of them run on core 0. */
@@ -54,8 +58,21 @@ static void profLane(DspPipeline& pl, bool sub, bool two, size_t core0, float bu
     const size_t n = pl.getLane(sub, m);
     for (size_t i = 0; i < n; i++) {
         const GraphNode* node = pl.getGraph() ? graphFindNode(*pl.getGraph(), m[i]->getModuleId()) : nullptr;
-        const char* tag = !two ? " -" : i < core0 ? (sub ? "sc0" : " c0") : (sub ? "sc1" : " c1");
-        profModule(tag, *m[i], budget, frameLen, node ? node->num : 0);
+        profModule(profTag(sub, two, i < core0), *m[i], budget, frameLen, node ? node->num : 0);
+    }
+}
+
+/** The inputs of the mixers. They are in no lane: the split puts them on the core where the sound is needed. */
+static void profMixers(DspPipeline& pl, bool two, size_t mainK, size_t subK, float budget, uint32_t frameLen) {
+    const GraphProgram& p = pl.getProgram();
+    graphClampCut(p, mainK, subK);
+    const uint64_t core0 = p.cutMain[mainK] | p.cutSub[subK];
+    for (size_t i = 0; i < p.nSteps; i++) {
+        const GraphStep& s = p.step[i];
+        if (s.op != GRAPH_OP_GAIN && s.op != GRAPH_OP_ADD) continue;
+        const uint64_t   bit  = (uint64_t)1 << i;
+        const GraphNode* node = pl.getGraph() ? graphFindNode(*pl.getGraph(), s.block) : nullptr;
+        profModule(profTag(!(p.mainMask & bit), two, core0 & bit), *s.m, budget, frameLen, node ? node->num : 0, s.pin + 1);
     }
 }
 
@@ -84,9 +101,8 @@ static void profReport(DspPipeline& pl, uint32_t fs) {
 #ifdef USING_SUB_OUT
     profModule("sub", pl.profSubTotal(), budget, frameLen);      // one-core path only (empty when split)
     profLane(pl, true, two, subK, budget, frameLen);
-#else
-    (void)subK;
 #endif
+    profMixers(pl, two, mainK, subK, budget, frameLen);
 }
 
 void logStreamPoll(UartProtocol& uart, DspPipeline& pipeline, uint32_t sampleRate) {

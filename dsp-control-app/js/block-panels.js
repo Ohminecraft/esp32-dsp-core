@@ -2,6 +2,7 @@
  * @file block-panels.js
  * @brief Settings panel of one block, by its type: the same for built-in and added blocks.
  *
+ * blockPanels.mixer(body, inputs, get, set) is the panel of a mixer, which has no settings but those of its wires.
  * blockPanels.build(body, ctx) fills `body` and returns { meter(frame), poll, destroy() }.
  *   ctx.id, ctx.type    block ID and graphCore.TYPE.*
  *   ctx.model           what the device reported (block-model.js); changes are written into it and sent at once
@@ -19,6 +20,7 @@ import { DRCGraph } from './drc-graph.js';
 import { compGraph } from './comp-graph.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
+import { cliTables } from './cli-core.js';
 import { stretch } from './stretch.js';
 import {
     CMD, MODULE, PARAM_FILTER_FORM, buildFrame, buildSetParam, buildSetEqBand, buildSetDynEqBand, buildSetDynEqThresholds, buildGetModuleMeter, buildSetLookahead,
@@ -109,8 +111,10 @@ function toggle(parent, label, get, set) {
     el(row, 'span', 'param-label', label);
     const c = el(row, 'input', 'acc-toggle');
     c.type = 'checkbox';
-    c.checked = get();
+    const paint = () => { c.checked = get(); };
+    paint();
     c.addEventListener('change', () => set(c.checked));
+    return paint;
 }
 
 function select(parent, label, names, get, set) {
@@ -602,6 +606,22 @@ function isfPanel(body, ctx) {
     };
 }
 
+// ─── Mixer ───────────────────────────────────────────────────────────────────
+
+/** inputs: [{ pin, name of what feeds it }]. get(pin): its wire in the graph. set(pin, { gain } | { invert } | { off }) */
+function mixer(body, inputs, get, set) {
+    const { min, max } = cliTables.MIX_PARAMS.gain, paints = [];
+    if (!inputs.length) el(body, 'p', 'hint', 'No input connected');
+    for (const { pin, name } of inputs) {
+        const part = el(body, 'section', 'mix-input'), of = (what) => () => get(pin)?.[what];
+        el(part, 'h3', '', `Input ${pin + 1}: ${name}`);
+        paints.push(toggle(part, 'On', () => !of('off')(), (on) => set(pin, { off: on ? 0 : 1 })),
+                    slider(part, [0, 'Gain', min, max, 0.1, 'dB'], of('gain'), (v) => set(pin, { gain: Math.round(v * 256) / 256 })),
+                    toggle(part, 'Phase invert', () => !!of('invert')(), (on) => set(pin, { invert: on ? 1 : 0 })));
+    }
+    return { refresh: () => paints.forEach(paint => paint()) };
+}
+
 // ─── Entry ───────────────────────────────────────────────────────────────────
 
 function panelOf(body, ctx) {
@@ -658,5 +678,5 @@ function build(body, ctx) {
     };
 }
 
-return { build };
+return { build, mixer };
 })();
