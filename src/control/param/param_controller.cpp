@@ -14,6 +14,7 @@
 #include "../bt_at.h"
 #include "../bt_link.h"
 #include "../log_stream.h"
+#include "../panel.h"
 #include "../sys_cmd.h"
 #include "../system_control.h"
 #include "../../effects/dsp_blocks.h"
@@ -125,6 +126,9 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             dispatchQueued(cmd);
             break;
         case CMD_SET_PARAM:
+#ifdef HAS_PANEL
+            if (cmd.moduleId == MODULE_ID_SUB_GAIN && cmd.dataLen && cmd.data[0] == 0) g_panel.forgetSub();
+#endif
             dispatchQueued(cmd);
             break;
         case CMD_SET_EQ_BAND:
@@ -197,6 +201,8 @@ void ParamController::handleCommand(const UartCommand& cmd) {
                 MainMenuParam menu = { 32, 50, 50, 50 };
                 _presetMgr->loadMainMenuParam(&menu);
                 bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline, &applyMainMenuParam, &menu);
+#elif defined(HAS_PANEL)
+                bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline, &Panel::overlay, &g_panel);
 #else
                 bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline);
 #endif
@@ -218,8 +224,20 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             const uint8_t key = cmd.data[0];
             const float   v   = cmd.dataLen >= 5 ? extractFloat(&cmd.data[1]) : NAN;
             const bool battery = key >= SYS_KEY_BATT_CELLS && key <= SYS_KEY_BATT_SHUNT;
+#ifdef HAS_PANEL
+            if (key >= SYS_KEY_ENC_TURN && key <= SYS_KEY_TONE_DB) {
+                _uart->sendAck(MODULE_ID_SYSTEM, cmd.dataLen >= 5 && g_panel.set(key, v) ? 0 : 1);
+                reportSystem();
+                break;
+            }
+#endif
             const bool ok = cmd.dataLen >= 5 && (battery ? setBattery(key, v) : g_system.set(key, v));
-            if (ok && key == SYS_KEY_DEFAULTS) g_btLink.defaults();
+            if (ok && key == SYS_KEY_DEFAULTS) {
+                g_btLink.defaults();
+#ifdef HAS_PANEL
+                g_panel.defaults();
+#endif
+            }
             _uart->sendAck(MODULE_ID_SYSTEM, ok ? 0 : 1);
             reportSystem();
             break;
@@ -227,10 +245,15 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_SYS_GET:
             reportSystem();
             break;
-        case CMD_SYS_TEXT_SET:
-            _uart->sendAck(MODULE_ID_SYSTEM, cmd.dataLen >= 2 && hasBtLink() && g_btLink.setText(cmd.data[0], &cmd.data[1], cmd.dataLen - 1) ? 0 : 1);
+        case CMD_SYS_TEXT_SET: {
+            bool ok = cmd.dataLen >= 2 && hasBtLink() && g_btLink.setText(cmd.data[0], &cmd.data[1], cmd.dataLen - 1);
+#ifdef HAS_PANEL
+            ok = ok || (cmd.dataLen >= 2 && g_panel.setText(cmd.data[0], &cmd.data[1], cmd.dataLen - 1));
+#endif
+            _uart->sendAck(MODULE_ID_SYSTEM, ok ? 0 : 1);
             reportSystem();
             break;
+        }
 
         // ── Sounds for switching on and off (`sound` in the CLI of the app) ──
         case CMD_SOUND:
@@ -554,7 +577,7 @@ void ParamController::sendBlock(uint8_t id) {
     if (!m) return;
     switch (m->getBlockType()) {
         case BLOCK_VOLUME: {
-            if (id == MODULE_ID_MMPARAM_GAIN) break;                    // belongs to the TFT menu
+            if (id == MODULE_ID_MMPARAM_GAIN) break;                    // belongs to the TFT menu or the encoder
             const VolumeControl& v = static_cast<const VolumeControl&>(*m);
             sendParam(id, 0, (float)v.getGainDb() / 256.0f);
             sendParam(id, 1, v.isMuted());
@@ -617,6 +640,7 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 3, (float)b.getHarmonics());
             sendParam(id, 4, (float)b.getCrossover());
             sendParam(id, 5, (float)b.getBalance());
+            sendParam(id, 6, b.getLookahead());
             break;
         }
         case BLOCK_DC_BLOCKER:
@@ -763,6 +787,18 @@ void ParamController::sendMeter(uint8_t id) {
 // ─────────────────────────────────────────────────────────────────────────────
 // handleGetAllState — send full DSP state snapshot to UI
 // ─────────────────────────────────────────────────────────────────────────────
+
+void ParamController::tellBlock(uint8_t id) {
+    _uart->startBatch();
+    sendBlock(id);
+    _uart->endBatch();
+}
+
+void ParamController::tellState() {
+    UartCommand c = {};
+    c.cmd = CMD_GET_ALL_STATE;
+    handleGetAllState(c);
+}
 
 void ParamController::handleGetAllState(const UartCommand& cmd) {
     // Report what the modules really hold: wait until queued changes were applied,
@@ -1063,6 +1099,7 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
                 case 3: b.setHarmonics(iValue); break; // %
                 case 4: b.setCrossover(iValue); break; // Hz
                 case 5: b.setBalance(iValue);   break; // %
+                case 6: b.setLookahead(fValue); break; // ms
             }
             break;
         }
@@ -1414,6 +1451,9 @@ bool ParamController::hasBtLink() const {
 void ParamController::reportSystem() {
     g_system.report(*_uart);
     if (hasBtLink()) g_btLink.report(*_uart);
+#ifdef HAS_PANEL
+    g_panel.report(*_uart);
+#endif
     if (!_batteryMgr || !_batteryMgr->isPresent()) return;
     const BatteryConfig cfg = _batteryMgr->config();
     const float values[] = { (float)cfg.cellS, (float)cfg.cellMah, (float)cfg.shuntMOhm };      // in the order of the keys

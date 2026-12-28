@@ -29,6 +29,7 @@ if [ "$(cat "$B/ref.id" 2>/dev/null)" != "$REF" ]; then
 fi
 
 # ── Firmware as objects: effects and commands, for <ref|new>_<sub|nosub>. nosub = config.h without USING_SUB_OUT ──
+# Encoder and potentiometers in config.h are what the board has; the tests that need them say so with -D
 tree() { if [ "${1%%_*}" = ref ]; then echo "$B/ref"; else echo "$ROOT"; fi; }
 compile() {   # <dir> <source> [more flags]
     local d="$1" src="$2"; shift 2
@@ -39,6 +40,7 @@ objects() {   # <dir>
     local d="$1" t f; t=$(tree "$d")
     if [ -f "$B/$d/stamp" ] && [ -z "$(find "$t/include" "$t/src" stub -newer "$B/$d/stamp" ! -name embedded_ui.h -type f 2>/dev/null | head -1)" ]; then return; fi
     rm -rf "${B:?}/$d" && mkdir -p "$B/$d/inc" && cp -r "$t"/include/*.h "$t/include/assets" "$B/$d/inc/"
+    sed -i -E 's/^#define USING_(ENCODER|TONE_POTS)\b/\/\/&/' "$B/$d/inc/config.h"
     if [ "${d#*_}" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$B/$d/inc/config.h"; fi
     for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp "$t"/src/control/bt_link.cpp; do
         [ -f "$f" ] && job compile "$d" "$f"
@@ -87,6 +89,10 @@ wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
 # shellcheck disable=SC2046
 wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
+panel_src="$fw/control/panel.cpp $fw/control/display/encoder.cpp $(echo "$fw"/control/param/p*.cpp) $fw/control/graph_control.cpp $fw/control/bt_link.cpp"
+# shellcheck disable=SC2046,SC2086
+{ wanted panel  && job link new_sub panel $fake -DUSING_ENCODER -DUSING_AT_COMMAND_FOR_BT test_panel.cpp "$fw/control/system_control.cpp" $panel_src $(effects new_sub)
+  wanted panel  && job link new_nosub panel_pots $fake -DUSING_ENCODER -DUSING_TONE_POTS test_panel.cpp "$fw/control/system_control.cpp" $panel_src $(effects new_nosub); }
 # shellcheck disable=SC2046
 wanted bt       && job link new_sub bt $fake -DREAL_SOUNDS -DREAL_BT -DUSING_AT_COMMAND_FOR_BT test_bt.cpp "$fw/audio/sound_player.cpp" "$fw/control/bt_at.cpp" "$fw/control/bt_link.cpp" $(control new_sub | grep -v bt_link) $(effects new_sub)
 for v in sub nosub; do
@@ -109,7 +115,7 @@ for v in sub nosub; do
     }
 done
 # shellcheck disable=SC2046
-{ wanted cli || wanted schematic || wanted schem_file; } && job link new_sub device -DREAL_SOUNDS cli_device.cpp "$fw/audio/sound_player.cpp" "$fw/control/display/battery_monitor.cpp" $(control new_sub) $(effects new_sub)
+{ wanted cli || wanted schematic || wanted schem_file; } && job link new_sub device -DREAL_SOUNDS -DUSING_ENCODER cli_device.cpp "$fw/audio/sound_player.cpp" "$fw/control/display/battery_monitor.cpp" $panel_src $(effects new_sub)
 wait
 [ -f "$B/failed" ] && { echo "FAIL  build"; exit 1; }
 
@@ -144,9 +150,10 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder battery latch sound bt; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder panel battery latch sound bt; do wanted $t && start $t "$B/$t.exe"; done
 wanted loudness && for p in use 44100 48000 96000; do start loudness_$p "$B/loudness.exe" $p; done
 for t in audio_io swap; do wanted $t && start ${t}_mono "$B/${t}_mono.exe"; done      # sub output with one channel (classic ESP32)
+wanted panel && start panel_pots "$B/panel_pots.exe"
 wanted audio_io && start audio_io_nosub "$B/audio_io_nosub.exe"
 for v in sub nosub; do
     for t in blocks prof swap control control_tft display; do wanted $t && start ${t}_$v "$B/${t}_$v.exe"; done

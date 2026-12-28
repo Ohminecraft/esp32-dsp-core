@@ -45,7 +45,7 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 - **Noise right after power-on:** put 10 kΩ between DIN of each DAC and GND. The source may give a clock before the ESP32 drives the data line, and the DAC then plays what the open line picks up. If the mute output goes to XSMT, 10 kΩ from XSMT to GND keeps the DAC muted until the ESP32 runs.
 
 <a name="second-input"></a>
-**Second input** (optional, ESP32-S3): an ADC such as a PCM1808, for a line input. For now the device only reads it and shows its level, it is not in the sound yet.
+**Second input** (optional, ESP32-S3): an ADC such as a PCM1808, for a line input. In the app it is the block [AUX IN](./usage-guide.md#aux-in).
 
 | PCM1808 | To |
 |---|---|
@@ -58,7 +58,20 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 - MCLK of the source has to be 256, 384 or 512 times the sample rate, at every rate: with 256 that is 11.2896 MHz at 44.1 kHz, 12.288 MHz at 48 kHz and 24.576 MHz at 96 kHz. If it stays the same when the rate changes, the PCM1808 does not work at all rates.
 - The input takes at most 3 V peak to peak, about 1 V RMS. A source with 2 V RMS needs a voltage divider.
 - An ADC that makes its system clock from BCK, such as a PCM1861, needs no MCLK.
-- To check it without an ADC, connect GPIO 16 to GPIO 7. Play music and type `sys` twice in the CLI tab: `sys.aux_level` and `sys.input_level` show about the same.
+- The ADC runs on the clock of the first source. Without power or clock there, the second input is silent as well, and when the first source changes its sample rate, both stop for some seconds.
+- To check it without an ADC, connect GPIO 16 to GPIO 7 and put [AUX IN](./usage-guide.md#aux-in) into the drawing. Play music and type `sys` twice in the CLI tab: `sys.aux_level` and `sys.input_level` show about the same.
+
+<a name="encoder-and-potentiometers"></a>
+**Encoder and potentiometers without a display** (optional): define `USING_ENCODER`, `USING_TONE_POTS` or both in `config.h`. What the encoder does: [Encoder without a display](./usage-guide.md#encoder).
+
+| Signal | ESP32-S3 | ESP32 |
+|---|---|---|
+| Encoder A (CLK), B (DT) | 1, 2 | 18, 23 |
+| Button of the encoder (SW), low = pressed | 13 | 4 |
+| Wiper of bass / mid / treble | 9 / 10 / 3 | 32 / 34 / 36 |
+
+- A KY-040 gets 3.3 V, not 5 V. If one click of the knob counts as two or only every second one counts, change between `ENCODER_EC11_BLACKPCB` and `ENCODER_EC11_BLUEPCB` in `config.h`. If it turns the wrong way, swap A and B.
+- Potentiometers: 10 kΩ linear (B10K), ends to 3.3 V and GND, and 100 nF from each wiper to GND next to the ESP32. The pin of one that is not there has to be -1 in `pin_config.h`: an open pin reads anything.
 
 <a name="power-latch"></a>
 **Power latch** (optional), so that a button switches the device on and off:
@@ -115,19 +128,30 @@ Without `USE_BUILTIN_SERIAL` the control port is a UART for a USB-to-serial adap
 
 The [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases) contain ready files for both chips. One file is enough. Its name says which:
 
-| File | Board | USB | Battery monitor | WiFi | TFT |
-|---|---|---|---|---|---|
-| `esp32s3_full` | ESP32-S3 N16R8 | yes | yes | yes | yes |
-| `esp32s3_serial` | ESP32-S3 N16R8 | yes | yes | | |
-| `esp32_full` | ESP32, 4 MB flash | yes | yes | yes | |
-| `esp32_serial` | ESP32, 4 MB flash | yes | yes | | |
+| File | Board | USB | Battery monitor | WiFi | TFT | [Encoder](./usage-guide.md#encoder) without TFT | Tone potentiometers |
+|---|---|---|---|---|---|---|---|
+| `esp32s3_full` | ESP32-S3 N16R8 | yes | yes | yes | yes | | |
+| `esp32s3_encoder` | ESP32-S3 N16R8 | yes | yes | yes | | yes | |
+| `esp32s3_pots` | ESP32-S3 N16R8 | yes | yes | yes | | yes | yes |
+| `esp32s3_serial` | ESP32-S3 N16R8 | yes | yes | | | | |
+| `esp32s3_serial_encoder` | ESP32-S3 N16R8 | yes | yes | | | yes | |
+| `esp32s3_serial_pots` | ESP32-S3 N16R8 | yes | yes | | | yes | yes |
+| `esp32_full` | ESP32, 4 MB flash | yes | yes | yes | | | |
+| `esp32_encoder` | ESP32, 4 MB flash | yes | yes | yes | | yes | |
+| `esp32_pots` | ESP32, 4 MB flash | yes | yes | yes | | yes | yes |
+| `esp32_serial` | ESP32, 4 MB flash | yes | yes | | | | |
+| `esp32_serial_encoder` | ESP32, 4 MB flash | yes | yes | | | yes | |
+| `esp32_serial_pots` | ESP32, 4 MB flash | yes | yes | | | yes | yes |
 
 | Ending | Address | When |
 |---|---|---|
 | `_install.bin` | `0x0` | the first time, and on an ESP32 that has v1.5 or older. WiFi and system settings go back to factory values. Presets stay, except on an ESP32 that had v1.5 or older |
 | `_update.bin` | `0x10000` | newer firmware on a device that has this one already. Everything stays |
 
-- The app connects over USB with all of them. In the `full` files WiFi is off at first: turn it on with `wifi on` in the CLI tab or in the TFT menu.
+The partitions of the ESP32-S3 have changed. On a device with a 2.0 from up to 2026-12-28 use `_install.bin` once, or your [sounds](./usage-guide.md#sounds) are gone and cannot be stored. After that, load them again. The presets stay.
+
+- The app connects over USB with all of them. WiFi is off at first: turn it on with `wifi on` in the CLI tab, in the TFT menu, or by holding the button of the encoder for 5 seconds.
+- The files with `pots` need all three potentiometers, see [Wiring](#encoder-and-potentiometers): a pin with nothing on it reads anything. The files with `encoder` or `pots` are for a KY-040.
 - The battery monitor is an INA226: SDA 41 and SCL 42 on the ESP32-S3, SDA 21 and SCL 19 on the ESP32. The app shows the battery, a TFT is not needed.
 - **Set the number of cells first**: `set sys.batt_cells 3` in the CLI tab, also `sys.batt_mah` and `sys.batt_shunt`. A new device expects 5 cells. After a minute below 3.6 V per cell it shuts down.
 - The files also run without a TFT, encoder or INA226.
@@ -226,7 +250,7 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 - **Rè ngay khi cấp điện:** gắn điện trở 10 kΩ giữa DIN của mỗi DAC và GND. Nguồn phát có thể tạo clock trước khi ESP32 điều khiển chân data, lúc đó DAC phát ra nhiễu mà chân thả nổi thu được. Nếu ngõ mute nối vào XSMT, điện trở 10 kΩ từ XSMT xuống GND giữ DAC im cho tới khi ESP32 chạy.
 
 <a name="ngo-vao-thu-hai"></a>
-**Ngõ vào thứ hai** (tuỳ chọn, ESP32-S3): một ADC như PCM1808, dùng cho ngõ line in. Hiện thiết bị mới chỉ đọc và hiện mức tín hiệu, chưa đưa vào âm thanh.
+**Ngõ vào thứ hai** (tuỳ chọn, ESP32-S3): một ADC như PCM1808, dùng cho ngõ line in. Trong app nó là khối [AUX IN](./usage-guide.md#khoi-aux-in).
 
 | PCM1808 | Nối tới |
 |---|---|
@@ -239,7 +263,20 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 - MCLK của nguồn phát phải bằng 256, 384 hoặc 512 lần tần số lấy mẫu, ở mọi tần số: với 256 là 11.2896 MHz ở 44.1 kHz, 12.288 MHz ở 48 kHz và 24.576 MHz ở 96 kHz. Nếu MCLK đứng yên khi đổi tần số thì PCM1808 không chạy được ở mọi tần số.
 - Ngõ vào chịu tối đa 3 V đỉnh-đỉnh, khoảng 1 V RMS. Nguồn 2 V RMS cần cầu chia áp.
 - ADC tự tạo clock hệ thống từ BCK, như PCM1861, thì không cần MCLK.
-- Để thử khi chưa có ADC, nối GPIO 16 với GPIO 7. Phát nhạc rồi gõ `sys` hai lần trong tab CLI: `sys.aux_level` và `sys.input_level` phải gần bằng nhau.
+- ADC chạy theo clock của nguồn thứ nhất. Nguồn đó mất điện hoặc mất clock thì ngõ vào thứ hai cũng im, và khi nguồn đó đổi tần số lấy mẫu thì cả hai ngừng vài giây.
+- Để thử khi chưa có ADC, nối GPIO 16 với GPIO 7 và đưa [AUX IN](./usage-guide.md#khoi-aux-in) vào hình. Phát nhạc rồi gõ `sys` hai lần trong tab CLI: `sys.aux_level` và `sys.input_level` phải gần bằng nhau.
+
+<a name="num-xoay-va-chiet-ap"></a>
+**Núm xoay và chiết áp, không cần màn hình** (tuỳ chọn): bật `USING_ENCODER`, `USING_TONE_POTS` hoặc cả hai trong `config.h`. Núm xoay làm được gì: [Núm xoay không cần màn hình](./usage-guide.md#num-xoay).
+
+| Tín hiệu | ESP32-S3 | ESP32 |
+|---|---|---|
+| Encoder A (CLK), B (DT) | 1, 2 | 18, 23 |
+| Nút của encoder (SW), mức thấp = đang nhấn | 13 | 4 |
+| Chân giữa của chiết áp bass / mid / treble | 9 / 10 / 3 | 32 / 34 / 36 |
+
+- KY-040 cấp nguồn 3.3 V, không phải 5 V. Nếu vặn một nấc mà nhảy hai, hoặc hai nấc mới nhảy một, đổi giữa `ENCODER_EC11_BLACKPCB` và `ENCODER_EC11_BLUEPCB` trong `config.h`. Nếu ngược chiều thì đổi chỗ A và B.
+- Chiết áp: loại 10 kΩ tuyến tính (B10K), hai đầu nối 3.3 V và GND, thêm tụ 100 nF từ chân giữa xuống GND, đặt gần ESP32. Chiết áp nào không gắn thì đặt chân của nó là -1 trong `pin_config.h`, vì chân thả nổi đọc ra giá trị bất kỳ.
 
 <a name="mach-chot-nguon"></a>
 **Mạch chốt nguồn** (tuỳ chọn), để bật và tắt thiết bị bằng một nút:
@@ -296,17 +333,29 @@ Nếu bỏ `USE_BUILTIN_SERIAL` thì cổng điều khiển là UART dành cho m
 
 [Trang release](https://github.com/Ohminecraft/esp32-dsp-core/releases) có sẵn file cho cả hai chip. Chỉ cần nạp một file, chọn theo tên:
 
-| File | Board | USB | Đo pin | WiFi | TFT |
-|---|---|---|---|---|---|
-| `esp32s3_full` | ESP32-S3 N16R8 | có | có | có | có |
-| `esp32s3_serial` | ESP32-S3 N16R8 | có | có | | |
-| `esp32_full` | ESP32, flash 4 MB | có | có | có | |
-| `esp32_serial` | ESP32, flash 4 MB | có | có | | |
+| File | Board | USB | Đo pin | WiFi | TFT | [Núm xoay](./usage-guide.md#num-xoay) không cần TFT | Chiết áp bass, mid, treble |
+|---|---|---|---|---|---|---|---|
+| `esp32s3_full` | ESP32-S3 N16R8 | có | có | có | có | | |
+| `esp32s3_encoder` | ESP32-S3 N16R8 | có | có | có | | có | |
+| `esp32s3_pots` | ESP32-S3 N16R8 | có | có | có | | có | có |
+| `esp32s3_serial` | ESP32-S3 N16R8 | có | có | | | | |
+| `esp32s3_serial_encoder` | ESP32-S3 N16R8 | có | có | | | có | |
+| `esp32s3_serial_pots` | ESP32-S3 N16R8 | có | có | | | có | có |
+| `esp32_full` | ESP32, flash 4 MB | có | có | có | | | |
+| `esp32_encoder` | ESP32, flash 4 MB | có | có | có | | có | |
+| `esp32_pots` | ESP32, flash 4 MB | có | có | có | | có | có |
+| `esp32_serial` | ESP32, flash 4 MB | có | có | | | | |
+| `esp32_serial_encoder` | ESP32, flash 4 MB | có | có | | | có | |
+| `esp32_serial_pots` | ESP32, flash 4 MB | có | có | | | có | có |
 
 | Đuôi | Địa chỉ | Khi nào |
 |---|---|---|
 | `_install.bin` | `0x0` | lần đầu, và cho ESP32 đang chạy v1.5 trở về trước. WiFi và cài đặt hệ thống về mặc định. Preset còn nguyên, trừ ESP32 đang chạy v1.5 trở về trước |
 | `_update.bin` | `0x10000` | cập nhật cho thiết bị đã có firmware này. Mọi thứ còn nguyên |
+
+Partition của ESP32-S3 đã thay đổi. Máy đang chạy bản 2.0 phát hành đến hết ngày 2026-12-28 thì nạp `_install.bin` một lần, nếu không sẽ mất [các âm báo](./usage-guide.md#am-bat-tat) và không lưu lại được. Sau đó nạp lại các âm này. Preset còn nguyên.
+
+Các bản có `pots` cần nối đủ cả ba chiết áp, xem [Nối dây](#num-xoay-va-chiet-ap): chân bỏ trống sẽ đọc giá trị lung tung. Các bản có `encoder` hoặc `pots` dùng cho núm xoay KY-040.
 
 ```bash
 pip install esptool

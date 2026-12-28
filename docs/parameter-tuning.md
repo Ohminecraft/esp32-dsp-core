@@ -217,6 +217,7 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 | Harmonic content | `harmonics` | 0 to 100 % | 100 |
 | Crossover | `xover` | 40 to 500 Hz | 200 |
 | Mixing balance | `balance` | 0 to 100 % | 50 |
+| Lookahead | `lookahead` | 0 to 5 ms | 0 |
 
 - Crossover: about the lowest frequency the speaker plays well. It splits the sound into bass and the rest, 18 dB per octave.
 - High-pass corner: the lowest frequency the speaker can still move. Below it the bass falls steeply, whatever the other settings are.
@@ -224,6 +225,7 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - Effect strength: up to which level the bass gets the full boost, about 16 dB with the factory corners. At 50 % that is bass up to -47 dBFS, and every 10 % more add 13 dB. Above that level it gets 1 dB less for every 2 dB. From about 87 % on the boost is always complete.
 - Harmonic content: 0 % raises the note itself, 100 % only its 2nd harmonic, one octave higher. The ear completes the low note, and the speaker is spared. In between, both.
 - Mixing balance: 50 % leaves both parts as they are. Towards 100 % the bass gets up to twice as loud and the rest disappears, towards 0 % it is the other way round.
+- Lookahead: with it a sudden loud bass is not raised as much as the quiet passage in front of it was. The boost goes down before the note is there; at 0 that takes about 100 ms, in which the note booms. 2 ms are enough, 5 ms do no harm. A beat has less bass energy with it, which more strength brings back.
 - With strength 0 % there is less bass than without the block, since the corners still apply. To compare, switch the block off.
 - However low the volume is, the bass is raised, down to -90 dBFS on average. Below that it counts as silence, so that noise is not raised. The hidden parameter `gate` moves this limit. What is raised never goes above full scale.
 - After the volume has been turned down, the harmonics come back slowly: about 7 seconds down to -54 dBFS, below that about 1 second for every 2 dB. The hidden parameter `rise` changes that.
@@ -439,6 +441,7 @@ Chỉ có dạng khối thêm vào (`bassenh1`). Cho loa nhỏ nhiều bass và 
 - Effect strength: bass to đến mức nào thì vẫn được nâng đủ, khoảng 16 dB với hai góc xuất xưởng. Ở 50 % là bass đến -47 dBFS, cứ thêm 10 % thì mức này cao thêm 13 dB. To hơn mức đó thì cứ 2 dB lại nâng ít đi 1 dB. Từ khoảng 87 % trở lên lúc nào cũng nâng đủ.
 - Harmonic content: 0 % nâng chính nốt bass, 100 % chỉ còn hài bậc 2, cao hơn một octave. Tai tự nhận ra nốt thấp, còn loa đỡ phải phát nó. Ở giữa là có cả hai.
 - Mixing balance: 50 % giữ nguyên cả hai phần. Về phía 100 % thì bass to dần đến gấp đôi và phần còn lại mất dần, về phía 0 % thì ngược lại.
+- Lookahead (`lookahead`): 0 đến 5 ms, xuất xưởng 0. Khi bật, bass lớn vào đột ngột không còn bị nâng nhiều như đoạn nhỏ ngay trước nó: mức nâng hạ xuống trước khi nốt đó tới. Để 0 thì mất khoảng 100 ms mới hạ xong, trong lúc đó nốt bị ù. 2 ms là đủ, 5 ms cũng không hại gì. Nhạc có nhịp trống sẽ ít năng lượng bass hơn, tăng Effect strength để bù.
 - Ở strength 0 % thì bass ít hơn lúc không có khối, vì hai tần số góc vẫn có tác dụng. Muốn so sánh thì tắt khối.
 - Mở nhỏ đến đâu bass vẫn được nâng, cho tới mức trung bình -90 dBFS. Dưới mức đó coi như im lặng, để không nâng tiếng ồn. Thông số ẩn `gate` dời giới hạn này. Phần được nâng không bao giờ vượt full scale.
 - Sau khi vặn nhỏ, hài âm trở lại từ từ: khoảng 7 giây cho tới mức -54 dBFS, dưới đó khoảng 1 giây cho mỗi 2 dB. Thông số ẩn `rise` chỉnh tốc độ này.

@@ -6,6 +6,7 @@
  *            core 1: stage B (rest of both chains) on frame n-1   -> output
  *
  *   Cost: one extra frame of latency. Gain: each core has a whole frame period for its part.
+ *   It also runs without the second core (process(n, false)): all of the graph on the block that has just come, no extra latency.
  *
  * Rules that keep the two cores apart:
  *   - stage A and stage B never run the same module at the same time (checked every frame: when the split
@@ -41,14 +42,19 @@ public:
         uint32_t     busyUs;    // time of the busier core for one frame
     };
 
-    /** Create the worker task. false: not enough memory, keep using DspPipeline::processFrame(). */
+    /** Create the worker task. false: not enough memory, only process(n, false) is possible. */
     bool begin(DspPipeline* pipeline);
     bool active() const { return _active; }
 
     void   waitIdle();                          // until the worker has finished its block
     void   flush();                             // drop the block in flight (call after waitIdle())
     float* inputBuffer() { return _frame[_w].buf[0]; }
-    Out    process(size_t numSamples);          // after waitIdle() and reading into inputBuffer()
+#ifdef USING_AUX_IN
+    float* auxBuffer()   { return _frame[_w].aux; }         // second input
+#else
+    float* auxBuffer()   { return nullptr; }
+#endif
+    Out    process(size_t numSamples, bool parallel = true);    // after waitIdle() and reading into the buffers above
 
     // Telemetry (read from core 0)
     uint32_t stageAUs() const { return _usA; }
@@ -65,6 +71,7 @@ private:
     static const uint32_t REBALANCE_EVERY = 64;   // frames (about 0.2 s at 96 kHz)
 
     void kick(DspFrame& f);
+    Out  processAlone(size_t numSamples);
     void workerLoop();
 
     DspPipeline* _p = nullptr;

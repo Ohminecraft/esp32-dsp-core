@@ -70,10 +70,11 @@ struct SysBlob {
 // Power button, automatic off, sounds. New fields at the end, as in SysBlob. Not in SysBlob: older firmware refuses a longer one with all its settings.
 constexpr bool     HAS_LATCH = POWER_PIN_OUT >= 0 && POWER_PIN_OFF >= 0;
 constexpr uint16_t POWER_MAGIC = 0x5057;
-constexpr uint8_t  F_POWER_ON = 1, F_POWER_OFF = 2, F_AUTO_OFF = 4, F_SOUND = 8;      // F_SOUND << slot
+constexpr uint16_t F_POWER_ON = 1, F_POWER_OFF = 2, F_AUTO_OFF = 4, F_SOUND = 8, F_SOURCE = 128, F_SOURCE_DB = 256;      // F_SOUND << slot
 constexpr uint8_t  IDLE_BLOCKS = 16;                // only for the automatic off and musicPlaying(): every 16th block is measured (at most 93 ms apart)
-struct PowerBlob { uint16_t magic, setMask, onMs, offMs, autoOffMin; int8_t soundDb[4]; };
+struct PowerBlob { uint16_t magic, setMask, onMs, offMs, autoOffMin; int8_t soundDb[4]; uint8_t source; int8_t sourceDb; };
 constexpr uint32_t MUSIC_GAP_MS = 1000;
+constexpr uint8_t  SOURCE_MIX = 2;                  // value + 1 = GRAPH_INPUT_* of what is heard
 }
 
 void SystemControl::muteEarly() {
@@ -124,6 +125,8 @@ void SystemControl::loadPower() {
     _powerOffMs = SHUTDOWN_COUNTDOWN_MS;
     _autoOffMin = AUTO_SHUTDOWN_TIMER_MS / 60000;
     for (volatile int8_t& db : _soundDb) db = -10;
+    _sourceDb = -10;
+    _source = 0;
     nvs_handle_t h;
     if (nvs_open("sys", NVS_READONLY, &h) != ESP_OK) return;
     PowerBlob b = {};
@@ -131,15 +134,17 @@ void SystemControl::loadPower() {
     const esp_err_t e = nvs_get_blob(h, "power", &b, &len);
     nvs_close(h);
     if (e != ESP_OK || b.magic != POWER_MAGIC) return;
-    _powerSet = (uint8_t)b.setMask;
+    _powerSet = b.setMask;
     if (_powerSet & F_POWER_ON)  _powerOnMs  = b.onMs;
     if (_powerSet & F_POWER_OFF) _powerOffMs = b.offMs;
     if (_powerSet & F_AUTO_OFF)  _autoOffMin = b.autoOffMin;
     for (int i = 0; i < 4; i++) if (_powerSet & (F_SOUND << i)) _soundDb[i] = b.soundDb[i];
+    if ((_powerSet & F_SOURCE) && b.source <= SOURCE_MIX) _source = b.source;
+    if (_powerSet & F_SOURCE_DB) _sourceDb = b.sourceDb;
 }
 
 void SystemControl::savePower() {
-    const PowerBlob b = { POWER_MAGIC, _powerSet, _powerOnMs, _powerOffMs, _autoOffMin, { _soundDb[0], _soundDb[1], _soundDb[2], _soundDb[3] } };
+    const PowerBlob b = { POWER_MAGIC, _powerSet, _powerOnMs, _powerOffMs, _autoOffMin, { _soundDb[0], _soundDb[1], _soundDb[2], _soundDb[3] }, _source, _sourceDb };
     nvs_handle_t h;
     if (nvs_open("sys", NVS_READWRITE, &h) != ESP_OK) {
         LOG_WARN(TAG, "settings not saved: nvs_open failed");
@@ -206,26 +211,75 @@ static inline float IRAM_ATTR peakOf(const float* samples, size_t total) {
     return peak;
 }
 
-// Audio task, once per block. One pass over the input, only while somebody needs the level.
-// The automatic off and musicPlaying() need only one now and then.
-void IRAM_ATTR SystemControl::feedLevel(const float* samples, size_t total) {
-    if (effectiveSource() != SRC_LEVEL && !_metering) {
-        if (!_levelNeeded && (!HAS_LATCH || !_autoOffMin)) return;
-        if (++_skipped < IDLE_BLOCKS) return;
-        _skipped = 0;
+uint8_t SystemControl::heardInputs() const {
+    const uint8_t graph = _pipeline ? _pipeline->heardInputs() : GRAPH_INPUT_MAIN;
+    const uint8_t picked = graph & (_source + 1);
+    return picked ? picked : graph;                 // the graph does not have the one that was picked
+}
+
+float* IRAM_ATTR SystemControl::pickSource(float* in, float* aux, size_t frames) {
+    const uint8_t graph = _pipeline ? _pipeline->heardInputs() : GRAPH_INPUT_MAIN;
+    if (!(graph & GRAPH_INPUT_AUX)) { _sourceGain[0] = 1.0f; return in; }
+    const uint8_t heard = heardInputs();
+    float* const  buf[2] = { in, aux };
+    for (int k = 0; k < 2; k++) {
+        const float to = heard & (1 << k) ? 1.0f : 0.0f;
+        float g = _sourceGain[k];
+        _sourceGain[k] = to;
+        if (g == to && g == 1.0f) continue;
+        const float step = (to - g) / (float)frames;
+        float* b = buf[k];
+        for (size_t i = 0; i < frames; i++, b += 2) { g += step; b[0] *= g; b[1] *= g; }
     }
+    return graph & GRAPH_INPUT_MAIN ? in : aux;
+}
+
+void IRAM_ATTR SystemControl::soundPlaying() {
+    _own.loudMs = millis();
+    _own.signal = true;
+}
+
+bool IRAM_ATTR SystemControl::levelDue(InputLevel& in, bool seldom) {
+    if (effectiveSource() == SRC_LEVEL || _metering) return true;
+    if (!seldom || ++in.skipped < IDLE_BLOCKS) return false;
+    in.skipped = 0;
+    return true;
+}
+
+void IRAM_ATTR SystemControl::measure(InputLevel& in, const float* samples, size_t total) {
     const float peak = peakOf(samples, total);
     const uint32_t now = millis();
     const float threshold = _mutedByLevel ? _thresholdLin * UNMUTE_HYSTERESIS : _thresholdLin;
-    if (peak >= threshold) { _lastLoudMs = now; _haveSignal = true; }
-    if (peak >= _peakHold || now - _peakHoldMs > 300) { _peakHold = peak; _peakHoldMs = now; }
+    if (peak >= threshold) { in.loudMs = now; in.signal = true; }
+    if (peak >= in.hold || now - in.holdMs > 300) { in.hold = peak; in.holdMs = now; }
+}
+
+// Audio task, once per block. One pass over the input, only while somebody needs the level.
+// The automatic off and musicPlaying() need only one now and then.
+void IRAM_ATTR SystemControl::feedLevel(const float* samples, size_t total) {
+    if (levelDue(_main, _levelNeeded || (HAS_LATCH && _autoOffMin))) measure(_main, samples, total);
 }
 
 void IRAM_ATTR SystemControl::feedAux(const float* samples, size_t total) {
-    if (!_metering) return;
-    const float peak = peakOf(samples, total);
-    const uint32_t now = millis();
-    if (peak >= _auxHold || now - _auxHoldMs > 300) { _auxHold = peak; _auxHoldMs = now; }
+    if (!_metering && !(heardInputs() & GRAPH_INPUT_AUX)) return;
+    if (levelDue(_aux, HAS_LATCH && _autoOffMin)) measure(_aux, samples, total);
+}
+
+bool SystemControl::lastLoud(uint32_t& atMs) const {
+    const uint8_t heard = heardInputs();
+    bool any = false;
+    if ((heard & GRAPH_INPUT_MAIN) && _main.signal) { atMs = _main.loudMs; any = true; }
+    if ((heard & GRAPH_INPUT_AUX) && _aux.signal) {
+        const uint32_t t = _aux.loudMs;
+        if (!any || (int32_t)(t - atMs) > 0) atMs = t;
+        any = true;
+    }
+    if (_own.signal) {
+        const uint32_t t = _own.loudMs;
+        if (!any || (int32_t)(t - atMs) > 0) atMs = t;
+        any = true;
+    }
+    return any;
 }
 
 void SystemControl::setClock(bool present) {
@@ -266,8 +320,8 @@ void SystemControl::updateMute() {
     const uint8_t src = effectiveSource();
     bool quiet = false;
     if (src == SRC_LEVEL) {
-        const bool     have = _haveSignal;
-        const uint32_t last = _lastLoudMs;       // read before millis(), or a newer value makes the difference wrap
+        uint32_t       last = 0;
+        const bool     have = lastLoud(last);    // read before millis(), or a newer value makes the difference wrap
         const uint32_t now  = millis();
         quiet = !have || (uint32_t)(now - last) >= _muteMs;
     }
@@ -331,6 +385,16 @@ bool SystemControl::set(uint8_t key, float v) {
             _soundDb[slot] = (int8_t)lroundf(v);
             _powerSet |= F_SOUND << slot; savePower(); return true;
         }
+        case SYS_KEY_SOURCE_DB:
+            if (!_sourceSounds || v < -60.0f || v > 0.0f) return false;
+            _sourceDb = (int8_t)lroundf(v); _powerSet |= F_SOURCE_DB; savePower(); return true;
+        case SYS_KEY_SOURCE:
+#ifdef USING_AUX_IN
+            if (v != 0.0f && v != 1.0f && v != 2.0f) return false;
+            _source = (uint8_t)v; _powerSet |= F_SOURCE; savePower(); return true;
+#else
+            return false;
+#endif
         case SYS_KEY_WIFI:
 #ifdef ONLY_SERIAL
             return false;
@@ -378,9 +442,10 @@ void SystemControl::report(UartProtocol& uart) {
     send(SYS_KEY_WIFI, (_settings && _settings->getWifiEnabled()) ? 1.0f : 0.0f);
     send(SYS_KEY_MUTED, _pinMuted == 0 ? 0.0f : 1.0f);
     auto dB = [](float peak) { return peak > 1.0e-7f ? 20.0f * log10f(peak) : -140.0f; };
-    send(SYS_KEY_LEVEL_DB, dB(_peakHold));
+    send(SYS_KEY_LEVEL_DB, dB(_main.hold));
 #ifdef USING_AUX_IN
-    send(SYS_KEY_AUX_DB, dB(_auxHold));
+    send(SYS_KEY_AUX_DB, dB(_aux.hold));
+    send(SYS_KEY_SOURCE, (float)_source);
 #endif
     send(SYS_KEY_MUTE_PIN, (float)MUTE_PIN);
     send(SYS_KEY_DUAL_AVAIL, _dualAvail ? 1.0f : 0.0f);
@@ -400,6 +465,7 @@ void SystemControl::report(UartProtocol& uart) {
         send(SYS_KEY_AUTO_OFF_MIN, (float)_autoOffMin);
     }
     for (uint8_t i = 0; _sounds && i < 4; i++) send(SYS_KEY_STARTUP_DB + i, (float)_soundDb[i]);
+    if (_sourceSounds) send(SYS_KEY_SOURCE_DB, (float)_sourceDb);
     send(SYS_KEY_RESET_REASON, (float)_resetReason);
     send(SYS_KEY_LAST_OFF, (float)_lastOff);
     send(SYS_KEY_FIRST_CLOCK, (float)_firstClockMs);
@@ -407,19 +473,20 @@ void SystemControl::report(UartProtocol& uart) {
 
 // Control task. Music is what is louder than mute_db
 uint8_t SystemControl::autoOff() {
-    const uint32_t loud = _lastLoudMs;              // read before millis(), as in updateMute()
+    uint32_t       loud = 0;
+    const bool     any  = lastLoud(loud);           // read before millis(), as in updateMute()
     const uint32_t now  = millis();
     const bool clock = _clock;
     if (clock && !_idleClock) _idleSinceMs = now;
     _idleClock = clock;
-    if (_haveSignal && (int32_t)(loud - _idleSinceMs) > 0) _idleSinceMs = loud;
+    if (any && (int32_t)(loud - _idleSinceMs) > 0) _idleSinceMs = loud;
     if (!HAS_LATCH || !_autoOffMin || now - _idleSinceMs < _autoOffMin * 60000UL) return SoftLatch::OFF_NONE;
     return clock ? SoftLatch::OFF_NO_MUSIC : SoftLatch::OFF_NO_CLOCK;
 }
 
 bool SystemControl::musicPlaying() const {
-    const uint32_t loud = _lastLoudMs;              // read before millis(), as in updateMute()
-    return _clock && _haveSignal && millis() - loud < MUSIC_GAP_MS;
+    const uint32_t loud = _main.loudMs;             // read before millis(), as in updateMute()
+    return _clock && _main.signal && millis() - loud < MUSIC_GAP_MS;
 }
 
 bool SystemControl::takeWifiRequest() {

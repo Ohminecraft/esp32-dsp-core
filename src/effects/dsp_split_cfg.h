@@ -21,6 +21,13 @@
   #endif
 #endif
 
+// DspPipeline::processFrame() and processSub(). With a split, DspSplit also runs the graph on one core: no buffers of their own for it
+#if !DSP_DUAL_CORE || defined(DSP_SPLIT_HOST)
+  #define DSP_PLAIN_PATH 1
+#else
+  #define DSP_PLAIN_PATH 0
+#endif
+
 #ifndef DSP_WORKER_CORE
 #define DSP_WORKER_CORE       0
 #endif

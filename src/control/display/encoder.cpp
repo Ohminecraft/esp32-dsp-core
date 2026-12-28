@@ -26,6 +26,8 @@ void Encoder::init(uint8_t pinA, uint8_t pinB, uint8_t sw) {
     attachInterrupt(digitalPinToInterrupt(pinB), checkPosition, CHANGE);
 }
 
+long Encoder::position() const { return encoder ? encoder->getPosition() : 0; }
+
 void Encoder::poll(EncoderEvent* event, bool wantDouble) {
     // ── Rotary position tracking ──────────────────────────────────────────────
     static int           lastPos             = 0;

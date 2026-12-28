@@ -42,6 +42,7 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (parameter 0) = -
 - `FF` = error. The module is 0, the data is `[code]`: `03` payload not usable (WiFi), `04` unknown DRC parameter, `10` WiFi not running.
 - Commands that change an effect wait in a queue for the audio task. The ACK is sent when they have been applied.
 - A block that does not exist, or a command that does not fit its type, is answered with ACK 1. Commands the firmware does not know get no answer.
+- The encoder of a device without a display can change things at any time: the device then sends the changed block, the system settings, or the whole state after a change of preset, without being asked.
 - A state dump ends with ACK 0 of module `F0`. ACKs of earlier commands come before the dump, so the first ACK does not mean that the state is complete.
 
 ### 3. Commands
@@ -109,9 +110,9 @@ Added blocks have no bit. Their state is in the list of blocks (`5F`).
 | `5C` / `5D` | GET / REPORT_GRAPH | the graph in parts like those of `5B` |
 | `5E` / `5F` | GET / REPORT_BLOCKS | `[index][number of parts]` and up to 12 x `[block ID][type][flags][load u16]`. Flags: bit 0 = switched on, bit 1 = running. Load in 0.1 % of one core |
 | `60` / `61` | GET / REPORT_CORE_LOAD | `[core 0 u16][core 1 u16]`, time for one block in 0.1 % of the time there is. `FFFF` = this core does no audio |
-| `65` | SOUND | `[0]` list, `[1][slot][channels][frames u32]` a new sound follows, `[2][slot][CRC-32 u32]` store it, `[3][slot]` play, `[4][slot]` remove. Slot 0 = switching on, 1 = off, 2 = Bluetooth device connected, 3 = disconnected. ACK 0 or 1 |
-| `66` | SOUND_DATA | `[offset u32][up to 60 bytes]`, no ACK. At most 1920 bytes ahead of the last report: the receive buffer of the device holds 4096 bytes, and USB drops the rest. 16-bit PCM, 48 kHz, 1 or 2 channels, at most 240000 frames in slots 0 and 1, 144000 in 2 and 3 |
-| `67` | SOUND_REPORT | `[0][slot][channels][frames u32]` what is stored, 0 frames = nothing, also in a state dump. `[1][bytes u32]` received without a gap, every 960 bytes and at a gap. `[2][result]` stored or removed: 0 done, 1 wrong checksum, 2 flash error |
+| `65` | SOUND | `[0]` list, `[1][slot][channels][frames u32]` a new sound follows, `[2][slot][CRC-32 u32]` store it, `[3][slot]` play, `[4][slot]` remove. Slot 0 = switching on, 1 = off, 2 = Bluetooth device connected, 3 = disconnected, 4 = source changed to Bluetooth, 5 = to the second input. ACK 0 or 1 |
+| `66` | SOUND_DATA | `[offset u32][up to 60 bytes]`, no ACK. At most 1920 bytes ahead of the last report: the receive buffer of the device holds 4096 bytes, and USB drops the rest. 16-bit PCM, 48 kHz, 1 or 2 channels, at most 240000 frames |
+| `67` | SOUND_REPORT | `[0][slot][channels][frames u32]` what is stored, 0 frames = nothing, also in a state dump. Without a second input slots 4 and 5 are missing. `[1][bytes u32]` received without a gap, every 960 bytes and at a gap. `[2][result]` stored or removed: 0 done, 1 wrong checksum, 2 flash error |
 
 After a graph was accepted, the device reports it, the parameters of the blocks that are new in it and the list of blocks.
 
@@ -125,7 +126,7 @@ After a graph was accepted, the device reports it, the parameters of the blocks 
 | `4C` / `4D` | GET / REPORT_BATTERY | `[present][state][charge % f32][voltage f32][current mA f32][used mAh f32][capacity mAh f32]`, state 0 = normal, 1 = warning, 2 = critical, 3 = charging |
 | `56` / `57` | LOG_CONTROL / LOG_DATA | `[log 0/1][CPU profile 0/1]`, ends by itself after 10 s, so repeat it. The answer is text; an empty `57` in the state dump = supported |
 | `58` / `59` / `5A` | SYS_SET / GET / REPORT | `[key u8][value f32]`, see [System settings](#6-system-settings). `58` is answered with an ACK and all settings |
-| `68` / `69` | SYS_TEXT_SET / REPORT | `[key u8][1 to 48 bytes]`, a setting that is a text without control characters. Key 1 = AT command that asks for the connected device, 2 = text that its answer has when there is one. `68` is answered like `58`. Reported with the other settings, only by a device that can ask and store sounds |
+| `68` / `69` | SYS_TEXT_SET / REPORT | `[key u8][1 to 48 bytes]`, a setting that is a text without control characters. Key 1 = AT command that asks for the connected device, 2 = text that its answer has when there is one. `68` is answered like `58`. Reported with the other settings, only by a device that can ask and store sounds. Keys 3 to 5 = AT commands for the encoder, only reported with keys 19 to 25, without text = none. Keys 6 and 7 = AT commands for one step of the Bluetooth volume up and down, reported with them |
 | `50` | BT_AT_SEND | bytes for the Bluetooth module, unchanged, without ACK. No data = ask for `52` |
 | `51` | BT_AT_RX | `[0][bytes from the Bluetooth module]` |
 | `52` | REPORT_BT_AT | `[1][baud rate u32]`, or `[0]` if the firmware was built without it |
@@ -156,7 +157,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | Compander, point k of the curve | `20` + 4 k + (0 on, 1 level dB, 2 gain dB, 3 width of the knee dB), k = 0 to 4. Point 0 is always on and its level is parameter 0: `20` and `21` are refused |
 | Exciter | 0 cutoff Hz, 1 dry %, 2 wet %, 3 oversampling |
 | Dynamic Bass | 0 cutoff Hz, 1 boost dB, 2 enhanced, 3 boost threshold dB, 4 neutral threshold dB, 5 clip threshold dB, 6 clip attack ms, 7 clip release ms, 8 lookahead ms |
-| Bass Enhancer | 0 strength %, 1 low-pass corner Hz, 2 high-pass corner Hz, 3 harmonics % (0-100), 4 crossover Hz, 5 balance % |
+| Bass Enhancer | 0 strength %, 1 low-pass corner Hz, 2 high-pass corner Hz, 3 harmonics % (0-100), 4 crossover Hz, 5 balance %, 6 lookahead ms (0-5) |
 | DC Blocker | 0 corner Hz (1-20, can have a fraction) |
 | Limiter | 0 ceiling dBTP (-24 to 0), 1 release ms (10-2000), 2 lookahead ms (0.5-5) |
 | Delay | 0 left ms, 1 right ms (0-20) |
@@ -173,7 +174,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 Parameter numbers from `10` on are hexadecimal.
 The values of a mixer belong to the wires of the graph: they are not reported on their own, but with the graph (`5D`).
 DRC bands: b = 0 in full mode; 1 low, 2 high with two bands; 1 low, 2 mid, 3 high with three.
-Apart from `40` and the hidden parameters, EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu and refuses `01`.
+Apart from `40` and the hidden parameters, EQ, Left/Right EQ, Dynamic EQ and ISF have commands of their own. MM Gain belongs to the TFT menu or the encoder and refuses `01`.
 Ranges and factory values: [Parameters](./parameter-tuning.md).
 
 ### 5. Block IDs
@@ -211,6 +212,11 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | 11 / 12 | hold the power button to switch on, to switch off | 0 to 10000 ms, 1000 to 20000 ms. Only reported when the board has a power latch, like 13 |
 | 13 | switch off without music or clock | 0 to 1440 minutes, 0 = never |
 | 14 / 15 / 16 / 17 | level of the sound for switching on, off, Bluetooth device connected, disconnected | -60 to 0 dB. Only reported when the device can store sounds |
+| 18 | what is heard | 0 Bluetooth (factory), 1 second input, 2 both. Only reported by firmware with a second input |
+| 19 / 20 | encoder: turned, turned while pressed | 0 none, 1 volume, 2 bass, 3 mid, 4 treble, 5 sub, 6 volume of the Bluetooth module, 7 that and 1 together. Like 21 to 25 only reported with an encoder and no display; what the firmware cannot do is refused |
+| 21 / 22 / 23 / 24 / 25 | encoder: one, two, three clicks, held 1 s, 5 s | 0 none, 1 tone, 2 source, 3 next preset, 4 mute, 5 WiFi, 6 to 8 AT command 1 to 3 |
+| 26 | level of the tones that say what the encoder changes now | -60 to 0 dB, -60 = none. Not with tone potentiometers |
+| 27 | level of the sounds for the source | -60 to 0 dB. Only reported when the device can store them |
 | `70` | restart | value ignored |
 | `71` | forget the stored settings, except WiFi and battery | value ignored |
 | `80`-`85` | read only | muted now, input level dBFS, GPIO of the mute output (-1 = none), two cores available, master mode, WiFi available |
@@ -218,7 +224,7 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | `87` | read only | what switched the device off before: 0 not the firmware, 1 power button, 2 no input clock, 3 battery empty, 4 no music |
 | `88` | read only | ms from the start to the first input clock, -1 = none yet |
 | `89` | read only | Bluetooth device: 0 not asked, 1 none, 2 connected, 3 the module does not answer. Reported with `69` |
-| `8A` | read only | level of the second input, dBFS, like `81`. Only reported by firmware with a second input |
+| `8A` | read only | level of the second input, dBFS, like `81`; -140 while the graph has no AUX IN. Only reported by firmware with a second input |
 
 Keys from `70` on are hexadecimal.
 
@@ -236,11 +242,11 @@ name     2 to 34   [ID][length 1-32][UTF-8]
 
 - The CRC-16 is that of `src/utils/crc16.h`.
 - Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker, 13 Limiter, 14 Delay, 15 Crossover, 16 Loudness.
-- Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono. The IDs of mixers and Mono blocks are free ones from `83` on.
+- Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono, `85` AUX IN. The IDs of mixers, Mono blocks and AUX IN are free ones from `83` on.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
 - Input, off, inversion and gain of a wire only matter for mixers. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.
 
-Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice, 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 no longer used, 11 more parallel branches than the device can run (the classic ESP32: any mixer), 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
+Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice (AUX IN may be missing), 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 no longer used, 11 more parallel branches than the device can run (the classic ESP32: any mixer), 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
 
 ### 8. HTTP
 
@@ -295,6 +301,7 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 - **Ratio**: của Compander luôn là x 100. Của DRC gửi đi x 100, báo về giá trị thật.
 - **Tham số chung của DRC**: số 3 và 4 khi gửi và khi báo về khác nhau, xem [bảng tham số](#4-parameters-of-command-01).
 - **Left/Right EQ**: bit 7 của số band chọn kênh phải.
+- **Núm xoay** của thiết bị không có màn hình có thể đổi thông số bất cứ lúc nào: thiết bị tự gửi khối vừa đổi, cài đặt hệ thống, hoặc toàn bộ trạng thái khi đổi preset.
 - **Slot preset** trong lệnh là 0-4, app hiện 1-5.
 - **Log** (`56`) tự tắt sau 10 giây, muốn tiếp thì gửi lại.
 - **Mật khẩu WiFi** truyền không mã hoá.

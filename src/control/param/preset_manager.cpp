@@ -100,6 +100,15 @@ void PresetManager::saveCurrentSlotIndex(uint8_t slot) {
     nvs_close(nvs);
 }
 
+bool PresetManager::isStored(uint8_t slot) {
+    nvs_handle_t nvs;
+    if (slot >= MAX_PRESET_SLOTS || nvs_open_from_partition("nvs2", getSlotKey(slot).c_str(), NVS_READONLY, &nvs) != ESP_OK) return false;
+    size_t n = 0;
+    const bool there = nvs_get_blob(nvs, "preset", nullptr, &n) == ESP_OK || nvs_get_blob(nvs, "blob", nullptr, &n) == ESP_OK;       // "blob": older firmware
+    nvs_close(nvs);
+    return there;
+}
+
 uint8_t PresetManager::getCurrentSlotIndex() {
     nvs_handle_t nvs;
     uint8_t slot = 0;
@@ -258,16 +267,21 @@ void PresetManager::reinit(DspPipeline& pipeline, int32_t sampleRate, int32_t nu
 
 void applyMainMenuParam(void* ctx, DspPipeline& pl) {
     const MainMenuParam& mm = *static_cast<const MainMenuParam*>(ctx);
+    applyMenuVolume(mm, pl);
+    for (uint8_t i = 0; i < 3; i++) applyMenuTone(mm, i, pl);
+}
+
+void applyMenuVolume(const MainMenuParam& mm, DspPipeline& pl) {
     const float db = -64.0f + mm.vol * 64.0f / 32.0f;
     pl.getMMParamGain().setGainDb(FLOAT_TO_DB_Q8(db));
     pl.getMMParamGain().setMute(mm.vol <= 0);
-    const int8_t tone[3] = { mm.bass, mm.mid, mm.treble };
-    for (uint8_t i = 0; i < 3; i++) {
-        EQFilterParams p = pl.getPreEq().getBandParams(i);
-        const float gainDb = ((float)tone[i] / 100.0f) * (MENU_TONE_RANGE_DB * 2.0f) - MENU_TONE_RANGE_DB;
-        p.gain = FLOAT_TO_DB_Q8(gainDb);
-        pl.getPreEq().setBand(i, p);
-    }
+}
+
+void applyMenuTone(const MainMenuParam& mm, uint8_t tone, DspPipeline& pl) {
+    EQFilterParams p = pl.getPreEq().getBandParams(tone);
+    const float gainDb = ((float)(tone == 0 ? mm.bass : tone == 1 ? mm.mid : mm.treble) / 100.0f) * (MENU_TONE_RANGE_DB * 2.0f) - MENU_TONE_RANGE_DB;
+    p.gain = FLOAT_TO_DB_Q8(gainDb);
+    pl.getPreEq().setBand(tone, p);
 }
 
 void PresetManager::loadMainMenuParam(MainMenuParam* param) {

@@ -15,8 +15,7 @@ namespace {
 constexpr uint32_t MAGIC      = 0x444E5344;     // "DSND"
 constexpr uint32_t BLOCK      = 0x10000;        // what the flash erases fastest
 constexpr uint32_t SECTOR     = 0x1000;
-constexpr uint32_t SLOT_BYTES = 0x100000;       // startup and shutdown
-constexpr uint32_t SMALL_SLOT = 0xA0000;        // the others
+constexpr uint32_t SLOT_BYTES = 0x100000;
 constexpr uint32_t PCM_AT     = 256;            // behind the header
 constexpr uint32_t WRITE_STEP = 0x4000;
 constexpr uint32_t LET_GO_MS  = 50;             // the audio task looks at writing() in every block, 6 ms at most
@@ -24,34 +23,37 @@ constexpr uint32_t GIVE_UP_MS = 30000;          // a transfer that stopped
 constexpr uint32_t CUE_WAIT_MS = 300;           // a phone that connects may change the sample rate at once
 constexpr uint32_t CUE_LATE_MS = 15000;         // nobody knows any more what a sound belongs to
 constexpr uint32_t EDGE       = SOUND_RATE / 200;   // 5 ms fade at both ends of a sound
+constexpr float    CUT_PER_S  = 100.0f;         // 10 ms: a sound that the next one replaces
+constexpr float    DUCKED     = 0.1f;           // the music under the sounds from SOUND_SOURCE on: -20 dB
+constexpr float    SLOW_PER_S = 4.0f, FAST_PER_S = 50.0f;       // the music: 250 ms out at switching off and always back in, 20 ms down for a sound
 
-static_assert(PCM_AT + soundMaxFrames(SOUND_STARTUP) * 4 <= SLOT_BYTES && PCM_AT + soundMaxFrames(SOUND_CONNECT) * 4 <= SMALL_SLOT, "the longest sound does not fit into a slot");
+// They fade away like a bell, so they are short without a click. High ones are heard better: the levels make up for that
+struct Tone { uint16_t hz, ms; uint8_t times; float level; };
+constexpr Tone TONES[SOUND_COUNT - SOUND_SLOTS] = { { 250, 240, 1, 1.0f }, { 1000, 240, 1, 0.5f }, { 4000, 240, 1, 0.35f }, { 500, 120, 2, 0.7f } };
+
+static_assert(PCM_AT + SOUND_MAX_FRAMES * 4 <= SLOT_BYTES, "the longest sound does not fit into a slot");
 
 uint32_t u32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }      // little-endian on both ends
 }
 
 // ── Flash ───────────────────────────────────────────────────────────────────
 
-uint32_t SoundPlayer::slotAt(uint8_t slot) const {
-    const uint32_t first = (BLOCK - _part->address % BLOCK) % BLOCK;
-    return first + (slot < SOUND_CONNECT ? slot * SLOT_BYTES : SOUND_CONNECT * SLOT_BYTES + (slot - SOUND_CONNECT) * SMALL_SLOT);
-}
-
-bool SoundPlayer::begin() {
-    _part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
-    if (_part && slotAt(SOUND_SLOTS) > _part->size) _part = nullptr;
-    for (uint8_t s = 0; _part && s < SOUND_SLOTS; s++) open(s);
+bool SoundPlayer::begin(bool secondInput) {
+    _part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "sounds");
+    if (!_part || SOUND_SLOTS * SLOT_BYTES > _part->size) return false;
+    _slots = secondInput ? SOUND_SLOTS : SOUND_SOURCE;
+    for (uint8_t s = 0; s < _slots; s++) open(s);
     return available();
 }
 
 /** Makes a stored sound readable like memory, if there is one. */
 void SoundPlayer::open(uint8_t slot) {
     Header h;
-    if (esp_partition_read(_part, slotAt(slot), &h, sizeof(h)) != ESP_OK) return;
-    if (h.magic != MAGIC || h.version != 1 || h.channels < 1 || h.channels > 2 || !h.frames || h.frames > soundMaxFrames(slot)) return;
+    if (esp_partition_read(_part, slot * SLOT_BYTES, &h, sizeof(h)) != ESP_OK) return;
+    if (h.magic != MAGIC || h.version != 1 || h.channels < 1 || h.channels > 2 || !h.frames || h.frames > SOUND_MAX_FRAMES) return;
     const void* p = nullptr;
     Sound& s = _sound[slot];
-    if (esp_partition_mmap(_part, slotAt(slot), PCM_AT + h.frames * h.channels * 2, ESP_PARTITION_MMAP_DATA, &p, &s.map) != ESP_OK) return;
+    if (esp_partition_mmap(_part, slot * SLOT_BYTES, PCM_AT + h.frames * h.channels * 2, ESP_PARTITION_MMAP_DATA, &p, &s.map) != ESP_OK) return;
     s.pcm      = (const int16_t*)((const uint8_t*)p + PCM_AT);
     s.frames   = h.frames;
     s.channels = (uint8_t)h.channels;
@@ -84,7 +86,7 @@ void SoundPlayer::service(bool silent, UartProtocol& uart) {
     }
     if (!silent || millis() - _lastMs < LET_GO_MS) return;
 
-    const uint32_t at = slotAt(_slot);
+    const uint32_t at = _slot * SLOT_BYTES;
     if (_state == ERASE) {
         if (_done == 0) {
             if (_buf && esp_rom_crc32_le(0, _buf, _bytes) != _head.crc) return finish(SOUND_BAD_CRC, uart);
@@ -118,7 +120,7 @@ void SoundPlayer::service(bool silent, UartProtocol& uart) {
 // ── Commands ────────────────────────────────────────────────────────────────
 
 void SoundPlayer::report(UartProtocol& uart) {
-    for (uint8_t i = 0; available() && i < SOUND_SLOTS; i++) {
+    for (uint8_t i = 0; i < _slots; i++) {
         uint8_t p[7] = { 0, i, _sound[i].channels };
         memcpy(&p[3], &_sound[i].frames, 4);
         uart.sendFrame(CMD_SOUND_REPORT, MODULE_ID_SYSTEM, p, sizeof(p));
@@ -153,13 +155,13 @@ void SoundPlayer::command(const UartCommand& cmd, UartProtocol& uart) {
 
     const uint8_t op = cmd.dataLen ? d[0] : 0xFF;
     const uint8_t slot = cmd.dataLen >= 2 ? d[1] : 0xFF;
-    bool ok = available() && (op == 0 || (slot < SOUND_SLOTS && _state == IDLE));
+    bool ok = available() && (op == 0 || (slot < _slots && _state == IDLE));
     if (ok) switch (op) {
         case 0: break;
         case 1: {
             const uint32_t frames = cmd.dataLen >= 7 ? u32(d + 3) : 0;
             const uint8_t channels = cmd.dataLen >= 7 ? d[2] : 0;
-            ok = channels >= 1 && channels <= 2 && frames >= 1 && frames <= soundMaxFrames(slot);
+            ok = channels >= 1 && channels <= 2 && frames >= 1 && frames <= SOUND_MAX_FRAMES;
             if (!ok) break;
             dropUpload();
             _bytes = frames * channels * 2;
@@ -201,13 +203,13 @@ void SoundPlayer::command(const UartCommand& cmd, UartProtocol& uart) {
 // ── Playing ─────────────────────────────────────────────────────────────────
 
 void SoundPlayer::setLevel(uint8_t slot, float db) {
-    if (slot >= SOUND_SLOTS || db == _levelDb[slot]) return;
+    if (slot >= SOUND_COUNT || db == _levelDb[slot]) return;
     _levelDb[slot] = db;
     _level[slot] = powf(10.0f, db / 20.0f);
 }
 
 bool SoundPlayer::play(uint8_t slot, bool stopMusic) {
-    if (slot >= SOUND_SLOTS || writing() || !_sound[slot].pcm) return false;
+    if (slot >= SOUND_COUNT || writing() || (slot < SOUND_SLOTS && !_sound[slot].pcm)) return false;
     _playing = true;
     _request = slot | (stopMusic ? 256 : 0);
     return true;
@@ -216,46 +218,77 @@ bool SoundPlayer::play(uint8_t slot, bool stopMusic) {
 void SoundPlayer::abort() {
     _request = -1;
     _playing = false;
-    _now = -1;
-    _duck = false;
-    _music = 1.0f;
+    _now = _next = -1;
+    _cut = _music = _musicTo = 1.0f;
 }
 
-void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate) {
+void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate, float* other) {
     if (writing()) {                                // its memory is about to go away
-        if (_now >= 0 || _playing) { _now = -1; _request = -1; _playing = false; }
+        if (_now >= 0 || _next >= 0 || _playing) { _now = _next = -1; _request = -1; _playing = false; }
+        _cut = 1.0f;
+        if (_musicTo > 0.0f) _musicTo = 1.0f;
         return;
     }
     if (_request >= 0) _playing = true;             // the sound before it may have ended since play()
     const int request = _request.exchange(-1);
     if (request >= 0) {
-        _now  = request & 255;
-        _duck = request >= 256;
-        _lead = rate * 3 / 10;                      // the amplifier wakes up, the music fades out
-        _pos  = 0;
+        _next    = request & 255;
+        _musicTo = request >= 256 ? 0.0f : _next >= SOUND_SOURCE ? DUCKED : 1.0f;
     }
-    if (_now < 0 && _music == 1.0f) return;
+    if (_next >= 0 && (_now < 0 || _lead || _cut <= 0.0f)) {
+        _now   = _next;
+        _next  = -1;
+        _cut   = 1.0f;
+        _lead  = _now < SOUND_SLOTS ? rate * 3 / 10 : rate / 20;    // the amplifier wakes up, the music fades out; a tone answers a click
+        _pos   = 0;
+        _phase = 0;
+    }
+    if (_now < 0 && _music == 1.0f && _musicTo == 1.0f) return;
 
-    const float fade = (_duck ? -4.0f : 4.0f) / (float)rate;        // 250 ms
-    const Sound    s     = _now >= 0 ? _sound[_now] : Sound();
-    const float    level = _now >= 0 ? _level[_now] / 32768.0f : 0.0f;
-    const uint64_t step  = ((uint64_t)SOUND_RATE << 32) / rate;
-    const int      right = s.channels == 2 ? 1 : 0;
+    const bool     isTone = _now >= SOUND_SLOTS;
+    const Tone     tone   = isTone ? TONES[_now - SOUND_SLOTS] : Tone();
+    const Sound    s      = _now >= 0 && !isTone ? _sound[_now] : Sound();
+    const uint32_t ring   = tone.ms * (SOUND_RATE / 1000);
+    const uint32_t length = isTone ? tone.times * ring : s.frames;
+    const float    level  = _now < 0 ? 0.0f : isTone ? _level[_now] * tone.level : _level[_now] / 32768.0f;
+    const uint32_t turn   = (uint32_t)(((uint64_t)tone.hz << 32) / rate);
+    const uint64_t step   = ((uint64_t)SOUND_RATE << 32) / rate;
+    const int      right  = s.channels == 2 ? 1 : 0;
+    const float    up     = SLOW_PER_S / (float)rate;
+    const float    down   = (_musicTo > 0.0f ? FAST_PER_S : SLOW_PER_S) / (float)rate;
+    const float    cut    = _next >= 0 ? CUT_PER_S / (float)rate : 0.0f;
     for (size_t i = 0; i < frames; i++, io += 2) {
-        if (_music != 1.0f || _duck) {
-            _music = fmaxf(0.0f, fminf(1.0f, _music + fade));
+        if (_music != _musicTo) _music = _music < _musicTo ? fminf(_musicTo, _music + up) : fmaxf(_musicTo, _music - down);
+        if (_music != 1.0f) {
             io[0] *= _music;
             io[1] *= _music;
+            if (other) { other[2 * i] *= _music; other[2 * i + 1] *= _music; }
         }
         if (_now < 0) continue;
         if (_lead) { _lead--; continue; }
         const uint32_t at = (uint32_t)(_pos >> 32);
-        if (at >= s.frames) { _now = -1; _playing = false; continue; }
+        if (at >= length) {
+            _now = -1;
+            _playing = _next >= 0;
+            if (_next < 0 && _musicTo > 0.0f) _musicTo = 1.0f;
+            continue;
+        }
+        _cut = fmaxf(0.0f, _cut - cut);
+        if (isTone) {                               // sine from parabolas, 0.1 % distortion
+            const uint32_t k    = at % ring;
+            const float    fall = 1.0f - (float)k / (float)ring, x = (float)(int32_t)_phase * (1.0f / 2147483648.0f), y = 4.0f * x * (1.0f - fabsf(x));
+            const float    v    = level * _cut * fall * fall * (k < EDGE ? (float)k / (float)EDGE : 1.0f) * (y + 0.225f * (y * fabsf(y) - y));
+            io[0] += v;
+            io[1] += v;
+            _phase += turn;
+            _pos   += step;
+            continue;
+        }
 
         // Cubic through the two samples on each side: 48 kHz to the rate of the DSP. At 48 kHz it is the sample itself
         const float t = (float)(uint32_t)_pos * (1.0f / 4294967296.0f);
         const uint32_t edge = at < s.frames - 1 - at ? at : s.frames - 1 - at;
-        const float gain = edge < EDGE ? level * (float)edge / (float)EDGE : level;
+        const float gain = (edge < EDGE ? level * (float)edge / (float)EDGE : level) * _cut;
         const int16_t* p = s.pcm + (size_t)at * s.channels;
         for (int c = 0; c < 2; c++) {
             const int16_t* q = p + (c ? right : 0);
@@ -290,4 +323,9 @@ void SoundCue::service(SoundPlayer& sounds, bool running) {
     if (!_again && sounds.playing()) return;        // another sound comes to its end first
     if (sounds.play((uint8_t)_slot)) _started = true;
     else _slot = -1;
+}
+
+void SourceCue::service(SoundPlayer& sounds, uint8_t source, bool heard) {
+    if (_last >= 0 && source != _last && heard && source < 2) sounds.play((uint8_t)(SOUND_SOURCE + source));
+    _last = source;
 }

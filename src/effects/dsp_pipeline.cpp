@@ -12,6 +12,7 @@
 #include <new>
 #include <string.h>
 #include <esp_cpu.h>      // esp_cpu_get_cycle_count() for the CPU profile
+#include <esp_heap_caps.h>
 
 void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
     std::lock_guard<std::recursive_mutex> hold(_graphLock);
@@ -132,6 +133,7 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
         LOG_ERROR("DSP", "No effect graph, audio passes unprocessed");
     }
     delete u;
+    noteInputs();
     _settle = 0;                    // the output starts from silence anyway
     _wantSilence = false;
     freeRetired();
@@ -155,9 +157,12 @@ void DspPipeline::GraphUpdate::dropFresh() {
 GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
     u.dropFresh();
 #ifdef USING_SUB_OUT
-    const GraphLimits lim = { GRAPH_MAX_BUFFERS, true, SUB_OUT_CHANNELS == 1, GRAPH_MAX_LINES };
+    GraphLimits lim = { GRAPH_MAX_BUFFERS, true, SUB_OUT_CHANNELS == 1, GRAPH_MAX_LINES };
 #else
-    const GraphLimits lim = { GRAPH_MAX_BUFFERS, false, false, GRAPH_MAX_LINES };
+    GraphLimits lim = { GRAPH_MAX_BUFFERS, false, false, GRAPH_MAX_LINES };
+#endif
+#ifdef USING_AUX_IN
+    lim.aux = true;
 #endif
     const GraphResult r = compileGraph(u.graph, lim, u.prog);
     if (r.err != GRAPH_OK) return r;
@@ -184,7 +189,21 @@ GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
         s.m = findBlock(u.fresh, s.block);
         if (!s.m) s.m = getModuleById(s.block);
     }
+    for (size_t i = 0; !_hasAux && i < u.graph.nNodes; i++) {           // the port of the second input is opened when the graph is in use
+        const GraphNode& n = u.graph.node[i];
+        if (n.kind != GRAPH_KIND_IN_AUX || heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= BLOCK_HEAP_RESERVE + AUX_PORT_BYTES) continue;
+        u.dropFresh();
+        return { GRAPH_ERR_MEMORY, n.id };
+    }
     return r;
+}
+
+void DspPipeline::noteInputs() {
+    if (!_graph) return;
+    bool aux = false;
+    for (size_t i = 0; i < _graph->nNodes; i++) aux |= _graph->node[i].kind == GRAPH_KIND_IN_AUX;
+    _hasAux = aux;
+    _heard  = graphInputs(*_graph);
 }
 
 void DspPipeline::useGraph(GraphUpdate& u) {
@@ -205,6 +224,7 @@ void DspPipeline::useGraph(GraphUpdate& u) {
     while (u.fresh) { DspModule* m = u.fresh; u.fresh = m->nextBlock; m->nextBlock = _added; _added = m; }
 
     if (_graph) *_graph = u.graph;
+    noteInputs();
     if (isRunning(u)) {                             // blocks only moved in the drawing, or gains of mixers changed: nothing to switch
         _next = _active;
         const GraphProgram& p = _prog[_active];
@@ -252,6 +272,7 @@ bool DspPipeline::setMixerInput(uint8_t mixer, uint8_t pin, uint8_t what, float 
         if (dB) w.gainQ88 = (int16_t)lroundf(value * 256.0f);
         else if (what == MIX_INVERT || what == MIX_ON) w.flags = (value != 0.0f) == (what == MIX_INVERT) ? w.flags | bit : w.flags & ~bit;
         else return false;
+        if (what == MIX_ON) noteInputs();
         // Also in a graph that still waits for silence
         for (const GraphProgram& p : _prog)
             for (size_t k = 0; k < p.nSteps; k++) {
@@ -487,14 +508,16 @@ bool IRAM_ATTR DspPipeline::outputIsBad(const float* samples, size_t total) {
     return false;
 }
 
-float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples)
+#if DSP_PLAIN_PATH
+float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples, float* aux)
 {
     const bool     prof  = _profiling;
     const uint32_t profT0 = prof ? esp_cpu_get_cycle_count() : 0;
     _profFrameLen = (uint32_t)numSamples;
 
     const GraphProgram& p = _prog[_active];
-    float* buf[GRAPH_MAX_BUFFERS] = { samples };
+    float* buf[GRAPH_SLOTS] = { samples };
+    buf[GRAPH_AUX_BUFFER] = aux;
 #if GRAPH_MAX_BUFFERS > 1
     for (size_t i = 1; i < GRAPH_MAX_BUFFERS; i++) buf[i] = _buf[i - 1];
 #endif
@@ -504,6 +527,7 @@ float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples)
     if (subOn && !_subWasActive) resetSubState();
     _subWasActive = subOn;
     _mainIn  = samples;
+    _auxIn   = aux;
     _subTapN = subOn ? numSamples : 0;
     planDelays(p, _delays);
     runSteps(p, p.cutMain[p.nMain] & (subOn ? p.allMask : p.mainMask), buf, numSamples, &scratchpad, _delays);
@@ -527,11 +551,12 @@ float* IRAM_ATTR DspPipeline::processFrame(float* samples, size_t numSamples)
     if (prof) _profMain.profAdd(esp_cpu_get_cycle_count() - profT0);
     return samples;
 }
+#endif // DSP_PLAIN_PATH
 
 #if DSP_DUAL_CORE
 // ── Split pipeline ──────────────────────────────────────────────────────────
 
-void IRAM_ATTR DspPipeline::planStages(DspFrame& f, size_t numSamples) {
+void IRAM_ATTR DspPipeline::planStages(DspFrame& f, size_t numSamples, bool alone) {
     const GraphProgram& p = _prog[_active];
     size_t k = _split, j = _subSplit;
     graphClampCut(p, k, j);
@@ -546,7 +571,7 @@ void IRAM_ATTR DspPipeline::planStages(DspFrame& f, size_t numSamples) {
     _subWasActive = f.subOn;
     if (f.subOn) run = p.allMask;
 #endif
-    f.maskA = run & (p.cutMain[k] | p.cutSub[j]);
+    f.maskA = alone ? 0 : run & (p.cutMain[k] | p.cutSub[j]);
     f.maskB = run & ~f.maskA;
     _profFrameLen = (uint32_t)numSamples;
 }
@@ -568,12 +593,15 @@ bool IRAM_ATTR DspPipeline::stagesShareModule(const DspFrame& next, const DspFra
 
 static inline void frameBuffers(DspFrame& f, float** buf) {
     for (size_t i = 0; i < GRAPH_MAX_BUFFERS; i++) buf[i] = f.buf[i];
+#ifdef USING_AUX_IN
+    buf[GRAPH_AUX_BUFFER] = f.aux;
+#endif
 }
 
 void IRAM_ATTR DspPipeline::runStageA(DspFrame& f) {
     const bool     prof = _profiling;
     const uint32_t t0   = prof ? esp_cpu_get_cycle_count() : 0;
-    float* buf[GRAPH_MAX_BUFFERS];
+    float* buf[GRAPH_SLOTS];
     frameBuffers(f, buf);
     runSteps(*f.prog, f.maskA, buf, f.n, &_padA, f.delay);
     if (prof) _profStageA.profAdd(esp_cpu_get_cycle_count() - t0);
@@ -582,7 +610,7 @@ void IRAM_ATTR DspPipeline::runStageA(DspFrame& f) {
 void IRAM_ATTR DspPipeline::runStageB(DspFrame& f) {
     const bool     prof = _profiling;
     const uint32_t t0   = prof ? esp_cpu_get_cycle_count() : 0;
-    float* buf[GRAPH_MAX_BUFFERS];
+    float* buf[GRAPH_SLOTS];
     frameBuffers(f, buf);
     runSteps(*f.prog, f.maskB, buf, f.n, &scratchpad, f.delay);
     float* out = buf[f.prog->mainBuf];
@@ -788,16 +816,17 @@ bool IRAM_ATTR DspPipeline::guardSub(float* buf, size_t numSamples) {
 #if DSP_DUAL_CORE
 const float* IRAM_ATTR DspPipeline::processSubFrame(DspFrame& f) {
     if (!_subGain.isEnabled() || f.n > DSP_FRAME_SIZE) return nullptr;
-    return f.subOn ? f.buf[f.prog->subBuf] : silentSub(f.n);   // !subOn: switched on after this block entered
+    return f.subOn ? f.buf[f.prog->subBuf] : silentSub(f.buf[f.prog->mainBuf ? 0 : 1], f.n);   // !subOn: switched on after this block entered
 }
 
-const float* DspPipeline::silentSub(size_t numSamples) {
+const float* DspPipeline::silentSub(float* buf, size_t numSamples) {
     if (!_subGain.isEnabled() || numSamples > DSP_FRAME_SIZE) return nullptr;
-    memset(_buf[0], 0, numSamples * 2 * sizeof(float));
-    return _buf[0];
+    memset(buf, 0, numSamples * 2 * sizeof(float));
+    return buf;
 }
 #endif
 
+#if DSP_PLAIN_PATH
 const float* IRAM_ATTR DspPipeline::processSub(size_t numSamples) {
     if (_subTapN == 0 || numSamples != _subTapN) return nullptr;    // sub off, or not the block of the last processFrame()
     _subTapN = 0;
@@ -806,7 +835,8 @@ const float* IRAM_ATTR DspPipeline::processSub(size_t numSamples) {
     const uint32_t profT0 = prof ? esp_cpu_get_cycle_count() : 0;
 
     const GraphProgram& p = _prog[_active];
-    float* buf[GRAPH_MAX_BUFFERS] = { _mainIn };
+    float* buf[GRAPH_SLOTS] = { _mainIn };
+    buf[GRAPH_AUX_BUFFER] = _auxIn;
     for (size_t i = 1; i < GRAPH_MAX_BUFFERS; i++) buf[i] = _buf[i - 1];
     runSteps(p, p.allMask & ~p.cutMain[p.nMain], buf, numSamples, &scratchpad, _delays);
     float* out = buf[p.subBuf];
@@ -814,4 +844,5 @@ const float* IRAM_ATTR DspPipeline::processSub(size_t numSamples) {
     if (prof) _profSub.profAdd(esp_cpu_get_cycle_count() - profT0);
     return out;
 }
+#endif // DSP_PLAIN_PATH
 #endif

@@ -36,7 +36,11 @@ public:
 
     // ── audio task ─────────────────────────────────────────────────────────
     void feedLevel(const float* samples, size_t total);     // raw input block, before the DSP
-    void feedAux(const float* samples, size_t total);       // block of the second input
+    void feedAux(const float* samples, size_t total);       // block of the second input; counts for mute and automatic off while the graph lets it through
+    /** After both levels: only the source that the user picked is heard, a change glides over one block. Works on the inputs, not on
+     *  the graph: what its mixers are set to stays. Returns the buffer for the sounds of the device: heard with every source. */
+    float* pickSource(float* in, float* aux, size_t frames);
+    void soundPlaying();                // a sound of the device counts for mute and automatic off like music
     bool dualCore() const { return _dualCore; }
     bool holding() const;               // holdMute() in progress: the output stays digitally silent too, and fades in after it
 
@@ -52,15 +56,16 @@ public:
     uint32_t powerOffMs() const { return _powerOffMs; }     // how long to hold the button to switch off
 
     // ── sounds ─────────────────────────────────────────────────────────────
-    void  setSoundsAvailable() { _sounds = true; }
-    float soundDb(uint8_t slot) const { return _soundDb[slot]; }        // SoundSlot
+    void  setSoundsAvailable(bool forSource = false) { _sounds = true; _sourceSounds = forSource; }
+    float soundDb(uint8_t slot) const { return slot < 4 ? _soundDb[slot] : _sourceDb; }        // SoundSlot
     void  needLevel(bool on) { _levelNeeded = on; }         // musicPlaying() is used
-    bool  musicPlaying() const;         // the input was above mute_db within the last second
+    bool  musicPlaying() const;         // the input from the Bluetooth module was above mute_db within the last second
 
     // ── CLI ────────────────────────────────────────────────────────────────
     bool set(uint8_t key, float value);                     // false: unknown key or value not usable
     void report(UartProtocol& uart);
     void setDualCoreAvailable(bool available) { _dualAvail = available; }
+    uint8_t source() const { return _source; }              // SYS_KEY_SOURCE
 
     // ── requests for main.cpp (true once, about 300 ms after the command so its reply gets out) ──
     bool takeWifiRequest();
@@ -88,24 +93,31 @@ private:
     // power button, automatic off and sounds, a record of their own
     void loadPower();
     void savePower();
-    uint8_t  _powerSet = 0;                                 // which of them the user stored
+    uint16_t _powerSet = 0;                                 // which of them the user stored
     uint16_t _powerOnMs = 1000, _powerOffMs = 5000;
     volatile uint16_t _autoOffMin = 0;
-    bool     _sounds = false;
-    volatile int8_t _soundDb[4] = { -10, -10, -10, -10 };
+    volatile uint8_t _source = 0;                           // SYS_KEY_SOURCE
+    float    _sourceGain[2] = { 1.0f, 1.0f };               // audio task
+    bool     _sounds = false, _sourceSounds = false;
+    volatile int8_t _soundDb[4] = { -10, -10, -10, -10 }, _sourceDb = -10;
     volatile bool   _levelNeeded = false;
     volatile uint32_t _idleSinceMs = 0;                     // music or a new clock was last seen then
     bool     _idleClock = false;
-    uint8_t  _skipped = 0;                                  // audio task
 
     // level detector: each variable has one writer
+    struct InputLevel {                                     // audio task
+        volatile uint32_t loudMs = 0;                       // when it was above mute_db the last time,
+        volatile bool     signal = false;                   // if it ever was
+        volatile float    hold = 0.0f;                      // for the CLI
+        uint32_t          holdMs = 0;
+        uint8_t           skipped = 0;
+    };
+    bool levelDue(InputLevel& in, bool seldom);
+    void measure(InputLevel& in, const float* samples, size_t total);
+    uint8_t heardInputs() const;                            // GRAPH_INPUT_*: what the graph lets through of the source
+    bool lastLoud(uint32_t& atMs) const;                    // the latest of the inputs that are heard; false: never
+    InputLevel        _main, _aux, _own;                    // _own: sounds of the device
     volatile float    _thresholdLin = 0.0f;
-    volatile uint32_t _lastLoudMs = 0;                      // audio task
-    volatile bool     _haveSignal = false;                  // audio task
-    volatile float    _peakHold = 0.0f;                     // audio task
-    uint32_t          _peakHoldMs = 0;                      // audio task
-    volatile float    _auxHold = 0.0f;                      // audio task
-    uint32_t          _auxHoldMs = 0;                       // audio task
     volatile bool     _mutedByLevel = true;                 // control tasks
     volatile uint32_t _meterUntilMs = 0;                    // measure for the CLI even with another source
     volatile bool     _metering = false;

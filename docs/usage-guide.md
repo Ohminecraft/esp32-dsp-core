@@ -51,6 +51,20 @@ The sub output has two channels. The factory drawing has a **Mono** block on the
 
 **Mixer** adds signals, so that a part of the music can take another way, for example a strongly compressed branch next to the original. Put the Mixer into a wire, then draw further wires to it, up to four. Its panel has a switch, gain and phase for each input. A new input starts at -6 dB. What you set there is heard at once if the input is on the device already, otherwise after **Apply**. The classic ESP32 cannot run mixers.
 
+<a name="aux-in"></a>
+**AUX IN** is the [second input](./getting-started.md#second-input). The list shows it if the firmware has one. To hear both inputs:
+
+1. Drag a **Mixer** onto the wire between IN and MM Gain.
+2. Drag **AUX IN** to an empty place, and draw a wire from it to the Mixer.
+3. **Apply**. The panel of the Mixer has the gain and the switch of each input.
+
+**Source** above the drawing chooses what is heard: Bluetooth or AUX. It acts at once and belongs to the device, not to the drawing or a preset. In the CLI it is `sys.source`, and there `mix` lets you hear both together. A new device plays Bluetooth.
+
+- Effects for one input alone go into its wire to the Mixer. AUX IN can also join further down the path, or feed only the sub.
+- When you add or remove it, the sound stops for a moment: the device opens the input only while the drawing uses it, because it takes 17 KB of memory. If there is not enough, the drawing is refused.
+- The mute by level and the automatic switching off listen to the inputs that are heard.
+- The [sounds](#sounds) are heard with every source.
+
 **Names** belong to the drawing: they are part of the draft, of presets and of files. In the CLI a block keeps its short name, `eq3`.
 
 The numbers beside the zoom buttons are the load of the two cores. The load of a single block is shown on the block.
@@ -139,12 +153,14 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `graph add mix before drc`, `graph connect comp mix1` | a mixer in front of the DRC, and a second signal into it |
 | `graph add comp before mix1.in2` | a block into the wire of its second input |
 | `set mix1.in2 gain=-3 invert=on` | set an input of the mixer that is in use |
+| `graph add mix before menu_gain`, `graph add aux`, `graph connect aux mix1` | mix the [second input](#aux-in) with the first |
+| `set sys.source aux` | hear only the second one, `bt` only the first, `mix` both |
 | `graph name eq3 Front speakers` | give a block a name; without a text the name is taken away |
 | `set comp.k2 level=-50 gain=6 width=6` | second point of the curve of the Compander. `set comp.k2 off` removes it |
 | `set eq1.filter svf` | how the filters of a block are calculated: `biquad` or `svf` |
 | `get bassenh1.adv`, `set bassenh1.adv.gate -100` | [hidden parameters](./parameter-tuning.md#hidden-parameters) of an effect, which no panel shows. `set bassenh1.adv factory` puts them back |
 | `sys` | show the system settings |
-| `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off and for Bluetooth |
+| `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off, for Bluetooth and for the source |
 | `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
 | `log on`, `prof on` | show the log and the CPU profile of the device |
 
@@ -161,8 +177,10 @@ System settings are applied and stored at once:
 | `sys.power_on_ms` | how long to hold the power button to switch on, 0 to 10000. 0 = at once |
 | `sys.power_off_ms` | how long to hold it to switch off, 1000 to 20000 |
 | `sys.auto_off_min` | switch off after so many minutes without a clock or with an input quieter than `sys.mute_db`, up to 1440. 0 = never |
-| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db` | level of the [sounds](#sounds), -60 to 0 dB |
+| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db`, `sys.source_db` | level of the [sounds](#sounds), -60 to 0 dB |
 | `sys.bt_query`, `sys.bt_connected` | how the Bluetooth module is asked for the connected device, see [Sounds for Bluetooth](#bluetooth-sounds) |
+| `sys.source` | what is heard: `bt`, `aux` or `mix`. Only with a [second input](#aux-in) |
+| `sys.enc_turn` ... `sys.enc_long`, `sys.at1` ... `sys.at3`, `sys.bt_vol_up`, `sys.bt_vol_down`, `sys.tone_db` | the [encoder](#encoder) of a device without a display |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | battery: cells in series, capacity, shunt of the INA226. Only there when the device has one |
 
 `sys defaults` sets them back, except WiFi and battery. `reboot` restarts the device.
@@ -201,12 +219,23 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 - The first one is only played after switching on, not after `reboot`. A new sample rate, for example when a phone connects, ends it.
 - When switching off, the music fades out first. If the battery is empty the device switches off without a sound.
 
+<a name="source-sounds"></a>
+**Sounds for the source** (ESP32-S3 with 16 MB flash and a [second input](#aux-in)): one for Bluetooth, one for AUX.
+
+| Command | What it does |
+|---|---|
+| `sound source_bt load`, `sound source_aux load` | store the first 5 seconds of a file. `play` and `remove` as above |
+| `set sys.source_db -20` | level of both, -10 dB at first |
+
+- They are played when the source changes, no matter whether by the app, the CLI or the encoder. The music is 20 dB lower until they are over. A new change ends the one before.
+- `mix` has no sound, and there is none while the drawing has no AUX IN.
+
 <a name="bluetooth-sounds"></a>
 **Sounds for Bluetooth** (ESP32-S3 with 16 MB flash, and a module that takes AT commands): one for a device that connects, one for a device that disconnects.
 
 | Command | Does |
 |---|---|
-| `sound connect load`, `sound disconnect load` | store the first 3 seconds of a file. `play` and `remove` as above |
+| `sound connect load`, `sound disconnect load` | store the first 5 seconds of a file. `play` and `remove` as above |
 | `set sys.connect_db -20`, `set sys.disconnect_db -20` | level, -10 dB at first |
 | `set sys.bt_query AT+GRBN` | the command that asks for the connected device |
 | `set sys.bt_connected +REMOTE_NAME` | the text that its answer has when a device is connected |
@@ -232,6 +261,48 @@ The module does not say by itself that a device came or went, so the ESP32 asks 
 | flashing red | almost no memory left |
 
 **Display and encoder** (ESP32-S3, `USING_DISPLAY`): volume, bass, mid and treble, buttons for the Bluetooth module, brightness and WiFi, presets and a menu of effects. That menu shows the built-in blocks of the drawing in the order they run, with their switches and settings. Blocks you added are not in it, and the drawing itself can only be changed in the app.
+
+<a name="encoder"></a>
+**Encoder without a display** (`USING_ENCODER`, see [Wiring](./getting-started.md#encoder-and-potentiometers)). Every gesture has an action that you can change in the CLI:
+
+| Gesture | Setting | At first |
+|---|---|---|
+| turn | `sys.enc_turn` | `volume` |
+| turn while pressed | `sys.enc_push_turn` | `sub` |
+| click once / twice / three times | `sys.enc_click1` / `click2` / `click3` | `tone` / `source` / `preset` |
+| hold for 1 s | `sys.enc_hold` | `mute` |
+| hold for 5 s | `sys.enc_long` | `wifi` |
+
+| Action | What it does |
+|---|---|
+| `volume`, `bass`, `mid`, `treble`, `sub` | only for turning: volume 2 dB per step, the others 1 dB |
+| `bt_volume` | only for turning: the volume of the Bluetooth module, one AT command per step: `sys.bt_vol_up` or `sys.bt_vol_down` |
+| `volume_both` | only for turning: `volume` and `bt_volume` together |
+| `tone` | the knob changes bass, then mid, treble and then what `sys.enc_turn` says again, one further with each click. After 8 s without a turn it is back there, too |
+| `source` | changes over between Bluetooth and AUX |
+| `preset` | the next preset that was saved |
+| `mute`, `wifi` | on and off |
+| `at1`, `at2`, `at3` | send the AT command `sys.at1` ... `sys.at3` to the Bluetooth module, for example `set sys.at1 AT+PLAY` |
+| `none` | nothing |
+
+Example: `set sys enc_click1=at1 enc_hold=tone`. An action that the firmware cannot do is refused.
+
+- **Volume of the Bluetooth module**: `set sys.enc_push_turn bt_volume` for turning while pressed, or `set sys.enc_turn volume_both` for both volumes with one knob. At first the commands are `AT+VUP` and `AT+VDN`; for another firmware of the module change them, for example `set sys.bt_vol_up <command>`. How much a step is, and whether the volume shown on the phone moves along, is up to the module. AUX does not go through it.
+- Volume, tone and sub level belong to the device: they stay when the preset changes, and are stored 3 s after the last turn. If you set the gain of Sub Gain in the app, that of the presets counts again.
+- Each click for `tone` answers with a short tone: low for bass, middle for mid, high for treble, two for back again. The music is 20 dB lower meanwhile. `sys.tone_db` is their level, -10 dB at first, -60 switches them off.
+- With a double or triple click in use, a single click takes 0.3 s to act. `set sys enc_click2=none enc_click3=none` makes it immediate.
+- With **tone potentiometers** (`USING_TONE_POTS`) bass, mid and treble are where the potentiometers stand, and the middle is 0 dB. The encoder then has no tone, and one click mutes.
+
+The status light answers (ESP32-S3):
+
+| Light | Meaning |
+|---|---|
+| steady orange / green / blue | the knob changes bass / mid / treble |
+| one white flash | back at the volume, or a command was sent |
+| blue once, orange twice | source: Bluetooth, AUX |
+| purple flashes | number of the preset |
+| steady red | muted |
+| two red flashes | not possible, for example no other preset saved |
 
 ### 8. If something is wrong
 
@@ -293,6 +364,20 @@ Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật.
 Ngõ ra sub có hai kênh. Sơ đồ xuất xưởng có khối **Mono** trên đường này nên cả hai kênh đều là (L+R)/2. Xoá khối đó thì ngõ ra sub thành stereo: trái ra một kênh của DAC thứ hai, phải ra kênh kia. ESP32 đời cũ chỉ có một kênh ở đây và tự trộn thành mono.
 
 **Mixer** cộng các tín hiệu lại, để một phần nhạc đi theo đường khác, ví dụ một nhánh nén mạnh chạy song song với tín hiệu gốc. Đặt Mixer vào một dây rồi kéo thêm dây đến nó, tối đa bốn dây. Bảng chỉnh có công tắc, gain và đảo pha cho từng ngõ vào, ngõ mới để sẵn -6 dB. Ngõ nào đã có trên thiết bị thì chỉnh là nghe thấy ngay, ngõ mới vẽ thì phải bấm **Apply**. ESP32 đời cũ không chạy được Mixer.
+
+<a name="khoi-aux-in"></a>
+**AUX IN** là [ngõ vào thứ hai](./getting-started.md#ngo-vao-thu-hai), chỉ có trong danh sách khi firmware hỗ trợ. Để nghe cả hai ngõ vào:
+
+1. Kéo **Mixer** thả lên dây giữa IN và MM Gain.
+2. Kéo **AUX IN** vào chỗ trống, rồi nối dây từ nó đến Mixer.
+3. Bấm **Apply**. Bảng chỉnh của Mixer có gain và công tắc cho từng ngõ.
+
+Ô **Source** phía trên hình vẽ chọn nghe Bluetooth hay AUX. Chọn là đổi ngay, và lựa chọn này thuộc về thiết bị chứ không thuộc hình vẽ hay preset. Trong CLI là `sys.source`, ở đó có thêm `mix` để nghe cả hai cùng lúc. Thiết bị mới thì phát Bluetooth.
+
+- Hiệu ứng dành riêng cho một ngõ thì đặt trên dây từ ngõ đó đến Mixer. AUX IN cũng có thể vào ở đoạn sau của đường tín hiệu, hoặc chỉ ra sub.
+- Khi thêm hoặc bỏ khối này, tiếng ngắt một lúc: ngõ vào tốn 17 KB bộ nhớ nên thiết bị chỉ mở khi hình vẽ có dùng. Không đủ bộ nhớ thì hình vẽ bị từ chối.
+- Mute theo mức tín hiệu và tự tắt nguồn tính theo những ngõ vào đang được nghe.
+- [Các âm báo](#am-bat-tat) luôn nghe được, chọn nguồn nào cũng vậy.
 
 **Tên khối** thuộc về hình vẽ: nằm trong bản nháp, preset và file. Trong CLI khối vẫn dùng tên ngắn, `eq3`.
 
@@ -370,10 +455,11 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 
 - `graph add`, `graph connect`... chỉ là bản nháp, phải có `graph apply`.
 - `graph add mix before drc` rồi `graph connect comp mix1` để trộn thêm tín hiệu sau Compander, `set mix1.in2 gain=-3` chỉnh ngõ vào thứ hai, `graph add comp before mix1.in2` đặt thêm khối vào nhánh đó.
+- `graph add mix before menu_gain`, `graph add aux` rồi `graph connect aux mix1` để trộn [ngõ vào thứ hai](#khoi-aux-in) với ngõ thứ nhất, `set sys.source aux` để chỉ nghe ngõ thứ hai.
 - `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng.
-- `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat), `sound connect load` nạp [âm Bluetooth](#am-bluetooth).
+- `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat), `sound connect load` nạp [âm Bluetooth](#am-bluetooth), `sound source_aux load` nạp [âm đổi nguồn](#am-doi-nguon).
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
 - `log on` hiện log của thiết bị, `prof on` hiện thêm số đo CPU.
 
@@ -390,8 +476,10 @@ Các cài đặt hệ thống có tác dụng và được lưu ngay:
 | `sys.power_on_ms` | giữ nút nguồn bao lâu để bật, 0 đến 10000. 0 = bật ngay |
 | `sys.power_off_ms` | giữ nút nguồn bao lâu để tắt, 1000 đến 20000 |
 | `sys.auto_off_min` | tự tắt sau bao nhiêu phút mất clock hoặc tín hiệu nhỏ hơn `sys.mute_db`, tối đa 1440. 0 = không tự tắt |
-| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db` | âm lượng của [âm bật, âm tắt](#am-bat-tat) và [âm Bluetooth](#am-bluetooth), -60 đến 0 dB |
+| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db`, `sys.source_db` | âm lượng của [âm bật, âm tắt](#am-bat-tat), [âm Bluetooth](#am-bluetooth) và [âm đổi nguồn](#am-doi-nguon), -60 đến 0 dB |
 | `sys.bt_query`, `sys.bt_connected` | cách hỏi module Bluetooth xem có thiết bị nào đang kết nối, xem [Âm Bluetooth](#am-bluetooth) |
+| `sys.source` | nghe nguồn nào: `bt`, `aux` hoặc `mix`. Chỉ có khi firmware có [ngõ vào thứ hai](#khoi-aux-in) |
+| `sys.enc_turn` ... `sys.enc_long`, `sys.at1` ... `sys.at3`, `sys.bt_vol_up`, `sys.bt_vol_down`, `sys.tone_db` | [núm xoay](#num-xoay) của thiết bị không có màn hình |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | pin: số cell nối tiếp, dung lượng, điện trở shunt của INA226. Chỉ có khi thiết bị gắn INA226 |
 
 `sys defaults` đưa về mặc định, trừ WiFi và pin. `reboot` khởi động lại thiết bị.
@@ -430,12 +518,23 @@ Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_res
 - Âm bật chỉ phát khi bật máy, không phát sau `reboot`. Đổi tần số lấy mẫu, ví dụ lúc điện thoại kết nối, sẽ ngắt âm này.
 - Khi tắt, nhạc nhỏ dần rồi mới tới âm tắt. Hết pin thì tắt ngay, không có âm.
 
+<a name="am-doi-nguon"></a>
+**Âm đổi nguồn** (ESP32-S3 có flash 16 MB và [ngõ vào thứ hai](#khoi-aux-in)): một âm cho Bluetooth, một âm cho AUX.
+
+| Lệnh | Tác dụng |
+|---|---|
+| `sound source_bt load`, `sound source_aux load` | lưu 5 giây đầu của file. `play` và `remove` như trên |
+| `set sys.source_db -20` | âm lượng của cả hai, ban đầu là -10 dB |
+
+- Âm phát khi đổi nguồn, dù đổi bằng app, CLI hay núm xoay. Nhạc nhỏ đi 20 dB cho tới khi hết âm. Đổi tiếp thì âm trước dừng lại.
+- `mix` không có âm, và khi hình vẽ không có AUX IN thì cũng không có.
+
 <a name="am-bluetooth"></a>
 **Âm Bluetooth** (ESP32-S3 có flash 16 MB, và module nhận lệnh AT): một âm khi có thiết bị kết nối, một âm khi thiết bị ngắt kết nối.
 
 | Lệnh | Tác dụng |
 |---|---|
-| `sound connect load`, `sound disconnect load` | lưu 3 giây đầu của file. `play` và `remove` như trên |
+| `sound connect load`, `sound disconnect load` | lưu 5 giây đầu của file. `play` và `remove` như trên |
 | `set sys.connect_db -20`, `set sys.disconnect_db -20` | âm lượng, ban đầu là -10 dB |
 | `set sys.bt_query AT+GRBN` | lệnh dùng để hỏi thiết bị đang kết nối |
 | `set sys.bt_connected +REMOTE_NAME` | đoạn chữ có trong câu trả lời khi có thiết bị kết nối |
@@ -461,6 +560,48 @@ Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 
 | nháy đỏ | gần hết bộ nhớ |
 
 **Màn hình và núm xoay** (ESP32-S3, `USING_DISPLAY`): âm lượng, bass, mid, treble, các nút cho module Bluetooth, độ sáng và WiFi, preset và danh sách hiệu ứng. Danh sách này gồm các khối có sẵn đang nằm trong hình vẽ, theo thứ tự chạy, kèm công tắc và thông số. Khối bạn thêm vào không có ở đây, và hình vẽ chỉ sửa được trong app.
+
+<a name="num-xoay"></a>
+**Núm xoay không cần màn hình** (`USING_ENCODER`, cách nối dây ở [Nối dây](./getting-started.md#num-xoay-va-chiet-ap)). Mỗi thao tác được gán một việc, đổi được trong CLI:
+
+| Thao tác | Cài đặt | Ban đầu |
+|---|---|---|
+| vặn | `sys.enc_turn` | `volume` |
+| nhấn giữ và vặn | `sys.enc_push_turn` | `sub` |
+| nhấn 1 / 2 / 3 lần | `sys.enc_click1` / `click2` / `click3` | `tone` / `source` / `preset` |
+| giữ 1 giây | `sys.enc_hold` | `mute` |
+| giữ 5 giây | `sys.enc_long` | `wifi` |
+
+| Việc | Tác dụng |
+|---|---|
+| `volume`, `bass`, `mid`, `treble`, `sub` | chỉ gán được cho thao tác vặn: âm lượng mỗi nấc 2 dB, các mục còn lại 1 dB |
+| `bt_volume` | chỉ gán được cho thao tác vặn: âm lượng của module Bluetooth, mỗi nấc gửi một lệnh AT: `sys.bt_vol_up` hoặc `sys.bt_vol_down` |
+| `volume_both` | chỉ gán được cho thao tác vặn: `volume` và `bt_volume` cùng lúc |
+| `tone` | mỗi lần nhấn, núm chuyển sang chỉnh bass, mid, treble rồi về lại việc đặt ở `sys.enc_turn`. Không vặn trong 8 giây thì cũng tự về |
+| `source` | đổi qua lại giữa Bluetooth và AUX |
+| `preset` | preset kế tiếp đã được lưu |
+| `mute`, `wifi` | bật và tắt |
+| `at1`, `at2`, `at3` | gửi lệnh AT đặt ở `sys.at1` ... `sys.at3` đến module Bluetooth, ví dụ `set sys.at1 AT+PLAY` |
+| `none` | không làm gì |
+
+Ví dụ: `set sys enc_click1=at1 enc_hold=tone`. Việc nào firmware không làm được thì bị từ chối.
+
+- **Âm lượng của module Bluetooth**: `set sys.enc_push_turn bt_volume` để chỉnh khi nhấn giữ và vặn, hoặc `set sys.enc_turn volume_both` để một núm chỉnh cả hai âm lượng. Ban đầu hai lệnh là `AT+VUP` và `AT+VDN`; firmware khác của module thì đổi lại, ví dụ `set sys.bt_vol_up <lệnh>`. Mỗi nấc to nhỏ bao nhiêu, và mức hiện trên điện thoại có chạy theo không, là do module. AUX không đi qua âm lượng này.
+- Âm lượng, bass, mid, treble và mức sub thuộc về thiết bị: đổi preset vẫn giữ nguyên, và được lưu 3 giây sau lần vặn cuối. Nếu chỉnh gain của Sub Gain trong app thì mức sub lại theo preset.
+- Mỗi lần nhấn để đổi `tone` có một tiếng ngắn báo lại: trầm là bass, vừa là mid, cao là treble, hai tiếng là đã về lại như cũ. Trong lúc đó nhạc nhỏ đi 20 dB. `sys.tone_db` là âm lượng của các tiếng này, ban đầu -10 dB, đặt -60 là tắt.
+- Khi có dùng nhấn 2 hoặc 3 lần, nhấn 1 lần phải chờ 0.3 giây mới có tác dụng. `set sys enc_click2=none enc_click3=none` thì có tác dụng ngay.
+- Có **chiết áp bass, mid, treble** (`USING_TONE_POTS`) thì ba mức này theo vị trí chiết áp, chính giữa là 0 dB. Khi đó núm xoay không chỉnh âm sắc nữa, và nhấn 1 lần là mute.
+
+Đèn trạng thái báo lại (ESP32-S3):
+
+| Đèn | Ý nghĩa |
+|---|---|
+| sáng cam / xanh lá / xanh dương | núm đang chỉnh bass / mid / treble |
+| nháy trắng một lần | đã về lại âm lượng, hoặc đã gửi lệnh |
+| xanh dương 1 lần, cam 2 lần | nguồn: Bluetooth, AUX |
+| nháy tím | số lần nháy là số preset |
+| sáng đỏ | đang mute |
+| nháy đỏ hai lần | không làm được, ví dụ chưa lưu preset nào khác |
 
 ### 8. Khi có vấn đề
 

@@ -39,6 +39,9 @@ function empty() {
     };
 }
 
+/** The firmware has a second input (USING_AUX_IN): it reports its level, sys.aux_level. */
+const hasAux = (model) => model.sys[0x8A] !== undefined;
+
 const isDrc = (model, mod) => mod === MODULE.DRC || mod === MODULE.SUB_DRC ||
     !!model.graph?.nodes.some(n => n.id === mod && n.kind === TYPE.DRC);        // added: the graph comes first
 
@@ -156,5 +159,5 @@ function createDevice() {
     return dev;
 }
 
-return { empty, update, createDevice, emptyBand, emptyKnee, emptyEq };
+return { empty, update, createDevice, hasAux, emptyBand, emptyKnee, emptyEq };
 })();

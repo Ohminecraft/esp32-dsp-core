@@ -24,6 +24,8 @@
 
 // Internal RAM that has to stay free for tasks, WiFi and serial. A block that would go below it is refused.
 #define BLOCK_HEAP_RESERVE  (24 * 1024)
+// What the port of the second input takes when a graph has one: the DMA buffers and their descriptors
+#define AUX_PORT_BYTES      (DSP_DMA_BUFFER_COUNT * (DSP_FRAME_SAMPLES * 4 + 64))
 
 /** A block of its own on the heap with factory values. nullptr: unknown type, or too little internal RAM left. */
 DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate);

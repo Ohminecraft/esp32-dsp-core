@@ -2,13 +2,14 @@
  * @file bass_enhancer.cpp
  * @brief Bass Enhancer, see bass_enhancer.h
  *
- * Per frame: 3 second-order and 8 first-order filters for each channel, and about 40 other operations. No function of the maths
- * library in process(), and two divisions per CHUNK.
+ * Per frame: 3 second-order and 8 first-order filters for each channel, and about 40 other operations; with lookahead 4 values into
+ * the delay line and 4 out of it. No function of the maths library in process(), and two divisions per CHUNK.
  */
 
 #include "bass_enhancer.h"
 #include "dsp_pipeline.h"
 #include <math.h>
+#include <string.h>
 #include <complex>
 
 static int32_t limited(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -20,14 +21,18 @@ void BassEnhancer::init(int32_t sampleRate, int32_t numChannels) {
     _raiseCoef   = calc_envelope_coeff_f(chunks, RAISE_MS);
     _changeCoef  = calc_envelope_coeff_f(chunks, CHANGE_MS);
     _meterCoef   = calc_envelope_coeff_f(chunks, METER_MS);
+    if (!_ring) _ring = (float*)PSRAM_MALLOC(LATE_MAX * 4 * sizeof(float));      // without memory: no lookahead
     design();
     targets();
+    setLookahead(_lookaheadMs);
     reset();
 }
 
 void BassEnhancer::reset() {
     for (Biquad* f : { &_split, &_directHp, &_raisedHp }) f->reset();
     for (Channel& c : _ch) { c = Channel(); c.n = _maxN; }
+    if (_ring) memset(_ring, 0, _late * 4 * sizeof(float));
+    _at = 0;
     _bass = _toBass; _high = _toHigh; _note = _toNote; _even = _toEven;
     _raise = _awake = _average = _peak = 0.0f;
     _guard = 1.0f;
@@ -41,6 +46,19 @@ void BassEnhancer::setBalance  (int32_t percent) { _balance    = limited(percent
 void BassEnhancer::setLowPass  (int32_t hz)      { _lowPassHz  = limited(hz, 40, 400); design(); targets(); }
 void BassEnhancer::setHighPass (int32_t hz)      { _highPassHz = limited(hz, 20, 200); design(); targets(); }
 void BassEnhancer::setCrossover(int32_t hz)      { _xoverHz    = limited(hz, 40, 500); design(); }
+
+void BassEnhancer::setLookahead(float ms) {
+    _lookaheadMs = fminf(fmaxf(ms, 0.0f), 5.0f);                                // NaN: 0
+    int late = _ring ? (int)(_lookaheadMs * 0.001f * (float)_sampleRate + 0.5f) : 0;
+    if (late > LATE_MAX) late = LATE_MAX;
+    if (late == _late) return;
+    _late = late;
+    if (_late) {
+        memset(_ring, 0, _late * 4 * sizeof(float));
+        _yieldCoef = 1.0f - expf(-3.0f * (float)CHUNK / (float)_late);          // 95 % of the way when the note is there
+    }
+    _at = 0;
+}
 
 // Corners that belong to the two parameters
 static float lowCorner (int32_t highPassHz) { return 8.0f + 0.79f * (float)highPassHz; }
@@ -73,6 +91,9 @@ void BassEnhancer::design() {
     _perKnee  = low / KNEE;
     _riseStep = RISE * _risePercent * 0.01f / (low * chunks);
     _fallStep = FALL * _fallPercent * 0.01f * low / chunks;
+    // How far the peaks of a steady sine stay above the level it is brought to: they take away what rises in between. And 0.4 dB
+    const float part = _riseStep / _fallStep;
+    _far = sqrtf(1.1f * (1.0f + 1.6f * powf(part, 2.0f / 3.0f) + 0.6f * part));
 
     _silence   = powf(10.0f, _gateDb / 20.0f);
     _maxN      = 1.0f / sqrtf(_silence);
@@ -130,6 +151,8 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
     }
 
     float raise = _raise, note = _note, square = _even;
+    const int late = _late;
+    int at = _at;
     for (int from = 0; from < n; from += CHUNK) {
         const int to = from + CHUNK < n ? from + CHUNK : n;
 
@@ -148,7 +171,8 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
         if (_awake < 1e-4f) _awake = 0.0f;
 
         // Levelling. When it falls, the new value is in the equation for itself: stable at any level
-        auto follow = [this](float now, float level) {
+        auto follow = [this, late](float now, float level) {
+            if (late && level * now * now > _far * _far) now = _far * fast_rsqrt(level);
             const float part = now * _perKnee, speed = part > 1.0f ? part : 1.0f;
             const float fall = _fallStep * speed;
             const float to   = level * now * now > 1.0f ? (now + fall) / (1.0f + fall * level * now) : now + _riseStep * speed;
@@ -157,9 +181,21 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
         const float nextL = follow(left.n, peakL), nextR = follow(right.n, peakR);
         const float reached = _reach * (nextL < nextR ? nextL : nextR);         // the louder channel counts
         const float target  = _maxRaise * (reached < 1.0f ? reached : 1.0f) * _awake;
-        const float raiseStep = _raiseCoef * (target - raise) * PER;
+        const float raiseStep = (late && target < raise ? _yieldCoef : _raiseCoef) * (target - raise) * PER;
         const float noteStep = _changeCoef * (_toNote - note) * PER, squareStep = _changeCoef * (_toEven - square) * PER;
         const float stepL = (nextL - left.n) * PER, stepR = (nextR - right.n) * PER;
+
+        // The level is known, now the sound has to wait
+        if (late) {
+            float* slot = _ring + 4 * at;
+            for (int i = from; i < to; i++) {
+                const float a = slot[0], b = slot[1], c = slot[2], d = slot[3];
+                slot[0] = lowL[i]; slot[1] = lowR[i]; slot[2] = highL[i]; slot[3] = highR[i];
+                lowL[i] = a; lowR[i] = b; highL[i] = c; highR[i] = d;
+                slot += 4;
+                if (++at == late) { at = 0; slot = _ring; }
+            }
+        }
 
         // Bass above the lower corner, and its square
         float evenL[CHUNK], evenR[CHUNK];
@@ -197,7 +233,7 @@ void IRAM_ATTR BassEnhancer::process(float* __restrict samples, size_t numSample
             right.square = sr; right.up1 = tr; right.up2 = ur;
         }
     }
-    _raise = raise; _note = note; _even = square;
+    _raise = raise; _note = note; _even = square; _at = at;
 
     // The direct way begins at the upper corner
     {

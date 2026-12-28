@@ -74,7 +74,30 @@ void DspSplit::flush() {
     _havePrev = false;
 }
 
-DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples) {
+// Everything on this core. A block that waited for stage B is dropped.
+DspSplit::Out IRAM_ATTR DspSplit::processAlone(size_t numSamples) {
+    flush();
+    DspFrame& f = _frame[_w];
+    _p->takeGuardReset();
+    _p->planStages(f, numSamples, true);
+    const uint32_t t0 = micros();
+    _p->runStageB(f);
+    Out out;
+    out.main = f.buf[f.prog->mainBuf];
+    out.sub  = nullptr;
+#ifdef USING_SUB_OUT
+    out.sub  = _p->processSubFrame(f);
+#endif
+    out.n = numSamples;
+    out.busyUs = micros() - t0;
+    _usA = 0;
+    _usB = out.busyUs;
+    if (out.busyUs > _maxB) _maxB = out.busyUs;
+    return out;
+}
+
+DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples, bool parallel) {
+    if (!parallel) return processAlone(numSamples);
     DspFrame& cur  = _frame[_w];
     DspFrame& prev = _frame[_w ^ 1];
     const uint32_t lastA = _usA;                   // the worker is idle here
@@ -104,7 +127,7 @@ DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples) {
         memset(prev.buf[0], 0, numSamples * DSP_NUM_CHANNELS * sizeof(float));
         out.main = prev.buf[0];
 #ifdef USING_SUB_OUT
-        out.sub = _p->silentSub(numSamples);
+        out.sub = _p->silentSub(prev.buf[1], numSamples);
 #endif
         out.n = numSamples;
     }

@@ -9,8 +9,8 @@
  * Every node has an ID of its own, and any number of them can have the same type: see BlockType and BLOCK_ID_*.
  *
  * Rules checked by the compiler:
- *   - one IN, one OUT and (with a sub output) one OUT_SUB
- *   - IN -> MM Param Gain -> Pre EQ is fixed at the head; OUT is fed by Post Gain, OUT_SUB by Sub Gain, with nothing but
+ *   - one IN, one OUT and (with a sub output) one OUT_SUB; at most one IN_AUX, the second input
+ *   - IN -> MM Param Gain -> Pre EQ is fixed at the head, only a mixer may stand behind IN (for the second input); OUT is fed by Post Gain, OUT_SUB by Sub Gain, with nothing but
  *     limiters between them
  *   - no loops, no open input on the way to an output (blocks that reach no output are ignored)
  *
@@ -74,6 +74,7 @@ uint8_t builtinType(uint8_t id);
 #define GRAPH_KIND_OUT_SUB   0x82
 #define GRAPH_KIND_MIXER     0x83
 #define GRAPH_KIND_MONO      0x84      // (L+R)/2 on both channels
+#define GRAPH_KIND_IN_AUX    0x85      // the second input
 
 #define GRAPH_MAX_PINS       4         // inputs of a mixer
 #define GRAPH_NAME_MAX       32        // bytes of a name
@@ -109,6 +110,8 @@ uint8_t builtinType(uint8_t id);
 #else
   #define GRAPH_MAX_LINES    8         // mixer inputs with a delay line
 #endif
+#define GRAPH_AUX_BUFFER     7         // the block of the second input: only read, and none of the GRAPH_MAX_BUFFERS
+#define GRAPH_SLOTS          (GRAPH_AUX_BUFFER + 1)
 #define GRAPH_MAX_GAIN_DB    24.0f     // of a mixer input
 
 // x, y: place in the drawing, in steps of its grid. num: bits 0-5 the 3 of "eq3", 0 = none; bits 6, 7 how the app has turned the block
@@ -133,8 +136,8 @@ enum GraphError : uint8_t {
     GRAPH_OK = 0,
     GRAPH_ERR_LIMIT,             // too many nodes, wires or effects
     GRAPH_ERR_NODE,              // unknown kind, ID used twice, or an ID that does not fit the kind
-    GRAPH_ERR_MODULE,            // effect not in this firmware: unknown type or built-in ID
-    GRAPH_ERR_PORT,              // IN / OUT / OUT_SUB missing, used twice, or no sub output in this firmware
+    GRAPH_ERR_MODULE,            // not in this firmware: unknown type or built-in ID, or no second input
+    GRAPH_ERR_PORT,              // IN / OUT / OUT_SUB missing, a port used twice, or no sub output in this firmware
     GRAPH_ERR_WIRE,              // wire to a node or pin that does not exist
     GRAPH_ERR_PIN_USED,          // two wires on one input
     GRAPH_ERR_OPEN_INPUT,
@@ -149,10 +152,11 @@ enum GraphError : uint8_t {
 struct GraphResult { GraphError err; uint8_t node; };         // node: ID of the block to look at (0xFF: none)
 
 struct GraphLimits {
-    uint8_t  buffers;            // 1..8
+    uint8_t  buffers;            // 1..GRAPH_AUX_BUFFER
     bool     sub;                // firmware has a sub output (and the built-in sub blocks)
     bool     monoSub;            // it has one channel: a sub path without a Mono block gets one
     uint8_t  lines;              // up to GRAPH_MAX_LINES; 0: no mixers
+    bool     aux;                // firmware has a second input
 };
 
 enum GraphOp : uint8_t {
@@ -222,6 +226,11 @@ bool   graphUnpack(const uint8_t* in, size_t len, DspGraph& g);          // fals
 
 /** nullptr: no node with this ID. */
 const GraphNode* graphFindNode(const DspGraph& g, uint8_t id);
+
+/** The inputs that an output gets something from: GRAPH_INPUT_*. An input of a mixer that is off lets nothing through. */
+#define GRAPH_INPUT_MAIN 1
+#define GRAPH_INPUT_AUX  2
+uint8_t graphInputs(const DspGraph& g);
 
 /** Limit a wanted core split to one that is allowed: k main modules (at least 2) and j sub modules on core 0. */
 void graphClampCut(const GraphProgram& p, size_t& k, size_t& j);

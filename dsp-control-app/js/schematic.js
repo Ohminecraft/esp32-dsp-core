@@ -16,7 +16,7 @@
  */
 
 import {
-    CMD, MODULE, buildFrame, buildEnableModule, buildDisableModule, buildSetParam
+    CMD, MODULE, buildFrame, buildEnableModule, buildDisableModule, buildSetParam, floatToLE
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
@@ -36,7 +36,7 @@ const { UNIT, WIDTH, HEIGHT } = schemCore;
 const ALWAYS_ON = new Set([MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.POST_GAIN]);      // no switch
 const PALETTE = [['eq', 'EQ'], ['lreq', 'Left/Right EQ'], ['dyneq', 'Dynamic EQ'], ['isf', 'ISF'], ['drc', 'DRC'], ['comp', 'Compander'],
                  ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['bassenh', 'Bass Enhancer'], ['dcblock', 'DC Blocker'], ['limiter', 'Limiter'],
-                 ['xover', 'Crossover'], ['delay', 'Delay'], ['loudness', 'Loudness'], ['gain', 'Gain'], ['mix', 'Mixer'], ['mono', 'Mono']];
+                 ['xover', 'Crossover'], ['delay', 'Delay'], ['loudness', 'Loudness'], ['gain', 'Gain'], ['mix', 'Mixer'], ['mono', 'Mono'], ['aux', 'AUX IN']];
 const MARGIN = 20, MIN_ZOOM = 0.4, MAX_ZOOM = 1.5, FIT_ZOOM = 0.6;     // FIT_ZOOM: not smaller by itself
 const DRAG_FROM = 5;                                    // pixels; less is a tap
 const HOLD_MS = 500;                                    // a pin that is held so long turns the block
@@ -65,6 +65,7 @@ let zoom = 1, zoomByHand = false;
 let pad = { x: 0, y: 0 };                               // free space around the drawing, in pixels
 let panel = null;                                       // { id, live } + what blockPanels.build() returned
 let panelStale = false;                                 // build it again when the blocks have been reported
+const SYS_SOURCE = 18;                                  // sys.source: 0 Bluetooth, 1 AUX, 2 both
 const switched = {};                                    // block ID -> time of a tap on its switch: older reports do not turn it back
 const dom = {};
 
@@ -101,7 +102,8 @@ const wireAt   = (key, g = graph()) => g?.wires.find(w => keyOf(w) === key);
 const wiresTo  = (id) => graphCore.inputsOf(graph(), id);
 const isMixer  = (n) => n?.kind === KIND.MIXER;
 const isEffect = (n) => n.kind < KIND.IN;
-const hasInput  = (n) => n.kind !== KIND.IN;
+const hasInput  = (n) => !graphCore.isInput(n);
+const intoWire  = (type) => type !== 'aux';             // AUX IN has no input: it is only put beside the others
 const hasOutput = (n) => n.kind !== KIND.OUT && n.kind !== KIND.OUT_SUB;
 const onDevice  = (n) => !!device.model.graph?.nodes.some(b => b.id === n.id && b.kind === n.kind);
 const fromFile  = (id) => draft.file?.settings[id];     // settings that the device does not have yet
@@ -120,6 +122,7 @@ function onFrame(frame) {
     if (event === 'state' || event === 'graph') onGraph(event === 'state');
     else if (event === 'blocks') onBlocks();
     else if (frame.cmd === CMD.REPORT_CORE_LOAD) showCores();
+    else if (frame.cmd === CMD.SYS_REPORT) showSource();
     else panel?.meter?.(frame);
     const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < MODULE.SYSTEM && frame.cmd !== CMD.ERROR;
     if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${labelOf(frame.moduleId)}`, 'error');
@@ -258,6 +261,7 @@ function connect(from, to) {
 
 /** A new block of a type: into the wire `into`, or at a place (upper left corner, in units). */
 function add(type, into, place) {
+    if (!intoWire(type)) into = undefined;
     const name = edit(g => {
         const made = graphCore.add(g, type, into === undefined ? undefined : graphCore.inputName(g, wireAt(into, g)), draft.base);
         if (into === undefined) schemCore.settle(g, Object.assign(g.nodes.at(-1), place));
@@ -481,6 +485,13 @@ function showStates() {
     if (panel?.load) { const s = device.model.blocks[panel.id]; panel.load.textContent = panel.live && s?.runs ? `${s.load.toFixed(1)} %` : ''; }
 }
 
+/** Which input is heard: a setting of the device, neither part of the drawing nor of a preset. */
+function showSource() {
+    const v = device.model.sys[SYS_SOURCE];
+    dom.listen.style.display = v !== undefined && device.model.graph?.nodes.some(n => n.kind === KIND.IN_AUX) ? '' : 'none';
+    dom.listenTo.value = v;
+}
+
 function showCores() {
     const c = device.model.cores;
     dom.cores.textContent = '';
@@ -521,14 +532,16 @@ function showBar() {
     dom.remove.disabled = !canRemove();
     dom.arrange.disabled = dom.factory.disabled = !g;
     dom.exp.disabled = dom.imp.disabled = !g || !!applying || exporting;
+    showSource();
     const sub = !!g?.nodes.some(n => n.kind === KIND.OUT_SUB);
-    dom.palette.querySelectorAll('button').forEach(b => { b.disabled = !g; if (b.dataset.type === 'mono') b.style.display = g && !sub ? 'none' : ''; });
+    const aux = !!g?.nodes.some(n => n.kind === KIND.IN_AUX), there = { mono: !g || sub, aux: aux || blockModel.hasAux(device.model) };
+    dom.palette.querySelectorAll('button').forEach(b => { const type = b.dataset.type; b.disabled = !g || type === 'aux' && aux; b.style.display = there[type] ?? true ? '' : 'none'; });
 }
 
 function showNotes() {
     dom.notes.textContent = '';
     const note = (cls, text) => el(dom.notes, 'div', `sc-note ${cls}`, text);
-    if (mode?.place) note('sc-hint', `${PALETTE.find(p => p[0] === mode.place)[1]}: tap a wire to put it in there, or an empty place`);
+    if (mode?.place) note('sc-hint', `${PALETTE.find(p => p[0] === mode.place)[1]}: tap ${intoWire(mode.place) ? 'a wire to put it in there, or ' : ''}an empty place`);
     if (mode?.from !== undefined) note('sc-hint', `Tap the block that gets the signal of ${labelOf(mode.from)}`);
     if (mode?.to !== undefined) note('sc-hint', `Tap the block that feeds ${labelOf(mode.to)}`);
     if (refused) note('sc-error', refused.text);
@@ -718,12 +731,12 @@ function onMove(e) {
     let into;
     if (drag.type) {
         drag.ghost.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
-        into = inView(e) && !under(e, '.sc-block') ? wireNear(p) : undefined;
+        into = intoWire(drag.type) && inView(e) && !under(e, '.sc-block') ? wireNear(p) : undefined;
     } else {
         const all = drag.ids.map(nodeOf), n = nodeOf(drag.block);
         const by = (k) => Math.max(-Math.min(...all.map(b => b[k])) * UNIT, p[k] - drag.from[k]);       // none leaves the drawing
         drag.by = { x: by('x'), y: by('y') };
-        if (all.length === 1 && !graphCore.isFixed(n) && wiresTo(n.id).length < 2) into = wireNear({ x: n.x * UNIT + drag.by.x + WIDTH / 2, y: n.y * UNIT + drag.by.y + HEIGHT / 2 }, n.id);
+        if (all.length === 1 && !graphCore.isFixed(n) && hasInput(n) && wiresTo(n.id).length < 2) into = wireNear({ x: n.x * UNIT + drag.by.x + WIDTH / 2, y: n.y * UNIT + drag.by.y + HEIGHT / 2 }, n.id);
         placeAll({ ids: drag.ids, ...drag.by });
     }
     drag.into = into;
@@ -849,6 +862,11 @@ function init(io) {
     dom.file.hidden = true;
     dom.file.addEventListener('change', () => { const f = dom.file.files[0]; dom.file.value = ''; if (f && draft.base && !applying) importFile(f); });
     const z = el(bar, 'span', 'sc-zoom');
+    dom.listen = el(bar, 'label', 'sc-listen');
+    el(dom.listen, 'span', '', 'Source');
+    dom.listenTo = el(dom.listen, 'select', 'drc-select');
+    ['Bluetooth', 'AUX', 'Both'].forEach((name, i) => { const o = el(dom.listenTo, 'option', '', name); o.value = i; o.hidden = i === 2; });      // both: only shown here, the CLI sets it
+    dom.listenTo.addEventListener('change', () => api.sendFrame(buildFrame(CMD.SYS_SET, MODULE.SYSTEM, [SYS_SOURCE, ...floatToLE(Number(dom.listenTo.value))])));
     dom.cores = el(bar, 'span', 'sc-cores');
     dom.notes = el(root, 'div', 'sc-notes');
     dom.notes.setAttribute('role', 'status');

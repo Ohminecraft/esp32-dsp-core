@@ -27,7 +27,7 @@
 |---|---|---|---|
 | Audio | 1 | highest (`configMAX_PRIORITIES - 1`) | read a block, process, write it |
 | DspWorker | 0 | 20 | first stage of the split chain (ESP32-S3 only) |
-| Control | 0 | 12 | commands, telemetry, mute, power button |
+| Control | 0 | 12 | commands, telemetry, mute, power button, encoder and potentiometers without a display |
 | Display | 0 | 8 | TFT and encoder, only in builds with `USING_DISPLAY` for the ESP32-S3 |
 | Sync | 0 | 5 | watches the I2S clock, starts the restart at another rate |
 
@@ -47,11 +47,13 @@ On the ESP32-S3 the graph is cut in two stages. Core 0 runs the first one on the
 
 What the app draws is a list of blocks and wires. The device checks it and compiles it into a list of steps for the audio task (`dsp_graph.*`).
 
-- IN → MM Gain → Pre EQ is fixed at the start. Post Gain feeds OUT, Sub Gain feeds OUT SUB. Only a Limiter may stand between them.
+- IN → MM Gain → Pre EQ is fixed at the start. Only a Mixer may stand between IN and MM Gain, so that a second input goes through the volume as well. Post Gain feeds OUT, Sub Gain feeds OUT SUB. Only a Limiter may stand between them.
 - Where the subwoofer path leaves the main path it is delayed, to match the lookahead of the main path. It is stereo, or (L+R)/2 if there is a Mono block on it, as in the factory graph. On the classic ESP32 it is always mono.
 - A block has a type (what it does) and an ID (its address in commands and presets). Built-in blocks have fixed IDs, added ones get an ID from 0x20 on. A name that the user gives it is stored with the graph and only shown by the app.
 - Loops, open inputs and two wires on one input are refused, and the answer names the block.
 - A Mixer adds up to four signals, each with its own gain and polarity (`mix_input.*`). Branches with less lookahead than the others are delayed in front of it, so that all of them arrive at the same time. The delays follow every change of a lookahead. The ESP32-S3 can hold a few branches at once (4 buffers, 3 without a sub output) and delay 8 inputs; the classic ESP32 has no PSRAM for this and refuses mixers.
+- AUX IN is a second source, for the ADC at `I2S_NUM_1`. Its port is open only while the graph has this block, as its DMA buffers take 17 KB of internal RAM. All ports restart together then (`followSecondInput()` in `main.cpp`), so that the subwoofer stays in step with the mains.
+- Which of the two inputs is heard (`sys.source`) is decided in front of the graph: `SystemControl::pickSource()` fades the block of the other one to silence. The graph and the presets do not change. The sounds of the device come in behind that, so every source lets them through.
 
 When a new graph is applied, the control task compiles it and creates the new blocks. The output fades out, the audio task changes over between two blocks, and the output fades in. Blocks that were removed are deleted later on core 0. A graph that leads to the same steps does not interrupt the sound.
 
@@ -86,7 +88,7 @@ Two missing blocks in a row (30 ms without a clock) mute at once, because the so
 | What | Where |
 |---|---|
 | 5 presets: graph and all parameters | partition `nvs2`, one namespace per slot, with version and CRC-16 |
-| sounds for switching on and off and for Bluetooth | partition `spiffs`, two slots of 1 MB and two of 640 KB, 16-bit PCM at 48 kHz |
+| sounds for switching on and off, for Bluetooth and for the source | partition `sounds`, 1 MB for each, 16-bit PCM at 48 kHz |
 | System settings of the CLI | `nvs`, only the values that were changed |
 | Selected preset, WiFi, display settings | `nvs` |
 
@@ -107,7 +109,7 @@ Built-in effects are static. Added blocks are created on the internal heap when 
 Xem sơ đồ và bảng task ở [phần tiếng Anh](#1-tasks-and-cores).
 
 - **Core 1** chạy task Audio với độ ưu tiên cao nhất: đọc một block, xử lý, ghi ra.
-- **Core 0** chạy DspWorker (nửa đầu của chuỗi xử lý, chỉ trên ESP32-S3), Control (lệnh, báo cáo, mute), Display và Sync (theo dõi clock).
+- **Core 0** chạy DspWorker (nửa đầu của chuỗi xử lý, chỉ trên ESP32-S3), Control (lệnh, báo cáo, mute, núm xoay và chiết áp khi không có màn hình), Display và Sync (theo dõi clock).
 
 Trên ESP32-S3 sơ đồ được cắt thành hai phần. Core 0 tính phần đầu cho block mới, cùng lúc core 1 tính phần sau cho block trước đó. Mỗi nhân có trọn một chu kỳ block cho phần của mình, đổi lại ngõ ra trễ thêm một block. Chỗ cắt tự dời theo tải đo được. `set sys.dualcore off` trong CLI đưa về một nhân. ESP32 đời cũ luôn chỉ xử lý trên core 1.
 
@@ -125,11 +127,13 @@ Trên ESP32-S3 sơ đồ được cắt thành hai phần. Core 0 tính phần �
 
 Thứ app vẽ ra là một danh sách khối và dây. Thiết bị kiểm tra rồi biên dịch thành danh sách bước cho task Audio (`dsp_graph.*`).
 
-- IN → MM Gain → Pre EQ cố định ở đầu. Post Gain nối vào OUT, Sub Gain nối vào OUT SUB. Chỉ Limiter được đứng xen giữa.
+- IN → MM Gain → Pre EQ cố định ở đầu. Giữa IN và MM Gain chỉ được đặt một Mixer, để ngõ vào thứ hai cũng đi qua âm lượng. Post Gain nối vào OUT, Sub Gain nối vào OUT SUB. Chỉ Limiter được đứng xen giữa.
 - Tại chỗ rời đường chính, đường sub được làm trễ cho khớp lookahead của đường chính. Đường này là stereo, hoặc là (L+R)/2 nếu trên đó có khối Mono, như sơ đồ xuất xưởng. Trên ESP32 đời cũ nó luôn là mono.
 - Mỗi khối có loại (làm gì) và ID (địa chỉ trong lệnh và preset). Khối có sẵn có ID cố định, khối thêm vào nhận ID từ 0x20. Tên do người dùng đặt được lưu cùng sơ đồ và chỉ để app hiển thị.
 - Vòng lặp, ngõ vào hở và hai dây vào một ngõ đều bị từ chối, câu trả lời chỉ rõ khối nào.
 - Mixer cộng tối đa bốn tín hiệu, mỗi ngõ có gain và cực tính riêng (`mix_input.*`). Nhánh nào có lookahead ngắn hơn thì được làm trễ trước khi vào Mixer, để mọi nhánh đến cùng lúc; đổi lookahead thì độ trễ tự đổi theo. ESP32-S3 giữ được vài nhánh cùng lúc (4 buffer, bản không có sub là 3) và làm trễ được 8 ngõ vào. ESP32 đời cũ không có PSRAM cho việc này nên từ chối Mixer.
+- AUX IN là nguồn thứ hai, lấy từ ADC trên `I2S_NUM_1`. Cổng này chỉ mở khi sơ đồ có khối đó, vì buffer DMA tốn 17 KB RAM nội. Lúc mở và đóng, tất cả các cổng khởi động lại cùng nhau (`followSecondInput()` trong `main.cpp`) để sub không lệch với đường chính.
+- Nghe ngõ vào nào (`sys.source`) được quyết định trước sơ đồ: `SystemControl::pickSource()` cho block của ngõ kia nhỏ dần về im lặng. Sơ đồ và preset không thay đổi. Âm báo của thiết bị được trộn vào sau bước này nên chọn nguồn nào cũng nghe được.
 
 Khi áp dụng sơ đồ mới, task Control biên dịch và tạo các khối mới. Âm thanh nhỏ dần, task Audio chuyển sang sơ đồ mới giữa hai block, rồi âm thanh to lại. Khối bị bỏ được xoá sau đó trên core 0. Sơ đồ cho ra cùng các bước thì không làm gián đoạn âm thanh.
 
@@ -157,7 +161,7 @@ Thiếu hai block liên tiếp (30 ms không có clock) thì mute ngay, vì ngu�
 | Nội dung | Nơi lưu |
 |---|---|
 | 5 preset: sơ đồ và mọi tham số | partition `nvs2`, mỗi slot một namespace, có phiên bản và CRC-16 |
-| âm bật, âm tắt và âm Bluetooth | partition `spiffs`, hai slot 1 MB và hai slot 640 KB, PCM 16 bit 48 kHz |
+| âm bật, âm tắt, âm Bluetooth và âm đổi nguồn | partition `sounds`, mỗi âm 1 MB, PCM 16 bit 48 kHz |
 | Cài đặt hệ thống của CLI | `nvs`, chỉ những giá trị đã đổi |
 | Preset đang chọn, WiFi, cài đặt màn hình | `nvs` |
 

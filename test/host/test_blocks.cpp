@@ -56,7 +56,7 @@ static std::vector<Edit> edits(uint8_t type) {
                                        EDIT(DynamicBass, b.setNeutralThreshold(-1900)), EDIT(DynamicBass, b.setClipFullThreshold(-500)), EDIT(DynamicBass, b.setClipAttack(9)),
                                        EDIT(DynamicBass, b.setClipRelease(140)), EDIT(DynamicBass, b.setLookahead(4.05f)) }; break;
         case BLOCK_BASS_ENHANCER: e = { EDIT(BassEnhancer, b.setStrength(83)), EDIT(BassEnhancer, b.setLowPass(130)), EDIT(BassEnhancer, b.setHighPass(35)), EDIT(BassEnhancer, b.setHarmonics(40)),
-                                           EDIT(BassEnhancer, b.setCrossover(170)), EDIT(BassEnhancer, b.setBalance(62)) }; break;
+                                           EDIT(BassEnhancer, b.setCrossover(170)), EDIT(BassEnhancer, b.setBalance(62)), EDIT(BassEnhancer, b.setLookahead(3.25f)) }; break;
         case BLOCK_DC_BLOCKER: e = { EDIT(DcBlocker, b.setFreq(12.5f)) }; break;
         case BLOCK_DELAY: e = { EDIT(Delay, b.setDelay(0, 1.37f)), EDIT(Delay, b.setDelay(1, 7.5f)) }; break;
         case BLOCK_CROSSOVER: e = { EDIT(Crossover, b.setType(1)), EDIT(Crossover, b.setSlope(1)), EDIT(Crossover, b.setFreq(230)) }; break;

@@ -36,6 +36,8 @@ esp_err_t i2s_channel_disable(i2s_chan_handle_t) { return ESP_OK; }
 esp_err_t i2s_channel_preload_data(i2s_chan_handle_t, const void*, size_t n, size_t* done) { *done = n; return ESP_OK; }
 esp_err_t i2s_channel_read(i2s_chan_handle_t, void*, size_t, size_t*, uint32_t) { return ESP_ERR_TIMEOUT; }
 esp_err_t gpio_pulldown_en(gpio_num_t) { return ESP_OK; }
+void pinMode(uint8_t, uint8_t) {}
+void digitalWrite(uint8_t, uint8_t) {}
 esp_err_t i2s_channel_write(i2s_chan_handle_t h, const void* d, size_t n, size_t* done, uint32_t) {
     for (size_t i = 0; i < n / 4; i++) h->dac.push_back((float)(((const int32_t*)d)[i] / 2147483648.0));
     *done = n; return ESP_OK;
@@ -53,9 +55,13 @@ struct Rng {
 static const int   N = DSP_FRAME_SIZE;
 static const float FS = 96000, HZ = 50, LEVEL = 0.25f;
 
+static bool g_alone = false;                        // the split pipeline on one core, as with the second core switched off
+static const char* modeName(bool dual) { return !dual ? "one core" : g_alone ? "second core off" : "two cores"; }
+
 struct Player {
     AudioIO io; DspPipeline* p; DspSplit* s; bool dual, on = true; long t = 0; float level = LEVEL;
     bool twoTones = false;                          // another signal on the right
+    float aux = 0;                                  // the second input gets the same signal, times this
     explicit Player(bool d) : dual(d) {
         g_ch.clear();
         p = new (calloc(1, sizeof(DspPipeline))) DspPipeline;
@@ -67,16 +73,17 @@ struct Player {
         if (dual) s->waitIdle();
         io.setOutputOn(on && !p->graphBusy(), p->graphBusy());
         p->serviceGraph(io.silent());
-        static float mono[DSP_FRAME_SAMPLES];
-        float* in = dual ? s->inputBuffer() : mono;
+        static float mono[DSP_FRAME_SAMPLES], mono2[DSP_FRAME_SAMPLES];
+        float *in = dual ? s->inputBuffer() : mono, *in2 = dual ? s->auxBuffer() : mono2;
         for (int i = 0; i < N; i++, t++) {
             in[2 * i] = in[2 * i + 1] = level * sinf((float)(2 * M_PI * fmod(HZ * (double)t / FS, 1.0)));
             if (twoTones) in[2 * i + 1] = 0.5f * level * sinf((float)(2 * M_PI * fmod(3 * HZ * (double)t / FS, 1.0)));
+            for (int c = 0; c < 2; c++) in2[2 * i + c] = aux * in[2 * i + c];
         }
         const float *m, *sub = nullptr;
-        if (dual) { const DspSplit::Out o = s->process(N); m = o.main; sub = o.sub; }
+        if (dual) { const DspSplit::Out o = s->process(N, !g_alone); m = o.main; sub = o.sub; }
         else {
-            m = p->processFrame(in, N);
+            m = p->processFrame(in, N, in2);
 #ifdef USING_SUB_OUT
             sub = p->processSub(N);
 #endif
@@ -99,7 +106,7 @@ struct Player {
 typedef DspPipeline::GraphUpdate Update;
 
 static void test(bool dual) {
-    const char* mode = dual ? "two cores" : "one core";
+    const char* mode = modeName(dual);
     Player a(dual);
     DspPipeline& p = *a.p;
     // Modules whose order matters: an EQ that boosts the bass, a compander after or before it, lookahead in both ways
@@ -200,7 +207,7 @@ static void test(bool dual) {
 static bool sameHeap(const HostHeap& a) { return g_heap.blocks == a.blocks && g_heap.bytes == a.bytes; }
 
 static void blocks(bool dual) {
-    const char* mode = dual ? "two cores" : "one core";
+    const char* mode = modeName(dual);
     Player a(dual);
     DspPipeline& p = *a.p;
 #ifdef USING_SUB_OUT
@@ -374,7 +381,7 @@ static void blocks(bool dual) {
 
 // Parallel branches
 static void mixers(bool dual) {
-    const char* mode = dual ? "two cores" : "one core";
+    const char* mode = modeName(dual);
     Player a(dual);
     DspPipeline& p = *a.p;
     a.twoTones = true;
@@ -475,10 +482,84 @@ static void mixers(bool dual) {
     if (dual) { a.s->flush(); a.s->~DspSplit(); }
 }
 
+// ── The second input ──
+static void second(bool dual) {
+    const char* mode = modeName(dual);
+    Player a(dual);
+    DspPipeline& p = *a.p;
+    a.twoTones = true; a.aux = 1;
+#ifdef USING_SUB_OUT
+    p.getSubGain().enable(); p.getSubEq().disable();
+#endif
+    auto u = std::make_unique<Update>();
+    auto draw = [&](auto edit) { p.factoryGraph(u->graph); u->graph.node[u->graph.nNodes++] = { 0x91, GRAPH_KIND_IN_AUX, 0, 0, 0 }; edit(u->graph); return p.prepareGraph(*u); };
+    auto use  = [&] { if (dual) a.s->waitIdle(); p.useGraph(*u); int n = 0; while (p.graphBusy() && n++ < 1000) a.block(); a.run(20); p.freeRetired(); };
+    auto set  = [&](uint8_t pin, uint8_t what, float v) { if (dual) a.s->waitIdle(); p.setMixerInput(0x90, pin, what, v); a.run(20); };
+    auto loudest = [&](size_t ch = 0) { for (FakeChannel* c : g_ch) c->dac.clear(); a.run(60); double most = 0; for (float x : g_ch[ch]->dac) most = std::max(most, (double)fabsf(x)); return most; };
+    a.run(100);
+    const double normal = loudest();
+    check(!p.hasAux() && p.heardInputs() == GRAPH_INPUT_MAIN, mode, "aux: not in the factory graph", p.heardInputs());
+    check(draw([](DspGraph&) {}).err == GRAPH_OK && p.isRunning(*u), mode, "aux: without a wire nothing changes", 0);
+
+    // Both are the same signal: one minus the other is silence only if each block meets its own
+    draw([](DspGraph& g) { insertMixer(g, 0x90, MODULE_ID_MMPARAM_GAIN, 0x91, 0, GRAPH_WIRE_INVERT); }); use();
+    check(p.hasAux() && p.heardInputs() == (GRAPH_INPUT_MAIN | GRAPH_INPUT_AUX) && loudest() == 0 && normal > 0.2, mode, "aux: IN minus AUX IN before the menu volume", loudest());
+    if (dual) { bool all = true; for (int k = 2; k <= 13; k++) { a.s->waitIdle(); p.setFixedSplit((size_t)k, (size_t)(k % 7)); all = all && loudest() == 0; } check(all, mode, "aux: wherever the split between the cores is", 0); a.s->waitIdle(); p.setFixedSplit(6, 2); }
+    set(0, MIX_ON, 0);
+    check(fabs(loudest() / normal - 1) < 1e-3 && p.heardInputs() == GRAPH_INPUT_AUX, mode, "aux: only this one", loudest() / normal);
+    set(0, MIX_ON, 1); set(1, MIX_ON, 0);
+    check(fabs(loudest() / normal - 1) < 1e-3 && p.heardInputs() == GRAPH_INPUT_MAIN && p.hasAux(), mode, "aux: only the other one", loudest() / normal);
+
+    // Behind an effect with a lookahead, where it has to wait
+    draw([](DspGraph& g) { insertMixer(g, 0x90, MODULE_ID_EXCITER, 0x91, 0, GRAPH_WIRE_INVERT); }); use();
+    p.getCompander().setRatioBelow(100); p.getCompander().setRatioAbove(100); p.getCompander().setLookahead(5.0f); p.getCompander().enable(); a.run(20);
+    check(loudest() < 1e-6, mode, "aux: joins behind 5 ms of lookahead", loudest());
+#ifdef USING_SUB_OUT
+    // The sub plays the second input alone, in step with the mains
+    draw([](DspGraph& g) { for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == 0x83) g.wire[i].src = 0x91; }); use();
+    for (FakeChannel* c : g_ch) c->dac.clear(); a.run(60);
+    const std::vector<float> &m = g_ch[0]->dac, &s = g_ch[2]->dac; double worst = 0;
+    for (size_t i = 0; i < m.size() / 2; i++) worst = std::max(worst, (double)fabsf(s[SUB_OUT_CHANNELS * i] - 0.5f * (m[2 * i] + m[2 * i + 1])));
+    check(worst < 1e-5 && p.heardInputs() == (GRAPH_INPUT_MAIN | GRAPH_INPUT_AUX), mode, "aux: feeds the sub, in step with the mains", worst);
+    a.aux = 0; a.run(20); check(loudest(2) == 0 && loudest() > 0.2, mode, "aux: silent, and so is the sub", loudest(2)); a.aux = 1;
+#endif
+    // Its DMA buffers need memory as well, but only once
+    const size_t room = g_heap.internalFree;
+    p.factoryGraph(u->graph); p.prepareGraph(*u); use();
+    check(!p.hasAux(), mode, "aux: gone with the factory graph", 0);
+    g_heap.internalFree = BLOCK_HEAP_RESERVE + AUX_PORT_BYTES - 1;
+    const GraphResult r = draw([](DspGraph&) {});
+    check(r.err == GRAPH_ERR_MEMORY && r.node == 0x91, mode, "aux: no memory for its port: refused, and says which block", r.err);
+    g_heap.internalFree = room; draw([](DspGraph&) {}); use();
+    g_heap.internalFree = BLOCK_HEAP_RESERVE + 100;
+    check(draw([](DspGraph&) {}).err == GRAPH_OK, mode, "aux: what is open needs none", 0);
+    g_heap.internalFree = room;
+    if (dual) { a.s->flush(); a.s->~DspSplit(); }
+}
+
+#if DSP_DUAL_CORE
+// With the second core switched off the split pipeline plays what the plain one plays, sample by sample
+static void alone() {
+    std::vector<float> main[2], sub[2];
+    for (int k = 0; k < 2; k++) {
+        g_alone = k; Player a(k); DspPipeline& p = *a.p; a.twoTones = true;
+        p.getCompander().setThreshold(-20); p.getCompander().setLookahead(5.0f); p.getCompander().enable(); p.getExciter().enable(); p.getDrc().enable();
+#ifdef USING_SUB_OUT
+        a.run(5); if (k) a.s->waitIdle(); p.getSubGain().enable();
+#endif
+        a.run(200);
+        main[k] = g_ch[0]->dac; if (g_ch.size() > 2) sub[k] = g_ch[2]->dac;
+        if (k) { a.s->flush(); a.s->~DspSplit(); }
+    }
+    g_alone = false;
+    check(main[0].size() > 50000 && main[0] == main[1] && sub[0] == sub[1], "second core off", "same samples as the plain pipeline", (double)main[1].size());
+}
+#endif
+
 #ifdef USING_SUB_OUT
 // What the sub output plays without a Mono block on its way, next to a main path with lookahead
 static void stereoSub(bool dual) {
-    const char* mode = dual ? "two cores" : "one core";
+    const char* mode = modeName(dual);
     Player a(dual);
     DspPipeline& p = *a.p;
     a.twoTones = true;
@@ -551,6 +632,14 @@ int main() {
 #endif
     test(false);
     test(true);
+    second(false);
+    second(true);
+#if DSP_DUAL_CORE
+    alone();
+    g_alone = true;
+    test(true); second(true); mixers(true);
+    g_alone = false;
+#endif
     blocks(false);
     blocks(true);
     mixers(false);

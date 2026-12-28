@@ -26,9 +26,10 @@ import { blockModel } from './block-model.js';
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
 const cliModule = (() => {
-const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, CONNECT_DB: 16, DISCONNECT_DB: 17, REBOOT: 0x70, DEFAULTS: 0x71,
+const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, CONNECT_DB: 16, DISCONNECT_DB: 17, SOURCE: 18, ENC_TURN: 19, ENC_PUSH_TURN: 20, ENC_CLICK1: 21, ENC_CLICK2: 22, ENC_CLICK3: 23, ENC_HOLD: 24, ENC_LONG: 25, TONE_DB: 26, SOURCE_DB: 27, REBOOT: 0x70, DEFAULTS: 0x71,
               MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88, BT_DEVICE: 0x89, AUX_LEVEL: 0x8A };
-const SYS_TEXTS = { bt_query: 1, bt_connected: 2 }, SYS_TEXT_MAX = 48;      // settings that are a text: how the Bluetooth module is asked for the connected device
+const SYS_TEXTS = { bt_query: 1, bt_connected: 2, at1: 3, at2: 4, at3: 5, bt_vol_up: 6, bt_vol_down: 7 }, SYS_TEXT_MAX = 48;      // settings that are a text: how the Bluetooth module is asked for the connected device, AT commands for the encoder
+const ENC_TURNS = ['none', 'volume', 'bass', 'mid', 'treble', 'sub', 'bt_volume', 'volume_both'], ENC_ACTIONS = ['none', 'tone', 'source', 'preset', 'mute', 'wifi', 'at1', 'at2', 'at3'];       // Panel::Turn, Panel::Action
 const BT_DEVICE = ['not asked, there is no sound for it', 'none', 'connected', 'the module does not answer'];
 const RESET_REASONS = ['unknown', 'power on', 'reset pin', 'restart by the firmware', 'crash', 'interrupt watchdog', 'task watchdog', 'watchdog', 'deep sleep', 'brownout', 'SDIO', 'USB', 'JTAG',
                        'eFuse error', 'power glitch', 'CPU lockup'];
@@ -95,7 +96,8 @@ const BASSENH_PARAMS = {
     lowpass:   { ...int(40, 400, 'Hz'), id: 1 }, highpass: { ...int(20, 200, 'Hz'), id: 2 },
     harmonics: { ...int(0, 100, '%'), id: 3 },
     xover:     { ...int(40, 500, 'Hz'), id: 4 },
-    balance:   { ...int(0, 100, '%'), id: 5 }
+    balance:   { ...int(0, 100, '%'), id: 5 },
+    lookahead: { ...num(0, 5, 'ms'), id: 6 }
 };
 const LIMITER_PARAMS = { ceiling: { ...num(-24, 0, 'dBTP'), id: 0 }, release: { ...num(10, 2000, 'ms'), id: 1 }, lookahead: { ...num(0.5, 5, 'ms'), id: 2 } };
 const DELAY_PARAMS = { left: { ...num(0, 20, 'ms'), id: 0 }, right: { ...num(0, 20, 'ms'), id: 1 } };
@@ -176,7 +178,17 @@ const SYS_PARAMS = {
     startup_db:   { ...int(-60, 0, 'dB'), key: SYS.STARTUP_DB },        // only there if the device can store sounds
     shutdown_db:  { ...int(-60, 0, 'dB'), key: SYS.SHUTDOWN_DB },
     connect_db:   { ...int(-60, 0, 'dB'), key: SYS.CONNECT_DB },
-    disconnect_db: { ...int(-60, 0, 'dB'), key: SYS.DISCONNECT_DB }
+    disconnect_db: { ...int(-60, 0, 'dB'), key: SYS.DISCONNECT_DB },
+    source_db:     { ...int(-60, 0, 'dB'), key: SYS.SOURCE_DB },
+    source:        { ...pick(['bt', 'aux', 'mix']), key: SYS.SOURCE },          // only there with a second input
+    enc_turn:      { ...pick(ENC_TURNS), key: SYS.ENC_TURN },                   // only there with an encoder and no display
+    enc_push_turn: { ...pick(ENC_TURNS), key: SYS.ENC_PUSH_TURN },
+    enc_click1:    { ...pick(ENC_ACTIONS), key: SYS.ENC_CLICK1 },
+    enc_click2:    { ...pick(ENC_ACTIONS), key: SYS.ENC_CLICK2 },
+    enc_click3:    { ...pick(ENC_ACTIONS), key: SYS.ENC_CLICK3 },
+    enc_hold:      { ...pick(ENC_ACTIONS), key: SYS.ENC_HOLD },
+    enc_long:      { ...pick(ENC_ACTIONS), key: SYS.ENC_LONG },
+    tone_db:       { ...int(-60, 0, 'dB'), key: SYS.TONE_DB }                   // tones that say what the encoder changes now, -60 = none
 };
 
 // ─── Groups ──────────────────────────────────────────────────────────────────
@@ -585,7 +597,8 @@ function createCli(io, opts = {}) {
         print(`sys.mute_pin = ${s[SYS.PIN] < 0 ? 'none (define MUTE_PIN in pin_config.h)' : 'GPIO ' + fmtNum(s[SYS.PIN])}`, 'cli-dim');
         print(`sys.muted = ${s[SYS.MUTED] ? 'yes' : 'no'}`, 'cli-dim');
         print(`sys.input_level = ${dBFS(s[SYS.LEVEL])}`, 'cli-dim');
-        if (s[SYS.AUX_LEVEL] !== undefined) print(`sys.aux_level = ${dBFS(s[SYS.AUX_LEVEL])}`, 'cli-dim');
+        const auxUsed = !model.graph || model.graph.nodes.some(n => n.kind === graphCore.KIND.IN_AUX);
+        if (blockModel.hasAux(model)) print(`sys.aux_level = ${auxUsed ? dBFS(s[SYS.AUX_LEVEL]) : 'not used (graph add aux)'}`, 'cli-dim');
         print(`sys.master_mode = ${s[SYS.MASTER] ? 'yes' : 'no'}`, 'cli-dim');
         if (s[SYS.BT_DEVICE] !== undefined) print(`sys.bt_device = ${BT_DEVICE[s[SYS.BT_DEVICE]] || s[SYS.BT_DEVICE]}`, 'cli-dim');
         if (s[SYS.RESET_REASON] === undefined) return;      // older firmware
@@ -596,7 +609,7 @@ function createCli(io, opts = {}) {
 
     function sysText(key) {
         const text = model.sysText[SYS_TEXTS[key]];
-        if (text === undefined) fail(`this firmware has no sys.${key} (update the firmware; it needs USING_AT_COMMAND_FOR_BT and room for sounds)`);
+        if (text === undefined) fail(`this firmware has no sys.${key} (update the firmware; it needs USING_AT_COMMAND_FOR_BT and ${/^(at|bt_vol)/.test(key) ? 'USING_ENCODER' : 'room for sounds'})`);
         return text;
     }
 
@@ -770,7 +783,7 @@ function createCli(io, opts = {}) {
                 sysAvailable();
                 const spec = SYS_PARAMS[rest[0]];
                 if (!spec || rest.length !== 1) fail(`unknown setting ${path} (${Object.keys(SYS_PARAMS).join(', ')})`);
-                if (model.sys[spec.key] === undefined) fail(/^batt_/.test(rest[0]) ? `${path}: no battery monitor (INA226) found on this device` : /^(power|auto)_/.test(rest[0]) ? `this firmware has no ${path} (needs a power latch and new firmware)` : /^(startup|shutdown|connect|disconnect)_/.test(rest[0]) && !model.sounds ? `${path}: this device cannot store sounds` : `this firmware has no ${path} (update the firmware)`);
+                if (model.sys[spec.key] === undefined) fail(/^batt_/.test(rest[0]) ? `${path}: no battery monitor (INA226) found on this device` : /^(power|auto)_/.test(rest[0]) ? `this firmware has no ${path} (needs a power latch and new firmware)` : /^(startup|shutdown|connect|disconnect)_/.test(rest[0]) && !model.sounds ? `${path}: this device cannot store sounds` : /^(enc_|tone_db)/.test(rest[0]) ? `this firmware has no ${path} (needs USING_ENCODER and no display)` : /^source/.test(rest[0]) ? `this firmware has no ${path} (needs a second input)` : `this firmware has no ${path} (update the firmware)`);
                 const v = parseValue(spec, value, path);
                 if (spec.key === SYS.WIFI && !model.sys[SYS.WIFI_AVAIL]) fail('this firmware is ONLY_SERIAL: no WiFi');
                 if (spec.key === SYS.DUAL && !model.sys[SYS.DUAL_AVAIL]) fail('dual core is not available in this firmware');
@@ -1143,10 +1156,11 @@ function createCli(io, opts = {}) {
         if (!reply) print('no answer from the Bluetooth module', 'cli-dim');
     }
 
-    // ── Sounds for switching on and off and for Bluetooth ──────────────────
+    // ── Sounds for switching on and off, for Bluetooth and for the source ──────────────────
 
-    const SOUNDS = ['startup', 'shutdown', 'connect', 'disconnect'], SOUND_SECONDS = [5, 5, 3, 3];     // the longest
-    const SOUND_USAGE = 'usage: sound startup|shutdown|connect|disconnect load | play | remove';
+    const SOUNDS = ['startup', 'shutdown', 'connect', 'disconnect', 'source_bt', 'source_aux'], SOUND_SECONDS = 5;      // the longest
+    const soundLevel = (slot) => slot < 4 ? SYS.STARTUP_DB + slot : SYS.SOURCE_DB;
+    const SOUND_USAGE = 'usage: sound startup|shutdown|connect|disconnect|source_bt|source_aux load | play | remove';
     const SOUND_PIECE = 60, SOUND_REPORT = 16 * SOUND_PIECE, SOUND_AHEAD = 2 * SOUND_REPORT;   // the device reports every 16 pieces
     const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
     const soundFrame = (op, slot, rest = []) => buildFrame(CMD.SOUND, MODULE.SYSTEM, [op, slot, ...rest]);
@@ -1215,13 +1229,13 @@ function createCli(io, opts = {}) {
         const slot = SOUNDS.indexOf((args[0] || '').toLowerCase()), what = (args[1] || '').toLowerCase();
         if (args.length && (slot < 0 || args.length !== 2 || !['load', 'play', 'remove'].includes(what))) fail(SOUND_USAGE);
         await refreshed();
-        if (!model.sounds) fail('this device cannot store sounds (needs an ESP32-S3 with 16 MB and new firmware)');
+        if (!model.sounds) fail('this device cannot store sounds (needs an ESP32-S3 with 16 MB and the partition table of this firmware: flash its _install.bin once)');
         const name = SOUNDS[slot];
         if (!args.length) {
-            model.sounds.forEach((s, i) => print(`${SOUNDS[i]}: ${soundText(s)}${s.frames ? `, ${fmtNum(model.sys[SYS.STARTUP_DB + i])} dB` : ''}`));
+            model.sounds.forEach((s, i) => print(`${SOUNDS[i]}: ${soundText(s)}${s.frames ? `, ${fmtNum(model.sys[soundLevel(i)])} dB` : ''}`));
             return print(SOUND_USAGE.replace('usage: ', '') + '      set sys.startup_db <dB>', 'cli-dim');
         }
-        if (!model.sounds[slot]) fail(`this firmware has no ${name} sound (update the firmware)`);
+        if (!model.sounds[slot]) fail(`this firmware has no ${name} sound (${slot < 4 ? 'update the firmware' : 'needs a second input'})`);
         if (what !== 'load' && !model.sounds[slot].frames) fail(`there is no ${name} sound`);
         if (what === 'play') {
             await soundOrder(soundFrame(3, slot), 'the device cannot play it now');
@@ -1229,10 +1243,10 @@ function createCli(io, opts = {}) {
         }
         if (what === 'load') {
             let sound;
-            try { sound = await io.pickSound(SOUND_SECONDS[slot]); } catch (e) { fail(e.message); }
+            try { sound = await io.pickSound(SOUND_SECONDS); } catch (e) { fail(e.message); }
             if (!sound) return print('nothing was chosen', 'cli-dim');
             if (!sound.pcm.length) fail(`${sound.name} is empty`);
-            print(`${sound.name}: ${Math.round(sound.pcm.length * 2 / 1024)} KB to send${sound.cut ? ', only the first ' + SOUND_SECONDS[slot] + ' s' : ''}`);
+            print(`${sound.name}: ${Math.round(sound.pcm.length * 2 / 1024)} KB to send${sound.cut ? ', only the first ' + SOUND_SECONDS + ' s' : ''}`);
             await sendSound(slot, sound);
         } else await soundStored(soundFrame(4, slot));
         await refreshed();
@@ -1251,12 +1265,15 @@ function createCli(io, opts = {}) {
         'graph add <block> [before <block>]    e.g. graph add eq before drc    (it gets its own name, eq3, and starts switched off)',
         'graph move <block> before <block>     graph remove <block>     graph connect|cut <a> <b>',
         'graph connect <block> <mixer>     to its next free input, or to one of them: mix1.in2    (graph add eq before mix1.in2, set mix1.in2 gain=-3 invert=on)',
+        'graph add aux                     the second input, if the firmware has one    e.g. graph add mix before menu_gain, graph connect aux mix1',
         'graph name <block> [<text>]       what you call it    e.g. graph name eq3 Front speakers',
         'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
         'wifi on|off      sys defaults      reboot',
-        'sound                             your own sounds    sound startup|shutdown|connect|disconnect load | play | remove    set sys.connect_db -10',
+        'sound                             your own sounds    sound startup|shutdown|connect|disconnect|source_bt|source_aux load | play | remove    set sys.connect_db -10',
         'set sys.bt_query <AT command>     asks the Bluetooth module for the connected device; set sys.bt_connected <text>: in its answer when there is one',
+        'set sys.source bt|aux|mix     what is heard when the graph has an AUX IN; mix = both, only here',
+        'set sys.enc_<turn|push_turn|click1|click2|click3|hold|long> <action>     encoder of a device without a display (help sys); set sys.at1 <AT command>: for the actions at1 to at3; sys.bt_vol_up, sys.bt_vol_down: for bt_volume and volume_both; sys.tone_db: level of its tones, -60 = none',
         'atcmd <AT command>                send it to the Bluetooth module; what comes back is shown as  AT: ...',
         'log on|off       prof on|off       clear',
         'help <group>                      parameters and ranges of a group'
@@ -1269,7 +1286,7 @@ function createCli(io, opts = {}) {
         if (name === 'set' || name === 'atcmd') { HELP.filter(l => l.startsWith(name)).forEach(l => print(l)); return; }
         if (name === 'graph') {
             HELP.filter(l => l.startsWith('graph')).forEach(l => print(l));
-            if (model.graph) print('blocks to add: ' + graphCore.addNames(draft ? draft.graph : model.graph).join(' '), 'cli-dim');
+            if (model.graph) print('blocks to add: ' + graphCore.addNames(draft ? draft.graph : model.graph, blockModel.hasAux(model)).join(' '), 'cli-dim');
             print('sub source: graph connect <block> mono     stereo sub: graph remove mono', 'cli-dim');
             return;
         }
@@ -1319,7 +1336,7 @@ function createCli(io, opts = {}) {
         const args = line.trim().split(/\s+/).filter(Boolean);
         if (!args.length) return;
         const word = args.shift().toLowerCase();
-        const text = line.trim().match(/^(?:set\s+)?sys[.\s]\s*(bt_query|bt_connected)(?:\s*=\s*|\s+)(\S.*)$/i);
+        const text = line.trim().match(/^(?:set\s+)?sys[.\s]\s*(bt_query|bt_connected|bt_vol_up|bt_vol_down|at[123])(?:\s*=\s*|\s+)(\S.*)$/i);
 
         switch (word) {
             case 'help': case '?': return helpCommand(args);
@@ -1350,7 +1367,7 @@ function createCli(io, opts = {}) {
                 if (args[0] === 'defaults') {
                     await refreshed(); sysAvailable();
                     await commit([buildFrame(CMD.SYS_SET, MODULE.SYSTEM, [SYS.DEFAULTS, ...floatToLE(0)])]);
-                    print('mute, dual core, output guard, power button, automatic off, the level of the sounds and the question to the Bluetooth module are back to the config.h defaults', 'cli-ok');
+                    print('mute, dual core, output guard, power button, automatic off, the level of the sounds, the question to the Bluetooth module, the source and the encoder are back to the config.h defaults', 'cli-ok');
                     return showSys();
                 }
                 if (text) return setSysText(text[1].toLowerCase(), text[2]);
@@ -1409,7 +1426,7 @@ function createCli(io, opts = {}) {
             if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'name', 'apply', 'revert', 'factory'];
             else if (words.length > 3 && words[1] === 'name') list = [];
             else if (words.length === 4 && /^(add|move)$/.test(words[1])) list = ['before'];
-            else list = !g ? [] : words.length === 3 && words[1] === 'add' ? graphCore.addNames(g) : /^(remove|name)$/.test(words[1]) ? graphCore.blockNames(g)
+            else list = !g ? [] : words.length === 3 && words[1] === 'add' ? graphCore.addNames(g, blockModel.hasAux(model)) : /^(remove|name)$/.test(words[1]) ? graphCore.blockNames(g)
                       : g.nodes.flatMap(n => [graphCore.nameOf(g, n.id), ...(n.kind === graphCore.KIND.MIXER ? graphCore.inputsOf(g, n.id).map(w => graphCore.inputName(g, w)) : [])]);
         } else {
             list = [];

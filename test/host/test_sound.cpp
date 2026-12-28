@@ -35,12 +35,14 @@ static uint32_t sendAll(const std::vector<int16_t>& v) {
     return esp_rom_crc32_le(0, d, (uint32_t)n);
 }
 static int upload(int slot, const std::vector<int16_t>& v, int channels) { return begin(slot, channels, (uint32_t)(v.size() / channels)) && store(slot, sendAll(v)) ? service() : -2; }
+static std::vector<float> g_other;                         // the same music at a second input
 /** What comes out while music of this level goes in. */
 static std::vector<float> run(uint32_t rate, double seconds, float music = 0.0f) {
     std::vector<float> out;
-    for (size_t n = 0; n < seconds * rate; n += 256) { float x[512]; for (float& v : x) v = music; g_sounds.mix(x, 256, rate); out.insert(out.end(), x, x + 512); }
+    for (size_t n = 0; n < seconds * rate; n += 256) { float x[512]; for (float& v : x) v = music; float y[512]; memcpy(y, x, sizeof(y)); g_sounds.mix(x, 256, rate, y); g_other.insert(g_other.end(), y, y + 512); out.insert(out.end(), x, x + 512); }
     return out;
 }
+static std::vector<float> other(const std::vector<float>& x) { return { g_other.end() - (long)x.size(), g_other.end() }; }       // of the last run(), which gave x
 static double amplitude(const std::vector<float>& x, int ch, double hz, uint32_t rate, double from, double to) {
     double s = 0, c = 0; int n = 0;
     for (size_t i = (size_t)(from * rate); i < (size_t)(to * rate); i++, n++) { s += x[2 * i + ch] * sin(2 * M_PI * hz * i / rate); c += x[2 * i + ch] * cos(2 * M_PI * hz * i / rate); }
@@ -53,22 +55,23 @@ struct Restarted : SoundPlayer { std::map<uint32_t, size_t> before = g_flash.map
 
 int main() {
     startDevice();
-    g_flash.there = false; { SoundPlayer none; check(!none.begin() && !none.available() && !none.play(0), "no partition: no sounds"); }
+    g_flash.there = false; { SoundPlayer none; check(!none.begin(true) && !none.available() && !none.play(0), "no partition: no sounds"); }
     g_flash.there = true;
-    check(g_sounds.begin(), "there is room");
+    {   SoundPlayer one; one.begin(false); pc.setSounds(&one); check(frames(3) == 0 && frames(4) == 99 && !begin(4, 1, 100) && begin(3, 1, 100) && !one.forSource(), "no second input: none for the source"); send(CMD_SOUND, MODULE_ID_SYSTEM, { 4, 3 }); }
+    check(g_sounds.begin(true) && g_sounds.forSource(), "there is room");
     pc.setSounds(&g_sounds);
     check(frames(0) == 0 && frames(1) == 0 && !g_sounds.play(0) && !cmd(3, 0), "nothing stored at first");
 
     const std::vector<int16_t> a = tone(1000, 1.0, 2), b = tone(500, 0.6, 1);
     check(upload(0, a, 2) == 0 && frames(0) == 48000 && frames(1) == 0, "stored", frames(0));
     check(upload(1, b, 1) == 0 && frames(1) == 28800 && frames(0) == 48000, "the other one too, in mono", frames(1));
-    { Restarted again; again.begin(); check(again.play(0) && again.play(1), "both are there after a restart"); }
+    { Restarted again; again.begin(true); check(again.play(0) && again.play(1), "both are there after a restart"); }
     int dumped = 0; for (const Frame& f : send(CMD_GET_ALL_STATE)) dumped += f.cmd == CMD_SOUND_REPORT;
-    check(dumped == 4, "part of a state dump", dumped);
+    check(dumped == 6, "part of a state dump", dumped);
 
     // ── refused ──
-    check(!begin(4, 2, 1000) && !begin(0, 3, 1000) && !begin(0, 2, 0) && !begin(0, 2, 240001) && begin(0, 2, 240000), "wrong slot, channels or length are refused");
-    check(!begin(2, 2, 144001) && begin(2, 2, 144000) && !begin(3, 1, 144001) && begin(3, 1, 144000), "Bluetooth sounds: 3 s at most");
+    check(!begin(6, 2, 1000) && !begin(0, 3, 1000) && !begin(0, 2, 0) && !begin(0, 2, 240001) && begin(0, 2, 240000), "wrong slot, channels or length are refused");
+    check(!begin(5, 1, 240001) && begin(5, 1, 240000), "5 s for all of them");
     check(!cmd(9) && !cmd(1) && !cmd(3, 7) && !cmd(4, 7), "wrong commands are refused");
     const uint8_t some[60] = { 1, 2, 3 };
     begin(0, 2, 1000);
@@ -92,18 +95,19 @@ int main() {
     { const std::vector<float> x = run(48000, 0.01, 0.25f); check(!g_sounds.playing() && x.back() == 0.25f, "a sound that plays is stopped"); }
     check(service() == SOUND_OK && frames(0) == 4800 && frames(1) == 28800, "then it is stored");
     g_flash.broken = true; check(upload(0, a, 2) == SOUND_BAD_FLASH && frames(0) == 0 && !g_sounds.play(0), "damaged flash is noticed"); g_flash.broken = false;
-    { Restarted again; again.begin(); check(!again.play(0) && again.play(1), "and not played after a restart"); }
+    { Restarted again; again.begin(true); check(!again.play(0) && again.play(1), "and not played after a restart"); }
     check(upload(0, a, 2) == 0 && cmd(4, 1) && service() == 0 && frames(1) == 0 && frames(0) == 48000 && !g_sounds.play(1), "removed");
     check(upload(1, b, 1) == 0, "and stored again");
     { const size_t bytes = g_heap.bytes; begin(1, 2, 200000); const bool held = g_heap.bytes > bytes; g_ms += 31000; g_sounds.service(true, uart);
       check(held && g_heap.bytes == bytes, "memory of a transfer that stopped is given back"); }
 
-    {   // as long as they may be, all four of them: none reaches into the next, and the first two are where they were with two slots
+    {   // as long as they may be, all of them: none reaches into the next
         std::vector<std::vector<int16_t>> full;
-        for (int s = 0; s < 4; s++) { full.emplace_back(soundMaxFrames(s) * 2, (int16_t)(1000 + s)); check(upload(s, full[s], 2) == 0, "longest sound stored", s); }
-        Restarted again; again.begin(); bool same = true;
-        for (int s = 0; s < 4; s++) same = same && again.has(s) && g_flash.data[0x5000 + (s < 2 ? s * 0x100000 : 0x200000 + (s - 2) * 0xA0000) + 256] == (uint8_t)(1000 + s);
-        check(same, "all four are there after a restart"); }
+        for (int s = 0; s < 6; s++) { full.emplace_back(SOUND_MAX_FRAMES * 2, (int16_t)(1000 + s)); check(upload(s, full[s], 2) == 0, "longest sound stored", s); }
+        Restarted again; again.begin(true); bool same = true;
+        for (int s = 0; s < 6; s++) same = same && again.has(s) && g_flash.data[s * 0x100000 + 256] == (uint8_t)(1000 + s);
+        check(same, "all of them are there after a restart"); }
+    for (int s = 4; s < 6; s++) check(cmd(4, s) && service() == 0 && frames(s) == 0, "removed", s);
     check(cmd(4, 2) && service() == 0 && cmd(4, 3) && service() == 0 && upload(0, a, 2) == 0 && upload(1, b, 1) == 0, "two of them again");
 
     // ── playing ──
@@ -122,9 +126,48 @@ int main() {
     g_sounds.play(0); { const std::vector<float> x = run(48000, 1.5, 0.2f); check(fabsf(x.back() - 0.2f) < 1e-6f && x[0] == 0.2f, "the music goes on under a sound"); }
     {   g_sounds.play(1, true); const std::vector<float> x = run(48000, 0.298, 0.5f), y = run(48000, 1.0, 0.5f);
         check(fabsf(x[0] - 0.5f) < 0.01f && fabsf(x[2 * 14300]) < 0.01f && maxStep(x) < 0.01, "switching off: the music fades out first", x[2 * 14300]);
+        { const std::vector<float> o(g_other.end() - (long)(x.size() + y.size()), g_other.end() - (long)y.size());
+          check(fabsf(o[0] - 0.5f) < 0.01f && o[2 * 14300] == 0 && o[2 * 14300 + 1] == 0 && o.back() == 0 && maxStep(o) < 0.01, "switching off: so does that of a second input, which does not get the sound", o[2 * 14300]); }
         check(!g_sounds.playing() && y.back() == 0.0f, "switching off: it does not come back"); }
     g_sounds.play(0); run(48000, 0.5); g_sounds.abort();
     { const std::vector<float> x = run(48000, 0.1, 0.5f); check(!g_sounds.playing() && x.back() == 0.5f, "a new sample rate ends the sound"); }
     check(cmd(3, 0) && g_sounds.playing(), "played by a command");
+    g_sounds.abort();
+
+    // ── the source was changed: the music is 20 dB lower until the sound is over ──
+    check(upload(4, tone(1000, 1.0, 1), 1) == 0 && upload(5, tone(500, 1.0, 1), 1) == 0, "source: one for each");
+    for (int s = 4; s < SOUND_COUNT; s++) g_sounds.setLevel((uint8_t)s, 0.0f);
+    {   SourceCue cue; cue.service(g_sounds, 0, true); cue.service(g_sounds, 0, true); check(!g_sounds.playing(), "source: no sound at the start and without a change");
+        cue.service(g_sounds, 1, true); check(g_sounds.playing(), "source: a change has one");
+        const std::vector<float> x = run(48000, 2.0, 0.4f), o = other(x);
+        check(fabsf(x[0] - 0.4f) < 0.01f && fabsf(x[2 * 2000] - 0.04f) < 1e-6f && fabsf(o[2 * 2000] - 0.04f) < 1e-6f && maxStep(o) < 0.4 / 900, "source: the music of both inputs goes down within 20 ms, without a click", maxStep(o));
+        check(fabs(amplitude(x, 0, 500, 48000, 0.5, 1.2) - 0.5) < 0.003 && fabsf(o[2 * 48000] - 0.04f) < 1e-6f, "source: AUX has its own sound", amplitude(x, 0, 500, 48000, 0.5, 1.2));
+        check(!g_sounds.playing() && x.back() == 0.4f && o.back() == 0.4f, "source: then the music is as before", x.back());
+        cue.service(g_sounds, 2, true); check(!g_sounds.playing(), "source: none for both, which only the CLI sets");
+        cue.service(g_sounds, 1, false); cue.service(g_sounds, 1, true); check(!g_sounds.playing(), "source: changed while nothing is heard: no sound, later neither");
+        cue.service(g_sounds, 0, true); run(48000, 0.6, 0.4f); cue.service(g_sounds, 1, true); check(g_sounds.playing(), "source: changed again during the sound");
+        const std::vector<float> z = run(48000, 0.32, 0.4f), w = run(48000, 1.6, 0.4f);
+        check(maxStep(z) < 0.5 * 2 * M_PI * 1000 / 48000 * 1.05 && fabsf(z[2 * 1000] - 0.04f) < 1e-6f && fabs(amplitude(w, 0, 500, 48000, 0.2, 0.6) - 0.5) < 0.003 && amplitude(w, 0, 1000, 48000, 0.2, 0.6) < 0.003, "source: the first one ends without a click, the second one is heard whole", maxStep(z));
+        check(!g_sounds.playing() && w.back() == 0.4f, "source: and the music is as before"); }
+    {   int gaps = 0; g_sounds.play(4); run(48000, 0.5); g_sounds.play(5); for (int i = 0; i < 100; i++) { run(48000, 0.005); gaps += !g_sounds.playing(); } check(!gaps, "source: playing() holds from one to the next", gaps); g_sounds.abort(); }
+    {   g_sounds.play(4); run(48000, 0.5, 0.4f); g_sounds.play(1, true); run(48000, 2.0, 0.4f); const std::vector<float> x = run(48000, 0.5, 0.4f); check(!g_sounds.playing() && x.back() == 0, "source: switched off during its sound: the music stays away"); g_sounds.abort(); }
+    {   g_sounds.play(4); run(48000, 0.5, 0.4f); check(cmd(4, 5) && service(true, 3) == -1, "source: a sound is removed while one plays"); run(48000, 0.01, 0.4f); service(); const std::vector<float> x = run(48000, 0.5, 0.4f); check(x.back() == 0.4f, "source: the music is as before after that, too", x.back()); }
+    cmd(4, 5); service(); check(!g_sounds.play(5), "source: without a stored sound there is none");
+
+    // ── what the knob changes now: made by the firmware, nothing stored ──
+    const double HZ[4] = { 250, 1000, 4000, 500 };
+    { SoundPlayer bare; check(bare.play(SOUND_BASS) && bare.playing() && !bare.play(SOUND_COUNT), "tone: also without room for sounds"); }
+    check(!cmd(3, SOUND_BASS) && !begin(SOUND_BASS, 1, 100) && !cmd(4, SOUND_BASS), "tone: not a slot");
+    for (uint32_t rate : { 44100u, 48000u, 96000u }) for (int k = 0; k < 4; k++) {
+        g_sounds.play((uint8_t)(SOUND_BASS + k)); const std::vector<float> x = run(rate, 0.8), y = (g_sounds.play((uint8_t)(SOUND_BASS + k)), run(rate, 0.8, 0.4f)), o = other(y);
+        size_t first = 0, last = 0; double top = 0, own = amplitude(x, 0, HZ[k], rate, 0.06, 0.11), rest = 0;
+        for (size_t i = 0; i < x.size() / 2; i++) { if (fabsf(x[2 * i]) > 1e-3f) { if (!first) first = i; last = i; } top = std::max(top, (double)fabsf(x[2 * i])); }
+        for (int j = 0; j < 4; j++) if (j != k) rest = std::max(rest, amplitude(x, 0, HZ[j], rate, 0.06, 0.11));
+        check(own > 5 * rest && top > 0.25 && top < 1.0 && x[2 * (last / 2)] == x[2 * (last / 2) + 1], "tone: each has a pitch of its own", own / rest);
+        check(first > 0.045 * rate && first < 0.06 * rate && last < 0.33 * rate && !g_sounds.playing(), "tone: starts at once and is short", (double)last / rate);
+        check(maxStep(x) < top * 2 * M_PI * HZ[k] / rate * 1.05 && maxStep(o) < 0.4 / (0.018 * rate) && fabsf(o[2 * (rate / 20)] - 0.04f) < 1e-6f && o.back() == 0.4f && y.back() == 0.4f, "tone: without a click, the music is lower meanwhile", maxStep(x));
+    }
+    {   std::vector<float> x; for (int k = 0; k < 4; k++) { g_sounds.play((uint8_t)(SOUND_BASS + k)); const std::vector<float> y = run(48000, 0.1, 0.4f); x.insert(x.end(), y.begin(), y.end()); }
+        const std::vector<float> y = run(48000, 1.0, 0.4f); check(!g_sounds.playing() && y.back() == 0.4f && fabsf(x[2 * 9600] - 0.04f) < 0.04f, "tone: one click after the other", x[2 * 9600]); }
     return fails ? 1 : 0;
 }

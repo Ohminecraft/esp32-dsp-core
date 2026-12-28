@@ -13,6 +13,7 @@
  */
 
 #include <Arduino.h>
+#include <mutex>
 
 #include "config.h"
 #include "pin_config.h"
@@ -29,6 +30,7 @@
 #include "control/log_stream.h"
 #include "control/system_control.h"
 #include "control/soft_latch.h"
+#include "control/panel.h"
 #include "control/param/param_controller.h"
 #include "control/param/preset_manager.h"
 #include "control/param/settings_manager.h"
@@ -62,13 +64,13 @@ static Display         g_display;
 static Encoder         g_encoder;
 static BatteryMonitor  g_battery;
 
-// Audio processing buffer (16-byte aligned for SIMD)
+#if DSP_DUAL_CORE
+static DspSplit g_split;   // both chains on one core or split over both, with the buffers of the inputs (effects/dsp_split.h)
+#else
 static float __attribute__((aligned(16))) g_audioBuf[DSP_FRAME_SAMPLES];
 #ifdef USING_AUX_IN
 static float __attribute__((aligned(16))) g_auxBuf[DSP_FRAME_SAMPLES];     // second input
 #endif
-#if DSP_DUAL_CORE
-static DspSplit g_split;   // main chain split over both cores (effects/dsp_split.h); unused if begin() fails
 #endif
 
 // Task handles
@@ -127,8 +129,11 @@ static void parkAudioTask() {
     }
 }
 
+static std::mutex g_restartLock;            // the sync task and the control task both stop the audio
+
 static void reinitPipeline(uint32_t newRateHz) {
     while (g_inNvsSaving) vTaskDelay(1);    // a preset is being saved: wait, a new rate is reported only once
+    std::lock_guard<std::mutex> lock(g_restartLock);
     parkAudioTask();                // fades out first, so the mute pin does not cut into the signal
     g_sounds.abort();
     g_system.setClock(false);       // muted (if enabled) while the audio is stopped
@@ -138,10 +143,15 @@ static void reinitPipeline(uint32_t newRateHz) {
     if (newRateHz > 0 && newRateHz != g_lastReinitSampleRate) {
         rateChanged = g_lastReinitSampleRate != 0;      // the first clock after boot is not a change
         g_lastReinitSampleRate = newRateHz;
+#ifdef USING_AUX_IN
+        g_audioIO.useAux(g_pipeline.hasAux());
+#endif
         g_audioIO.reinit(newRateHz);
         g_presetMgr.reinit(g_pipeline, (int32_t)newRateHz, DSP_NUM_CHANNELS);
 #if defined(USING_DISPLAY) && !defined(CONFIG_IDF_TARGET_ESP32)
         g_display.setPipeline(&g_pipeline, &g_presetMgr);       // lays volume and tone of the TFT menu over the preset
+#elif defined(HAS_PANEL)
+        Panel::overlay(&g_panel, g_pipeline);
 #endif
     }
 
@@ -162,6 +172,24 @@ static void reinitPipeline(uint32_t newRateHz) {
         LOG_INFO("SYNC", "Pipeline stopped: clock absent");
     }
 }
+
+#ifdef USING_AUX_IN
+// Control task. The port of the second input is only open while the effect graph has an AUX IN: its buffers take 16 KB
+// of internal RAM. All ports restart together, or the sub would be out of step with the mains.
+static void followSecondInput() {
+    if (g_pipeline.hasAux() == g_audioIO.wantsAux() || g_sounds.writing()) return;
+    std::unique_lock<std::mutex> lock(g_restartLock, std::try_to_lock);
+    if (!lock) return;                      // a restart is in progress: next time
+    const bool wasReady = g_pipelineReady;
+    parkAudioTask();
+    g_system.setClock(false);
+    g_system.updateMute();
+    g_audioIO.useAux(g_pipeline.hasAux());
+    g_audioIO.reinit(g_currentSampleRate);
+    g_pipelineReady = wasReady;
+    g_system.setClock(wasReady);
+}
+#endif
 
 // ============================================================================
 // AudioSync Rate Change Callback
@@ -205,25 +233,28 @@ static void IRAM_ATTR watchClockGap(size_t framesRead) {
     if (missed == 2) g_system.holdMute(AudioSync::maxDetectMs());
 }
 
-/** After every block of the main input: the block of the second input that goes with it. */
-static void IRAM_ATTR readSecondInput(size_t frames) {
+/** After every block of the main input: the block of the second input that goes with it, the source the user picked, and the
+ *  sounds of the device, which are heard with every source. */
+static void IRAM_ATTR prepareInputs(float* in, float* aux, size_t frames) {
+    g_system.feedLevel(in, frames * DSP_NUM_CHANNELS);
+    float* own = in;
 #ifdef USING_AUX_IN
-    g_audioIO.readAux(g_auxBuf, frames);
-    g_system.feedAux(g_auxBuf, frames * DSP_NUM_CHANNELS);
+    g_audioIO.readAux(aux, frames);
+    g_system.feedAux(aux, frames * DSP_NUM_CHANNELS);
+    own = g_system.pickSource(in, aux, frames);
 #endif
+    g_sounds.mix(own, frames, g_currentSampleRate, own == in ? aux : in);
+    if (g_sounds.playing()) g_system.soundPlaying();
 }
 
 void IRAM_ATTR audioTask(void* param) {
     LOG_INFO("AUDIO", "Audio task started on core %d", xPortGetCoreID());
     size_t sampleReadSize = 0;
-#if DSP_DUAL_CORE
-    bool splitWasUsed = false;
-#endif
 
     while (true) {
 #if DSP_DUAL_CORE
         // Stage A of the previous block must be finished before anything below touches DSP state.
-        if (g_split.active()) g_split.waitIdle();
+        g_split.waitIdle();
 #endif
         // Pipeline not ready (reinit in progress or clock absent) — play on until the output has faded out
         // (17 blocks; at once without a clock), then wait here. At this point the task holds no I2S driver
@@ -234,7 +265,7 @@ void IRAM_ATTR audioTask(void* param) {
         if (!ready && g_audioIO.outputDrained()) {
             g_audioIO.holdTx();                      // stopped on purpose: missed blocks are not counted
 #if DSP_DUAL_CORE
-            if (g_split.active()) g_split.flush();   // do not replay a block from before the restart
+            g_split.flush();                         // do not replay a block from before the restart
 #endif
             g_audioParked = true;
             vTaskDelay(1);
@@ -248,44 +279,38 @@ void IRAM_ATTR audioTask(void* param) {
         g_pipeline.serviceGraph(g_audioIO.silent());
 
 #if DSP_DUAL_CORE
-        const bool useSplit = g_split.active() && g_system.dualCore();    // switchable from the CLI
-        if (splitWasUsed && !useSplit) g_split.flush();                   // drop the block in flight
-        splitWasUsed = useSplit;
-        if (useSplit) {
-            // Both cores: core 0 runs the first part of the chain on the new block while this core runs the
-            // rest of the chain (and the sub chain) on the previous one. One block of extra latency.
-            float* in = g_split.inputBuffer();
-            sampleReadSize = g_audioIO.readFrame(in, DSP_FRAME_SIZE);
-            watchClockGap(sampleReadSize);
-            if (sampleReadSize == 0) continue;
-            readSecondInput(sampleReadSize);
-            g_sounds.mix(in, sampleReadSize, g_currentSampleRate);
-            g_system.feedLevel(in, sampleReadSize * DSP_NUM_CHANNELS);
+        // Both cores: core 0 runs the first part of the chain on the new block while this core runs the
+        // rest of the chain (and the sub chain) on the previous one. One block of extra latency.
+        // Switched off (CLI) or no worker task: everything here.
+        float* in = g_split.inputBuffer();
+        sampleReadSize = g_audioIO.readFrame(in, DSP_FRAME_SIZE);
+        watchClockGap(sampleReadSize);
+        if (sampleReadSize == 0) continue; // Read timeout or error — skip processing and try again
+        prepareInputs(in, g_split.auxBuffer(), sampleReadSize);
 
-            const DspSplit::Out out = g_split.process(sampleReadSize);
-            g_lastFrameUs = out.busyUs;                       // the busier core: that is what limits the load
-            if (out.busyUs > g_maxFrameUs) g_maxFrameUs = out.busyUs;
+        const DspSplit::Out out = g_split.process(sampleReadSize, g_split.active() && g_system.dualCore());
+        g_lastFrameUs = out.busyUs;                       // the busier core: that is what limits the load
+        if (out.busyUs > g_maxFrameUs) g_maxFrameUs = out.busyUs;
 
-            g_audioIO.writeFrame(out.main, out.n);
+        g_audioIO.writeFrame(out.main, out.n);
 #ifdef USING_SUB_OUT
-            if (out.sub) g_audioIO.writeSub(out.sub, out.n);
-            else         g_audioIO.holdSub();
+        if (out.sub) g_audioIO.writeSub(out.sub, out.n);
+        else         g_audioIO.holdSub();
 #endif
-            continue;
-        }
-#endif
-
+#else
         // 1. Read input frame from Source (I2S or USB) into g_audioBuf
         sampleReadSize = g_audioIO.readFrame(g_audioBuf, DSP_FRAME_SIZE);
         watchClockGap(sampleReadSize);
         if (sampleReadSize == 0) continue; // Read timeout or error — skip processing and try again
-        readSecondInput(sampleReadSize);
-        g_sounds.mix(g_audioBuf, sampleReadSize, g_currentSampleRate);
-        g_system.feedLevel(g_audioBuf, sampleReadSize * DSP_NUM_CHANNELS);
+        float* aux = nullptr;
+#ifdef USING_AUX_IN
+        aux = g_auxBuf;
+#endif
+        prepareInputs(g_audioBuf, aux, sampleReadSize);
 
         // 2. DSP pipeline
         uint32_t startUs = micros();
-        const float* mainOut = g_pipeline.processFrame(g_audioBuf, sampleReadSize);
+        const float* mainOut = g_pipeline.processFrame(g_audioBuf, sampleReadSize, aux);
 #ifdef USING_SUB_OUT
         // Sub out: tap where the graph takes it from the main path (inside processFrame) -> sub chain. Done BEFORE the blocking writes so
         // main and sub are written back to back (aligned), and its CPU counts in the frame time below.
@@ -303,6 +328,7 @@ void IRAM_ATTR audioTask(void* param) {
         if (subOut) g_audioIO.writeSub(subOut, sampleReadSize);
         else        g_audioIO.holdSub();
 #endif
+#endif  // DSP_DUAL_CORE
     }
 }
 
@@ -444,11 +470,19 @@ void IRAM_ATTR controlTask(void* param) {
         if (g_uart.poll()) {
             g_paramCtrl.handleCommand(g_uart.getCommand());
         }
+        const bool heard = g_pipelineReady && !g_system.holding();
         #ifdef USING_AT_COMMAND_FOR_BT
         BtAt::poll(g_uart);           // BT module -> CLI of the app
-        BtAt::watch(g_sounds, g_pipelineReady && !g_system.holding());      // sounds for a device that connects or disconnects
+        BtAt::watch(g_sounds, heard);      // sounds for a device that connects or disconnects
         #endif
-        for (uint8_t s = 0; s < SOUND_SLOTS; s++) g_sounds.setLevel(s, g_system.soundDb(s));
+        #ifdef HAS_PANEL
+        g_panel.poll(g_uart.isSerialConnected() || (g_usingWifi && g_webServer.isWsConnected()), heard);
+        #endif
+        #ifdef USING_AUX_IN
+        static SourceCue sourceCue;
+        sourceCue.service(g_sounds, g_system.source(), g_pipeline.hasAux() && heard);
+        #endif
+        for (uint8_t s = 0; s < SOUND_SLOTS; s++) g_sounds.setLevel(s, g_system.soundDb(s));     // those of the tones: panel.cpp
         g_audioSync.pause(g_sounds.writing());
         g_sounds.service(!g_pipelineReady || g_audioIO.outputDrained(), g_uart);     // stores a new sound while the output is silent
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
@@ -456,6 +490,9 @@ void IRAM_ATTR controlTask(void* param) {
             std::unique_lock<std::recursive_mutex> lock(g_pipeline.graphLock(), std::try_to_lock);
             if (lock) g_pipeline.freeRetired();
         }
+        #ifdef USING_AUX_IN
+        followSecondInput();
+        #endif
         logStreamPoll(g_uart, g_pipeline, g_isclockabsent ? 0 : (uint32_t)g_currentSampleRate);   // Debug tab
 
         if (g_usingWifi) {
@@ -618,7 +655,14 @@ void IRAM_ATTR controlTask(void* param) {
         }
 
         // Smooth RGB LED update (Core 0)
-        g_statusLED.update(s_usage, s_heapPct, g_currentSampleRate, g_isclockabsent);
+        uint8_t rgb[3];
+        #ifdef HAS_PANEL
+        const bool panelLight = g_panel.light(rgb);
+        #else
+        const bool panelLight = false;
+        #endif
+        if (panelLight) g_statusLED.set(rgb);
+        else            g_statusLED.update(s_usage, s_heapPct, g_currentSampleRate, g_isclockabsent);
 
         #if defined(USING_BATTERY_MON) && !defined(USING_DISPLAY)
             if (g_battery.isPresent()) {
@@ -696,9 +740,14 @@ void setup() {
     
     g_paramCtrl.init(&g_pipeline, &g_uart, &g_presetMgr, NULL);
     g_paramCtrl.setAudioQueue(&g_audioCmdQ);
-    if (g_sounds.begin()) {
+    #ifdef USING_AUX_IN
+    const bool secondInput = true;
+    #else
+    const bool secondInput = false;
+    #endif
+    if (g_sounds.begin(secondInput)) {
         g_paramCtrl.setSounds(&g_sounds);
-        g_system.setSoundsAvailable();
+        g_system.setSoundsAvailable(g_sounds.forSource());
     }
     g_btLink.begin(g_startupSound);
     g_presetMgr.setAudioQueue(&g_audioCmdQ);
@@ -726,6 +775,10 @@ void setup() {
     uint8_t defaultSlot = g_presetMgr.getCurrentSlotIndex();
     LOG_INFO("INIT", "Auto-loading Preset Slot %d from NVS", defaultSlot);
     g_presetMgr.loadPreset(defaultSlot, g_pipeline);
+
+    #ifdef HAS_PANEL
+    g_panel.begin(&g_pipeline, &g_presetMgr, &g_paramCtrl, &g_audioCmdQ);
+    #endif
 
     // 5. Init battery monitor
     #ifdef USING_BATTERY_MON

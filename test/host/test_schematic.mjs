@@ -22,11 +22,12 @@ const free = (g) => new Set(g.nodes.map(n => `${n.x},${n.y}`)).size === g.nodes.
 const dev = spawn(process.argv[2]);
 const device = blockModel.createDevice();
 const events = [];
-let last = Date.now();
+let last = Date.now(), ack = null;                     // ack: the last one
 createInterface({ input: dev.stdout }).on('line', (l) => {
     const b = Buffer.from(l.trim(), 'hex');
     const ev = device.onFrame({ cmd: b[0], moduleId: b[1], data: Uint8Array.from(b.subarray(2)) });
     if (ev) events.push(ev);
+    if (b[0] === CMD.ACK_RESPONSE) ack = b.subarray(2);
     last = Date.now();
 });
 const send = (cmd, module, data = []) => dev.stdin.write(Buffer.from([cmd, module, ...data]).toString('hex') + '\n');
@@ -282,6 +283,58 @@ const refusedBy = (g, fn) => throws(() => edited(g, fn));
     check(/low-pass/.test(warn(subBoth)), 'warning: one way to the sub has no low-pass', warn(subBoth));
     const bass = edited(factory, c => { graphCore.add(c, 'mix', 'drc'); graphCore.connect(c, 'mono', 'mix1'); });
     check(!/mono/i.test(warn(bass)), 'warning: not mono if only a part of the signal is', warn(bass));
+}
+
+// ── Second input ──
+{
+    const AUX = graphCore.KIND.IN_AUX, node = (g, name) => byName(g, name), add = (...names) => edited(factory, c => names.forEach(n => graphCore.add(c, ...n)));
+    // in and aux through a mixer in front of the volume of the menu
+    const both = edited(factory, c => { graphCore.add(c, 'mix', 'menu_gain'); graphCore.add(c, 'aux'); graphCore.connect(c, 'aux', 'mix1'); });
+    const one = add(['aux']), a = node(one, 'aux');
+    check(a.kind === AUX && a.id >= 0x83 && a.num === 0 && graphCore.blockNames(one).at(-1) === 'aux' && schemCore.titleOf(one, a.id) === 'AUX IN' && !graphCore.isFixed(a) && !graphCore.hasLabel(a) && at(one, 'aux').join() === '0,4', 'aux: a block without a number, below IN', a);
+    check(into(both, 'mix1') === '1 in -6, 2 aux -6' && into(both, 'menu_gain') === '1 mix1 0', 'aux: into a mixer', into(both, 'mix1'));
+    check(/aux is in the graph already/.test(refusedBy(one, c => graphCore.add(c, 'aux'))) && /unknown block "aux2"/.test(refusedBy(factory, c => graphCore.add(c, 'aux2'))), 'aux: only one', [refusedBy(one, c => graphCore.add(c, 'aux')), refusedBy(factory, c => graphCore.add(c, 'aux2'))]);
+    check(/aux has no input/.test(refusedBy(one, c => graphCore.connect(c, 'comp', 'aux'))) && /aux has no input/.test(refusedBy(factory, c => graphCore.add(c, 'aux', 'comp'))) && /aux has no input/.test(refusedBy(one, c => graphCore.move(c, 'aux', 'comp'))) &&
+          /aux has no input/.test(refusedBy(one, c => graphCore.add(c, 'eq', 'aux'))) && /aux keeps its name/.test(refusedBy(one, c => graphCore.setLabel(c, 'aux', 'TV'))), 'aux: nothing leads to it', [refusedBy(factory, c => graphCore.add(c, 'aux', 'comp')), refusedBy(one, c => graphCore.add(c, 'eq', 'aux'))]);
+    check(!graphCore.addNames(factory).includes('aux') && graphCore.addNames(factory, true).includes('aux') && !graphCore.addNames(one, true).includes('aux'), 'aux: offered if the device has a second input and the graph does not use it');
+    let g = edited(both, c => graphCore.remove(c, 'aux')); check(into(g, 'mix1') === '1 in -6' && !node(g, 'aux'), 'aux: taken out');
+    check(graphCore.same(graphCore.unpack(graphCore.pack(both)), both), 'aux: transfer format');
+    const lines = graphCore.describe(edited(both, c => graphCore.add(c, 'eq', 'mix1.in2')));
+    check(lines.includes('mix1.in2: aux > eq3 > mix1') && lines[0].startsWith('main: in > mix1 > [menu_gain] > [pre_eq]') && !lines.some(l => l.includes('(open)')) && graphCore.describe(one).some(l => /^not used: .*aux/.test(l)), 'aux: as text', lines);
+    check(sides(a) === sides(node(factory, 'in')), 'aux: it has only outputs', sides(a));
+
+    // The device
+    sendGraph(both); await settle(); check(graphCore.same(m().graph, both), 'aux: the device takes it', events);
+    const alone = edited(factory, c => { graphCore.add(c, 'aux'); graphCore.connect(c, 'aux', 'menu_gain'); });
+    sendGraph(alone); last = Date.now(); await settle(0);
+    check(ack[0] === 1 && /fixed block.*mixer/.test(graphCore.errorText(alone, ack)), 'aux: straight into the volume of the menu, without IN: refused, and what is possible there', [...ack]);
+    send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+
+    // Ways and drawing
+    let p = schemCore.paths(both);
+    check(p.whole && p.lane[node(both, 'aux').id] === 'main' && names(both, p.main).startsWith('in mix1 menu_gain'), 'aux: a way that begins there is whole', p);
+    check(schemCore.paths(edited(both, c => graphCore.connect(c, 'aux', 'mix1.in1'))).whole && schemCore.paths(edited(factory, c => { graphCore.add(c, 'aux'); graphCore.connect(c, 'aux', 'mono'); })).whole, 'aux: also if it is the first input, or feeds only the sub');
+    const drawn = (g) => edited(shuffled(g), schemCore.arrange), ok = (g) => free(g) && g.nodes.every(n => n.x < 256 && n.y < 256);
+    g = drawn(both);
+    check(ok(g) && at(g, 'in').join() === '0,0' && at(g, 'mix1').join() === '10,0' && sides(node(g, 'mix1')).endsWith('> right') && at(g, 'menu_gain').join() === '20,0' && at(g, 'aux').join() === '0,4' && at(g, 'pre_gain').join() === '30,4', 'arrange: aux below in, the mixer in the row', g.nodes.map(n => [graphCore.nameOf(g, n.id), n.x, n.y]));
+    g = drawn(edited(both, c => { graphCore.add(c, 'eq', 'mix1.in2'); graphCore.add(c, 'comp', 'mix1.in2'); for (let i = 0; i < 3; i++) graphCore.add(c, 'gain'); }));
+    check(ok(g) && [at(g, 'aux'), at(g, 'eq3'), at(g, 'comp2')].join('|') === '0,4|0,8|0,12' && ['gain1', 'gain2', 'gain3'].every(n => at(g, n)[1] > 12), 'arrange: effects between them below aux, loose blocks below those', g.nodes.map(n => [graphCore.nameOf(g, n.id), n.x, n.y]));
+    g = drawn(edited(factory, c => { graphCore.add(c, 'aux'); graphCore.connect(c, 'aux', 'mono'); }));
+    check(ok(g) && at(g, 'aux')[0] === at(g, 'mono')[0] && at(g, 'aux')[1] < at(g, 'mono')[1] && new Set(['mono', 'sub.dynbass', 'sub.eq', 'sub.dyneq', 'isf2', 'sub.drc', 'sub', 'out_sub'].map(n => at(g, n)[1])).size === 8, 'arrange: a sub from aux is a column of its own', g.nodes.map(n => [graphCore.nameOf(g, n.id), n.x, n.y]));
+    g = drawn(edited(factory, c => { graphCore.add(c, 'aux'); graphCore.add(c, 'mix', 'drc'); graphCore.connect(c, 'aux', 'mix1'); }));
+    check(ok(g) && at(g, 'aux')[1] === at(g, 'mix1')[1] - 4 && at(g, 'aux')[0] > at(g, 'mix1')[0], 'arrange: a mixer further down has aux beside what comes before it', [at(g, 'aux'), at(g, 'mix1')]);
+    g = drawn(edited(both, c => { graphCore.add(c, 'mix', 'sub.eq'); graphCore.connect(c, 'aux', 'mix2'); graphCore.add(c, 'mix', 'mix1.in2'); graphCore.connect(c, 'aux', 'mix3.in2'); graphCore.add(c, 'drc', 'mix3.in2'); }));
+    check(ok(g) && g.wires.every(w => { const [s, d] = [w.src, w.dst].map(id => g.nodes.find(n => n.id === id)); return d.y > s.y || d.y === s.y && d.x > s.x || d === node(g, 'mix1'); }), 'arrange: aux into several mixers', g.nodes.map(n => [graphCore.nameOf(g, n.id), n.x, n.y]));
+
+    // Warnings
+    const all = (ids) => (id) => ids.includes(id), filters = (g, ...on) => schemCore.warnings(g, lowPass, all(on.map(n => byName(g, n).id))).join(' | ');
+    const own = edited(both, c => graphCore.add(c, 'eq', 'mix1.in2'));
+    check(warn(own) === '' && filters(own, 'eq3') === '', 'warning: filters for aux alone cancel nothing, it is another signal', filters(own, 'eq3'));
+    check(/Mixer 1/.test(filters(edited(own, c => graphCore.connect(c, 'aux', 'mix1')), 'eq3')), 'warning: aux with filters and without them');
+    const subAux = edited(factory, c => { graphCore.add(c, 'aux'); graphCore.connect(c, 'aux', 'mono'); });
+    check(/low-pass/.test(warn(subAux, () => false)) && warn(subAux) === '', 'warning: full range from aux to the sub', warn(subAux, () => false));
+    const muted = edited(both, c => { graphCore.inputsOf(c, node(c, 'mix1').id)[0].off = 1; });
+    check(/low-pass/.test(warn(muted, () => false)) && /mono/i.test(warn(edited(muted, c => graphCore.connect(c, 'sub.eq', 'post_gain')))), 'warning: the same while only aux is on', warn(muted, () => false));
 }
 
 // ── Draft ──

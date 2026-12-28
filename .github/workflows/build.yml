@@ -11,7 +11,9 @@ permissions:
 
 env:
   # The environments of platformio.ini that a release holds
-  VARIANTS: esp32s3_full esp32s3_serial esp32_full esp32_serial
+  VARIANTS: >-
+    esp32s3_full esp32s3_encoder esp32s3_pots esp32s3_serial esp32s3_serial_encoder esp32s3_serial_pots
+    esp32_full esp32_encoder esp32_pots esp32_serial esp32_serial_encoder esp32_serial_pots
 
 jobs:
   build:
@@ -79,12 +81,20 @@ jobs:
 
           Take one file. / Chỉ cần một file.
 
-          | File | Board | USB | Battery | WiFi | TFT |
-          |---|---|---|---|---|---|
-          | \`esp32s3_full\` | ESP32-S3 N16R8 | ✓ | ✓ | ✓ | ✓ |
-          | \`esp32s3_serial\` | ESP32-S3 N16R8 | ✓ | ✓ | | |
-          | \`esp32_full\` | ESP32, 4 MB | ✓ | ✓ | ✓ | |
-          | \`esp32_serial\` | ESP32, 4 MB | ✓ | ✓ | | |
+          | File | Board | USB | Battery | WiFi | TFT | Encoder without TFT | Tone potentiometers |
+          |---|---|---|---|---|---|---|---|
+          | \`esp32s3_full\` | ESP32-S3 N16R8 | ✓ | ✓ | ✓ | ✓ | | |
+          | \`esp32s3_encoder\` | ESP32-S3 N16R8 | ✓ | ✓ | ✓ | | ✓ | |
+          | \`esp32s3_pots\` | ESP32-S3 N16R8 | ✓ | ✓ | ✓ | | ✓ | ✓ |
+          | \`esp32s3_serial\` | ESP32-S3 N16R8 | ✓ | ✓ | | | | |
+          | \`esp32s3_serial_encoder\` | ESP32-S3 N16R8 | ✓ | ✓ | | | ✓ | |
+          | \`esp32s3_serial_pots\` | ESP32-S3 N16R8 | ✓ | ✓ | | | ✓ | ✓ |
+          | \`esp32_full\` | ESP32, 4 MB | ✓ | ✓ | ✓ | | | |
+          | \`esp32_encoder\` | ESP32, 4 MB | ✓ | ✓ | ✓ | | ✓ | |
+          | \`esp32_pots\` | ESP32, 4 MB | ✓ | ✓ | ✓ | | ✓ | ✓ |
+          | \`esp32_serial\` | ESP32, 4 MB | ✓ | ✓ | | | | |
+          | \`esp32_serial_encoder\` | ESP32, 4 MB | ✓ | ✓ | | | ✓ | |
+          | \`esp32_serial_pots\` | ESP32, 4 MB | ✓ | ✓ | | | ✓ | ✓ |
 
           | Ending | Address | |
           |---|---|---|

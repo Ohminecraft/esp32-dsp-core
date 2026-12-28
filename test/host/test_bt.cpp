@@ -75,7 +75,7 @@ static void store(int slot, double seconds) {
 int main() {
     startDevice();
     BtAt::begin();
-    g_sounds.begin(); pc.setSounds(&g_sounds);
+    g_sounds.begin(true); pc.setSounds(&g_sounds);
 
     bt.devices = { "Phone" };
     fresh(); loop(10000); check(bt.asked == 0 && shown() == BtLink::NOT_ASKED, "no sound for it is stored: the module is not asked", bt.asked);
@@ -87,6 +87,8 @@ int main() {
     check(bt.asked >= 9 && bt.asked <= 11, "no device: asked once per second", bt.asked);
     check(g_heard[2] + g_heard[3] == 0 && shown() == BtLink::NO_DEVICE, "no device: no sound");
     check(g_shown.empty(), "the app does not see these answers", (double)g_shown.size());
+    g_music = true; loop(3000); g_music = false; loop(5000);
+    check(g_heard[2] + g_heard[3] == 0 && shown() == BtLink::NO_DEVICE, "no device was there: music that stops, of a cable perhaps, has no sound either");
     uint32_t from = g_ms; bt.devices = { "Phone of T\xC3\xA2m" }; loop(4000);
     check(g_heard[2] == 1 && g_heard[3] == 0 && shown() == BtLink::DEVICE, "a device connects: its sound, once", g_heard[2]);
     check(g_startMs[2] - from < 2500, "... ms until it is heard", g_startMs[2] - from);

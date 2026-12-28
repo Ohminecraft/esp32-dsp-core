@@ -44,7 +44,8 @@ const PLAIN = {
         [6, 'Clip attack', 1, 2000, 1, 'ms'], [7, 'Clip release', 1, 2000, 1, 'ms'], [8, 'Lookahead', 0, 10, 0.1, 'ms']],
     [TYPE.BASS_ENHANCER]: [
         [0, 'Effect strength', 0, 100, 1, '%'], [1, 'Low-pass corner', 40, 400, 1, 'Hz'], [2, 'High-pass corner', 20, 200, 1, 'Hz'],
-        [3, 'Harmonic content', 0, 100, 1, '%'], [4, 'Crossover', 40, 500, 1, 'Hz'], [5, 'Mixing balance', 0, 100, 1, '%']],
+        [3, 'Harmonic content', 0, 100, 1, '%'], [4, 'Crossover', 40, 500, 1, 'Hz'], [5, 'Mixing balance', 0, 100, 1, '%'],
+        [6, 'Lookahead', 0, 5, 0.1, 'ms']],
     [TYPE.DC_BLOCKER]: [[0, 'Cutoff', 1, 20, 0.1, 'Hz']],
     [TYPE.LIMITER]: [[0, 'Ceiling', -24, 0, 0.1, 'dBTP'], [1, 'Release', 10, 2000, 1, 'ms'], [2, 'Lookahead', 0.5, 5, 0.1, 'ms']],
     [TYPE.DELAY]: [[0, 'Left', 0, 20, 0.01, 'ms'], [1, 'Right', 0, 20, 0.01, 'ms']],
@@ -272,7 +273,7 @@ function eqEditor(parent, view) {
         rows.length = 0;
         shown = on();
         view.bands().forEach((b, i) => { if (b.enabled || view.fixedGain) row(i); });
-        if (view.fixedGain) { el(list, 'p', 'hint', 'The gain is set on the display'); return; }
+        if (view.fixedGain) { el(list, 'p', 'hint', 'The gain is set on the device'); return; }
         if (!shown.includes('1')) el(list, 'p', 'hint', 'Double-click the graph to add a band');
         const actions = el(list, 'div', 'eq-actions');
         const add = button(actions, 'Add band', () => {
@@ -652,7 +653,7 @@ function mixer(body, inputs, get, set) {
 function panelOf(body, ctx) {
     switch (ctx.type) {
         case TYPE.VOLUME:
-            if (ctx.id === MODULE.MMPARAMGAIN) { el(body, 'p', 'hint', 'Set on the display'); return {}; }
+            if (ctx.id === MODULE.MMPARAMGAIN) { el(body, 'p', 'hint', 'Set on the device'); return {}; }
             plainParams(body, ctx, volumeParams(ctx.id));
             return {};
         case TYPE.EQ:

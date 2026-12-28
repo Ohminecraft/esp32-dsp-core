@@ -11,16 +11,16 @@ import { MODULE } from './protocol.js';
 import { graphCore } from './graph-core.js';
 
 export const schemCore = (() => {
-const { KIND, TYPE, nameOf, clone, same } = graphCore;
+const { KIND, TYPE, isInput, nameOf, clone, same } = graphCore;
 const UNIT = 20, WIDTH = 168, HEIGHT = 48;              // a block in the drawing
-const PORT_WIDTH = 96, PORT_HEIGHT = 32;                // IN, OUT, OUT SUB, Mono, Mixer: in the middle of the same place
+const PORT_WIDTH = 96, PORT_HEIGHT = 32;                // IN, AUX IN, OUT, OUT SUB, Mono, Mixer: in the middle of the same place
 const MAX = 255;                                        // last step of the drawing
 const STUB = 16;                                        // pixels a wire goes straight on from a block, and its distance from one it passes
 const OUTWARD = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 } };
 const COLUMN = 10, ROW = 4, HEAD = 4, LOOSE_ROWS = 12;  // automatic drawing, as graphFromChains() of the firmware does it
 
 const TITLES = {                                        // by the names of the CLI
-    in: 'IN', out: 'OUT L/R', out_sub: 'OUT SUB', mono: 'Mono', mix: 'Mixer',
+    in: 'IN', aux: 'AUX IN', out: 'OUT L/R', out_sub: 'OUT SUB', mono: 'Mono', mix: 'Mixer',
     menu_gain: 'MM Gain', pre_eq: 'Pre EQ', pre_gain: 'Pre Gain', post_gain: 'Post Gain', sub: 'Sub Gain',
     gain: 'Gain', eq: 'EQ', comp: 'Compander', exciter: 'Exciter', dynbass: 'Dynamic Bass',
     dyneq: 'Dynamic EQ', isf: 'ISF', lreq: 'Left/Right EQ', drc: 'DRC', bassenh: 'Bass Enhancer', dcblock: 'DC Blocker', limiter: 'Limiter', delay: 'Delay', xover: 'Crossover', loudness: 'Loudness'
@@ -50,8 +50,8 @@ function above(g, id, through = () => true, heard = false) {
     return out;
 }
 
-/** main, sub: IDs from the input to each output, as far as they are connected; at a mixer by its first input. whole: both begin at IN,
- *  with all of their branches. lane[id]: the output a block works for, main comes first; undefined: none. */
+/** main, sub: IDs from the input to each output, as far as they are connected; at a mixer by its first input. whole: both begin at an
+ *  input, with all of their branches. lane[id]: the output a block works for, main comes first; undefined: none. */
 function paths(g) {
     const way = (kind) => {
         const ids = [];
@@ -64,14 +64,14 @@ function paths(g) {
     return { main, sub, lane, whole: main.length > 0 && !!depths(g, Object.keys(lane).map(Number)) };
 }
 
-/** How many blocks there are between IN and each of these, by the longest way: a Map. null: one is open, or in a loop. */
+/** How many blocks there are between an input and each of these, by the longest way: a Map. null: one is open, or in a loop. */
 function depths(g, ids) {
-    const out = new Map(), fromIn = (id) => g.nodes.find(n => n.id === id)?.kind === KIND.IN;
+    const out = new Map(), begins = (id) => g.nodes.some(n => n.id === id && isInput(n));
     for (let left = ids, before = Infinity; left.length < before;) {
         before = left.length;
         left = left.filter(id => {
             const from = graphCore.inputsOf(g, id).map(w => out.get(w.src));
-            if (from.length ? from.includes(undefined) : !fromIn(id)) return true;
+            if (from.length ? from.includes(undefined) : !begins(id)) return true;
             out.set(id, from.length ? Math.max(...from) + 1 : 0);
             return false;
         });
@@ -83,14 +83,24 @@ function depths(g, ids) {
 // ─── Drawing by itself ───────────────────────────────────────────────────────
 
 /** IN and the first blocks in a row, the main path down from there. Next to it its branches and the sub, each in the first column
- *  that has room, from where it leaves; what is not connected goes below the row. Every block is below all that feed it. */
+ *  that has room, from where it leaves. Below the row: AUX IN with its effects if it leads to a mixer there, then what is not
+ *  connected. Every block is below all that feed it, but for such a mixer. */
 function arrange(g) {
     const p = paths(g);
     if (!p.whole) throw new Error('Connect both outputs first');
-    const place = (id, col, row) => Object.assign(g.nodes.find(n => n.id === id), { x: Math.min(MAX, col * COLUMN), y: Math.min(MAX, row * ROW), flip: 0 });
+    const nodeOf = (id) => g.nodes.find(n => n.id === id);
+    const place = (id, col, row, flip = 0) => Object.assign(nodeOf(id), { x: Math.min(MAX, col * COLUMN), y: Math.min(MAX, row * ROW), flip });
     const used = (id) => g.wires.filter(w => w.src === id && p.lane[w.dst]).length;
     const fork = p.main.findIndex(id => used(id) > 1), head = fork < 0 ? HEAD : Math.min(HEAD, fork + 1);
-    const deep = depths(g, Object.keys(p.lane).map(Number)), rowOf = (id) => Math.max(0, deep.get(id) - head + 1);
+    const first = p.main.slice(0, head), low = new Set(first.flatMap(id => [...above(g, id)]).filter(id => !first.includes(id)));     // low: leads to the row
+    const rows = new Map(first.map(id => [id, 0]));
+    const rowOf = (id) => {
+        if (!rows.has(id)) rows.set(id, Math.max(low.has(id) ? 1 : 0, ...graphCore.inputsOf(g, id).map(w => rowOf(w.src) + 1)));
+        return rows.get(id);
+    };
+    Object.keys(p.lane).map(Number).forEach(rowOf);
+    for (const n of g.nodes)                            // another input: right above what it feeds
+        if (isInput(n) && p.lane[n.id] && !rows.get(n.id)) rows.set(n.id, Math.max(0, Math.min(...g.wires.filter(w => w.src === n.id && p.lane[w.dst]).map(w => rowOf(w.dst))) - 1));
     const done = new Set(), columns = [];               // [column]: rows that are taken, [first, last]
     const branches = (ids) => ids.forEach(id => graphCore.inputsOf(g, id).slice(1).forEach(w => branch(w.src)));
     const branch = (end) => {
@@ -98,19 +108,19 @@ function arrange(g) {
         for (let id = end; id !== undefined && !done.has(id); id = graphCore.inputsOf(g, id)[0]?.src) { done.add(id); ids.unshift(id); }
         if (!ids.length) return;
         const [a, b] = [rowOf(ids[0]), rowOf(ids.at(-1))];
-        let col = head;
-        while (columns[col]?.some(([c, d]) => a <= d && c <= b)) col++;
+        let col = low.has(ids[0]) ? 0 : head;
+        while (col === head - 1 || columns[col]?.some(([c, d]) => a <= d && c <= b)) col++;
         (columns[col] ??= []).push([a, b]);
         ids.forEach(id => place(id, col, rowOf(id)));
         branches(ids);
     };
-    p.main.forEach((id, i) => { done.add(id); place(id, Math.min(i, head - 1), rowOf(id)); });
+    p.main.forEach((id, i) => { done.add(id); place(id, Math.min(i, head - 1), rowOf(id), nodeOf(id).kind === KIND.MIXER && i < head - 1 ? 1 : 0); });      // in the row a mixer leads to the right
     branches(p.main);
     if (p.sub.length) branch(p.sub.at(-1));
-    const beside = Math.max(head + 1, columns.length);
+    const beside = Math.max(head + 1, columns.length), under = 2 + Math.max(0, ...[...low].map(rowOf));
     g.nodes.filter(n => !p.lane[n.id]).forEach((n, i) => {
         const col = Math.floor(i / LOOSE_ROWS);
-        place(n.id, col < head - 1 ? col : col - head + 1 + beside, 2 + i % LOOSE_ROWS);
+        place(n.id, col < head - 1 ? col : col - head + 1 + beside, under + i % LOOSE_ROWS);
     });
 }
 
@@ -151,19 +161,24 @@ function warnings(g, hasLowPass, shiftsPhase = () => false, raises = () => false
     /** The DRC or limiter that comes before effects which none follows. The gain at the end is no such effect: see raises() */
     const passed = (ids) => ids.length < 3 || protects(ids.at(-2)) ? undefined
         : heard(ids.at(-2), n => !protects(n.id)).filter(id => kind(id) < KIND.IN && !protects(id) && id !== ids.at(-2)).flatMap(id => heard(id)).find(protects);
-    const straight = (ids, through) => ids.length > 0 && heard(ids.at(-1), through).includes(ids[0]);           // from IN to the output, not only through certain blocks
+    const inputs = g.nodes.filter(isInput).map(n => n.id);
+    const straight = (ids, through) => ids.length > 0 && heard(ids.at(-1), through).some(id => inputs.includes(id));        // from an input to the output, not only through certain blocks
     for (const [ids, name] of [[main, 'main'], [sub, 'sub']]) {
         const drc = passed(ids), end = ids.at(-2);
         if (drc !== undefined) out.push(`${titleOf(g, drc)} is not the last effect of the ${name} path. Effects after it can raise the level again, its protection does not cover them.`);
         else if (ids.length > 2 && raises(end) && heard(end).some(id => kind(id) === TYPE.LIMITER)) out.push(`${titleOf(g, end)} raises what the limiter before it has limited.`);
     }
     if (straight(sub, n => !hasLowPass(n.id))) out.push('No low-pass on the way to the sub: it gets the full range.');
-    if (heard(main.at(-1)).includes(main[0]) && !straight(main, n => n.kind !== KIND.MONO)) out.push('The main output is mono: its signal comes from a Mono block.');
+    if (straight(main) && !straight(main, n => n.kind !== KIND.MONO)) out.push('The main output is mono: its signal comes from a Mono block.');
     for (const n of g.nodes) {
         if (n.kind !== KIND.MIXER || !heard(main.at(-1)).includes(n.id) && !(sub.length && heard(sub.at(-1)).includes(n.id))) continue;
         const ways = graphCore.inputsOf(g, n.id).filter(w => !w.off).map(w => heard(w.src));
-        const own = ways.map(ids => ids.some(id => shiftsPhase(id) && !ways.every(way => way.includes(id))));       // filters that not all of them have
-        if (own.includes(true) && own.includes(false)) out.push(`${labelOf(g, n.id)} adds a signal from an effect with filters to one without. Their phases differ, so parts of the range can cancel out.`);
+        const differ = inputs.some(from => {            // each input on its own: two signals that have nothing in common cancel nothing
+            const its = ways.filter(ids => ids.includes(from));
+            const own = its.map(ids => ids.some(id => shiftsPhase(id) && heard(id).includes(from) && !its.every(way => way.includes(id))));        // filters that not all of them have
+            return own.includes(true) && own.includes(false);
+        });
+        if (differ) out.push(`${labelOf(g, n.id)} adds a signal from an effect with filters to one without. Their phases differ, so parts of the range can cancel out.`);
     }
     return out;
 }
@@ -176,7 +191,7 @@ const overload = (cores, before = []) => (cores ?? []).flatMap((load, i) => load
 const ACROSS = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
 const MIXER_OUT = ['bottom', 'right', 'top', 'left'];   // by n.flip
 
-/** Which sides of a block are inputs and which are outputs, the preferred one first. IN and OUT have only one kind, the other
+/** Which sides of a block are inputs and which are outputs, the preferred one first. Inputs and OUT have only one kind, the other
  *  blocks an output across from every input. n.flip swaps them: 1 left and right, 2 top and bottom. A mixer has one output, and
  *  n.flip says where. */
 function sides(n) {
@@ -184,7 +199,7 @@ function sides(n) {
         const out = MIXER_OUT[n.flip | 0];
         return { in: [ACROSS[out], ...['left', 'right', 'top', 'bottom'].filter(s => s !== out && s !== ACROSS[out])], out: [out] };
     }
-    if (n.kind === KIND.IN) return { in: [], out: ['right', 'bottom', 'left', 'top'] };
+    if (isInput(n)) return { in: [], out: ['right', 'bottom', 'left', 'top'] };
     if (n.kind === KIND.OUT || n.kind === KIND.OUT_SUB) return { in: ['top', 'left', 'bottom', 'right'], out: [] };
     const x = n.flip & 1, y = n.flip & 2;
     return { in: [y ? 'bottom' : 'top', x ? 'right' : 'left'], out: [x ? 'left' : 'right', y ? 'top' : 'bottom'] };

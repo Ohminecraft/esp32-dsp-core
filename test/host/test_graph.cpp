@@ -46,11 +46,16 @@ struct Base : Draw {                    // IN -> MM -> Pre EQ, Post Gain -> OUT,
         sgain = add(MODULE_ID_SUB_GAIN); sout = after(sgain, GRAPH_KIND_OUT_SUB);
     }
     void plainSub() { wire(after(pre, GRAPH_KIND_MONO), sgain); }
+    void into(uint8_t dst, uint8_t mixer) { for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == dst) g.wire[i].dst = mixer; wire(mixer, dst); }     // a mixer into the wire to dst
+};
+struct WithAux : Base {                 // IN and AUX IN -> mixer -> MM
+    uint8_t aux, mix;
+    WithAux() { aux = add(GRAPH_KIND_IN_AUX); mix = add(GRAPH_KIND_MIXER); into(mm, mix); wire(aux, mix, 1); }
 };
 
 static GraphProgram prog;
 static GraphResult build(const DspGraph& g, int buffers = 4, bool sub = true, bool monoSub = false) {
-    return compileGraph(g, GraphLimits{ (uint8_t)buffers, sub, monoSub, GRAPH_MAX_LINES }, prog);
+    return compileGraph(g, GraphLimits{ (uint8_t)buffers, sub, monoSub, GRAPH_MAX_LINES, true }, prog);
 }
 static void expect(const Draw& d, GraphError err, uint8_t node, const char* name, int buffers = 4, bool sub = true) {
     const GraphResult r = build(d.g, buffers, sub);
@@ -67,6 +72,8 @@ static void moduleRun(uint8_t id, float* b, States& st) {
     for (int i = 0; i < 2 * N; i++) { st.s[id] = fmodf(b[i] * (float)(1 + id % 5) + (float)id + st.s[id], 1024.0f); b[i] = st.s[id]; }
 }
 static Block input(int blk) { Block b(2 * N); for (int i = 0; i < 2 * N; i++) b[i] = (float)((blk * 37 + i * 11) % 64); return b; }
+static Block second(int blk) { Block b(2 * N); for (int i = 0; i < 2 * N; i++) b[i] = (float)((blk * 23 + i * 7 + 5) % 32); return b; }
+static int g_blk = 0;                   // the block that is evaluated
 
 // Direct evaluation of the drawing: every node computed once from its inputs
 static Block evalNode(const DspGraph& g, uint8_t id, const Block& in, States& st, std::vector<int>& done, std::vector<Block>& val) {
@@ -75,6 +82,7 @@ static Block evalNode(const DspGraph& g, uint8_t id, const Block& in, States& st
     Block out(2 * N, 0.0f);
     const uint8_t kind = g.node[i].kind;
     if (kind == GRAPH_KIND_IN) out = in;
+    if (kind == GRAPH_KIND_IN_AUX) out = second(g_blk);
     for (int w = 0; w < g.nWires; w++) if (g.wire[w].dst == id) {
         const Block a = evalNode(g, g.wire[w].src, in, st, done, val);
         for (int k = 0; k < 2 * N; k++) out[k] += kind != GRAPH_KIND_MIXER ? a[k] : g.wire[w].flags & GRAPH_WIRE_OFF ? 0.0f : g.wire[w].flags & GRAPH_WIRE_INVERT ? -a[k] : a[k];
@@ -90,6 +98,7 @@ static Result evaluate(const DspGraph& g, bool subOn) {
     for (int i = 0; i < g.nNodes; i++) { if (g.node[i].kind == GRAPH_KIND_OUT) out = g.node[i].id; if (g.node[i].kind == GRAPH_KIND_OUT_SUB) sout = g.node[i].id; }
     for (int b = 0; b < BLOCKS; b++) {
         std::vector<int> done(g.nNodes); std::vector<Block> val(g.nNodes);
+        g_blk = b;
         const Block in = input(b), m = evalNode(g, out, in, st, done, val);
         r.main.insert(r.main.end(), m.begin(), m.end());
         if (subOn) { const Block s = evalNode(g, sout, in, st, done, val); r.sub.insert(r.sub.end(), s.begin(), s.end()); }
@@ -109,19 +118,29 @@ static Result execute(const GraphProgram& p, bool subOn, size_t k, size_t j) {  
         std::vector<Block> mem(p.nBuffers, Block(2 * N, 999.0f)); float* buf[8];
         for (int i = 0; i < p.nBuffers; i++) buf[i] = mem[i].data();
         mem[0] = input(b); buf[0] = mem[0].data();
+        Block aux = second(b); buf[GRAPH_AUX_BUFFER] = aux.data();
         runMask(p, a, buf, st); runMask(p, all & ~a, buf, st);
+        if (aux != second(b)) r.main.push_back(-1);             // the second input is only read
         r.main.insert(r.main.end(), mem[p.mainBuf].begin(), mem[p.mainBuf].end());
         if (subOn) r.sub.insert(r.sub.end(), mem[p.subBuf].begin(), mem[p.subBuf].end());
     }
     return r;
 }
 
+static bool isMixOp(uint8_t op) { return op == GRAPH_OP_GAIN || op == GRAPH_OP_ADD; }
 static uint32_t rs = 1;
 static int rnd(int n) { rs = rs * 1664525u + 1013904223u; return (int)((rs >> 8) % (uint32_t)n); }
 
 // Random drawing: every new block takes its input(s) from blocks that exist already
 static DspGraph randomGraph() {
     Base d; std::vector<uint8_t> mods, from{ d.pre };               // mods: built-in IDs, or 0x80 + type for an added block
+    const bool aux = rnd(2);                                        // a second input, in front of MM Param Gain, anywhere behind Pre EQ, or both
+    uint8_t in2 = 0;
+    if (aux) {
+        in2 = d.add(GRAPH_KIND_IN_AUX);
+        if (rnd(2)) { const uint8_t m = d.add(GRAPH_KIND_MIXER); d.into(d.mm, m); d.wire(rnd(2) ? in2 : d.moreAfter(in2, TYPES[rnd(sizeof(TYPES))]), m, 1); }
+        from.insert(from.begin(), in2);
+    }
     if (!rnd(3)) d.between(d.post, d.out, BLOCK_LIMITER);
     if (!rnd(3)) d.between(d.sgain, d.sout, BLOCK_LIMITER);
     for (int id = 1; id <= 0x15; id++) if (builtinType(id) && id != MODULE_ID_MMPARAM_GAIN && id != MODULE_ID_PRE_EQ && id != MODULE_ID_POST_GAIN && id != MODULE_ID_SUB_GAIN) mods.push_back(id);
@@ -137,8 +156,10 @@ static DspGraph randomGraph() {
         }
     };
     grow(rnd(18), from);
+    if (aux) { const uint8_t m = d.after(from.back(), GRAPH_KIND_MIXER); d.wire(d.pre, m, 1); from.push_back(m); }       // whatever became of it, IN is heard
     d.wire(from.back(), d.post);
     std::vector<uint8_t> sub{ rnd(2) ? d.after(from[rnd((int)from.size())], GRAPH_KIND_MONO) : rnd(2) ? from.back() : d.pre };      // mono, or stereo from the main path
+    if (aux && rnd(2)) sub.insert(sub.begin(), in2);
     grow(rnd(8), sub);
     d.wire(sub.back(), d.sgain);
     for (int i = d.g.nNodes; i > 1; i--) std::swap(d.g.node[i - 1], d.g.node[rnd(i)]);       // the order of the lists means nothing
@@ -399,7 +420,7 @@ static void testChains() {
 // What each block adds, by its ID; only effects that can have a lookahead have one
 static int ownDelay(const DspGraph& g, uint8_t id, const std::vector<int>& d) {
     const uint8_t k = graphFindNode(g, id)->kind;
-    return k == BLOCK_COMPANDER || k == BLOCK_DYNAMIC_BASS || k == BLOCK_DYNAMIC_EQ || k == BLOCK_ISF || k == BLOCK_DRC || k == BLOCK_LIMITER ? d[id] : 0;
+    return k == BLOCK_COMPANDER || k == BLOCK_DYNAMIC_BASS || k == BLOCK_DYNAMIC_EQ || k == BLOCK_ISF || k == BLOCK_DRC || k == BLOCK_LIMITER || k == BLOCK_BASS_ENHANCER ? d[id] : 0;
 }
 // When the sound arrives behind a node: at a mixer with the latest of its inputs
 static int arrival(const DspGraph& g, uint8_t id, const std::vector<int>& d) {
@@ -427,6 +448,71 @@ static bool aligned(const DspGraph& g, const std::vector<int>& d, int most) {
     }
     return is.sub == arrival(g, out, d) - arrival(g, sout, d);
 }
+// ── The second input ────────────────────────────────────────────────────────
+static void testAux() {
+    auto plain = [](Base& d) { d.wire(d.pre, d.post); d.plainSub(); };
+    auto mixer = [](Draw& d, uint8_t a, uint8_t b) { const uint8_t m = d.after(a, GRAPH_KIND_MIXER); d.wire(b, m, 1); return m; };
+    auto steps = [](uint8_t op) { int n = 0; for (int i = 0; i < prog.nSteps; i++) n += prog.step[i].op == op; return n; };
+    auto fromAux = [](uint8_t op) { for (int i = 0; i < prog.nSteps; i++) if (prog.step[i].op == op && prog.step[i].src == GRAPH_AUX_BUFFER) return true; return false; };
+    auto runs = [](const Draw& d, const char* name, int buffers = 4, bool monoSub = false) {         // compiles, and every split gives what the drawing says
+        const GraphResult q = build(d.g, buffers, true, monoSub);
+        if (q.err != GRAPH_OK) { printf("      got error %d at node %d\n", q.err, q.node); check(false, name); return; }
+        const Result on = evaluate(d.g, true), off = evaluate(d.g, false); bool same = true;
+        for (size_t k = 2; k <= prog.nMain; k++) for (size_t j = 0; j <= prog.nSub; j++) {
+            size_t kk = k, jj = j; graphClampCut(prog, kk, jj); if (kk != k || jj != j) continue;
+            const Result a = execute(prog, true, k, j), b = execute(prog, false, k, j);
+            same = same && a.main == on.main && a.sub == on.sub && b.main == off.main;
+        }
+        check(same, name);
+    };
+
+    { Base d; plain(d); build(d.g); const GraphProgram without = prog; d.add(GRAPH_KIND_IN_AUX);
+      expect(d, GRAPH_OK, 0xFF, "aux: may be there without a wire"); check(!memcmp(&without, &prog, sizeof(prog)), "aux: and changes nothing then"); }
+    { Base d; plain(d); const uint8_t x = d.add(GRAPH_KIND_IN_AUX); const GraphResult q = compileGraph(d.g, GraphLimits{ 4, true, false, GRAPH_MAX_LINES }, prog);
+      check(q.err == GRAPH_ERR_MODULE && q.node == x, "aux: refused by a firmware without a second input"); }
+    { Base d; plain(d); d.add(GRAPH_KIND_IN_AUX); const uint8_t x = d.add(GRAPH_KIND_IN_AUX); expect(d, GRAPH_ERR_PORT, x, "aux: two of them"); }
+    { Base d; plain(d); const uint8_t x = d.add(GRAPH_KIND_IN_AUX); d.wire(d.pre, x); expect(d, GRAPH_ERR_WIRE, x, "aux: wire into it"); }
+
+    // In front of MM Param Gain: volume and all effects hold for both
+    { WithAux d; plain(d); runs(d, "aux: mixed with IN before the menu volume");
+      check(prog.nBuffers == 2 && prog.nLines == 0 && steps(GRAPH_OP_COPY) == 0 && prog.step[0].op == GRAPH_OP_GAIN && prog.step[1].op == GRAPH_OP_ADD && prog.step[1].src == GRAPH_AUX_BUFFER, "aux: that takes two steps, no copy and no buffer more"); }
+    { WithAux d; plain(d); d.g.wire[0].flags |= GRAPH_WIRE_OFF; runs(d, "aux: with IN switched off"); }
+    { WithAux d; plain(d); for (int i = 0; i < d.g.nWires; i++) if (d.g.wire[i].dst == d.mix) d.g.wire[i].pin ^= 1; for (int i = d.g.nNodes / 2; i-- > 0;) std::swap(d.g.node[i], d.g.node[d.g.nNodes - 1 - i]);
+      runs(d, "aux: the order of inputs and blocks does not matter"); }
+    { WithAux d; plain(d); const uint8_t e = d.between(d.aux, d.mix, BLOCK_EQ); for (int i = 0; i < d.g.nWires; i++) { if (d.g.wire[i].dst == e) d.g.wire[i].pin = 0; if (d.g.wire[i].src == e) d.g.wire[i].pin = 1; }
+      runs(d, "aux: an EQ of its own before the mixer"); }
+    { WithAux d; plain(d); d.wire(d.in, d.mix, 2); expect(d, GRAPH_ERR_LOCKED, d.in, "aux: IN twice in the first mixer"); }
+    { WithAux d; plain(d); const uint8_t x = d.add(GRAPH_KIND_MIXER); d.wire(d.mix, x); d.wire(d.pre, x, 1); for (int i = 0; i < d.g.nWires; i++) if (d.g.wire[i].dst == d.post) d.g.wire[i].src = x;
+      expect(d, GRAPH_ERR_LOCKED, d.mix, "aux: the first mixer feeds something else, too"); }
+    { WithAux d; plain(d); d.between(d.mix, d.mm, BLOCK_EQ); expect(d, GRAPH_ERR_LOCKED, d.in, "aux: an effect between the first mixer and the menu volume"); }
+    { Base d; plain(d); d.between(d.in, d.mm, BLOCK_EQ); expect(d, GRAPH_ERR_LOCKED, d.in, "aux: an effect right behind IN is still refused"); }
+    { Base d; plain(d); const uint8_t x = d.add(GRAPH_KIND_IN_AUX); for (int i = 0; i < d.g.nWires; i++) if (d.g.wire[i].dst == d.mm) d.g.wire[i].src = x; expect(d, GRAPH_ERR_LOCKED, d.in, "aux: in the place of IN"); }
+
+    // Behind the first blocks
+    { Base d; d.plainSub(); const uint8_t c = d.after(d.pre, MODULE_ID_COMPANDER), m = mixer(d, c, d.add(GRAPH_KIND_IN_AUX)); d.wire(d.after(m, MODULE_ID_DRC), d.post);
+      runs(d, "aux: joins in the middle of the main path", 2); check(prog.nLines == 1 && fromAux(GRAPH_OP_ADD), "aux: waits there for the lookahead before it"); }
+    { Base d; const uint8_t x = d.add(GRAPH_KIND_IN_AUX), y = d.after(x, MODULE_ID_EXCITER); d.wire(mixer(d, d.pre, y), d.post); d.wire(mixer(d, d.pre, x), d.sgain); runs(d, "aux: goes two ways, to the mains through an effect and to the sub"); }
+
+    // The sub from the second input
+    for (int mono = 0; mono < 2; mono++) {
+        Base d; d.wire(d.pre, d.post); const uint8_t x = d.add(GRAPH_KIND_IN_AUX); d.wire(d.after(mono ? d.after(x, GRAPH_KIND_MONO) : x, MODULE_ID_SUB_EQ), d.sgain);
+        runs(d, mono ? "aux: the sub only from it, mono" : "aux: the sub only from it, stereo");
+        int aligned = 0; for (int i = 0; i < prog.nSteps; i++) aligned += prog.step[i].align; check(aligned == 1, "aux: and delayed at one place");
+    }
+    { Base d; d.wire(d.pre, d.post); const uint8_t x = d.add(GRAPH_KIND_IN_AUX); d.wire(d.after(x, MODULE_ID_SUB_EQ), d.sgain); check(build(d.g, 4, true, true).err == GRAPH_OK && steps(GRAPH_OP_MONO) == 1, "aux: the sub only from it, one channel at the output"); }
+    { Base d; d.wire(d.pre, d.post); d.wire(d.after(mixer(d, d.pre, d.add(GRAPH_KIND_IN_AUX)), MODULE_ID_SUB_EQ), d.sgain); runs(d, "aux: the sub from both");
+      int n = 0, at = -1; for (int i = 0; i < prog.nSteps; i++) if (prog.step[i].align) { n++; at = i; }
+      check(n == 1 && at > 0 && isMixOp(prog.step[at - 1].op), "aux: delayed behind the mixer"); }
+
+    // Which inputs can be heard
+    { Base d; plain(d); check(graphInputs(d.g) == GRAPH_INPUT_MAIN, "heard: IN"); const uint8_t x = d.add(GRAPH_KIND_IN_AUX); check(graphInputs(d.g) == GRAPH_INPUT_MAIN, "heard: AUX IN without a wire is not");
+      d.after(x, MODULE_ID_DRC); check(graphInputs(d.g) == GRAPH_INPUT_MAIN, "heard: nor where it leads to no output"); }
+    { WithAux d; plain(d); check(graphInputs(d.g) == (GRAPH_INPUT_MAIN | GRAPH_INPUT_AUX), "heard: both");
+      auto off = [&](uint8_t src, bool on) { for (int i = 0; i < d.g.nWires; i++) if (d.g.wire[i].src == src) d.g.wire[i].flags = on ? 0 : GRAPH_WIRE_OFF; };
+      off(d.aux, false); const uint8_t a = graphInputs(d.g); off(d.aux, true); off(d.in, false); check(a == GRAPH_INPUT_MAIN && graphInputs(d.g) == GRAPH_INPUT_AUX, "heard: not through an input that is off"); }
+    { Base d; d.wire(d.pre, d.post); d.wire(d.after(d.add(GRAPH_KIND_IN_AUX), GRAPH_KIND_MONO), d.sgain); check(graphInputs(d.g) == (GRAPH_INPUT_MAIN | GRAPH_INPUT_AUX), "heard: at the sub output"); }
+}
+
 static void testDelays() {
     std::vector<int> d(256, 0);
     { Base a; a.plainSub(); const uint8_t m = a.add(GRAPH_KIND_MIXER); a.wire(a.pre, m, 0); a.wire(a.after(a.pre, MODULE_ID_COMPANDER), m, 1); a.wire(m, a.post);
@@ -579,6 +665,7 @@ int main() {
       check(ok && fabsf(a - 0.501187f) < 1e-5f && fabsf(b + 1.496236f) < 1e-5f, "mixer gains in dB, polarity"); }
     { const GraphWire off = { 1, 2, 0, GRAPH_WIRE_OFF, 256 }, loud = { 1, 2, 0, 0, 32767 }, one = { 1, 2, 0, 0, 0 };
       check(graphWireGain(off) == 0.0f && fabsf(graphWireGain(loud) - 15.8489f) < 1e-3f && graphWireGain(one) == 1.0f, "mixer input: off, at most +24 dB, 0 dB is exactly 1"); }
+    testAux();
     testDelays();
 
     // ── Random graphs ──

@@ -22,10 +22,10 @@ pio run -e esp32s3 -t merged      # build one file for address 0x0: firmware_mer
 |---|---|---|
 | `esp32s3` | ESP32-S3-DevKitC-1 N16R8, 16 MB flash, 8 MB PSRAM | `modified_16MB.csv` |
 | `esp32` | ESP32 DevKit, 4 MB flash, no PSRAM | `modified_4MB.csv` |
-| `esp32s3_full`, `esp32s3_serial`, `esp32_full`, `esp32_serial` | the variants of a release: `full` with WiFi, on the ESP32-S3 also with TFT, `serial` without both. All have the battery monitor | as above |
+| `esp32s3_` and `esp32_` with `full`, `encoder`, `pots`, `serial`, `serial_encoder`, `serial_pots` | the variants of a release: `full` with WiFi, on the ESP32-S3 also with TFT, `encoder` with WiFi and an encoder without TFT, `pots` the same with three tone potentiometers, `serial` without all of that, `serial_encoder` and `serial_pots` like `encoder` and `pots` without WiFi. All have the battery monitor | as above |
 
 - `pio run` without `-e` builds all of them.
-- The release variants take `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY` and `USING_BATTERY_MON` from `platformio.ini` instead of `config.h`. The other switches and the pins are those of `config.h` and `pin_config.h`.
+- The release variants take `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY`, `USING_ENCODER`, `USING_TONE_POTS` and `USING_BATTERY_MON` from `platformio.ini` instead of `config.h`. The other switches and the pins are those of `config.h` and `pin_config.h`.
 - `firmware_merged.bin` holds bootloader, partition table, `boot_app0` and firmware (`scripts/merge_firmware.py`). Flashing it empties the partition `nvs`: WiFi and system settings. The presets in `nvs2` stay.
 - The Arduino core appends `-Os` to the compiler flags, so the `-O2` in `build_flags` has no effect. For `src/` of `esp32s3`, `build_src_flags` sets it again.
 - Before every build `scripts/build_webui.py` packs the control app into `include/embedded_ui.h`. This header is generated: change the files in `dsp-control-app/`.
@@ -39,15 +39,19 @@ In [config.h](../include/config.h), or with `-D` in `platformio.ini`. The pins a
 |---|---|
 | `USING_SUB_OUT` | sub output, needs `I2S_SUB_DATA_OUT_PIN` |
 | `SUB_OUT_CHANNELS` | channels of the sub output: 2 on the ESP32-S3, 1 on the classic ESP32 (`dsp_types.h`) |
-| `USING_AUX_IN` | [second input](./getting-started.md#second-input), needs `I2S_AUX_DATA_IN_PIN`. ESP32-S3 only, not with `USE_MASTER_MODE`. Takes 16 KB of internal RAM for DMA |
+| `USING_AUX_IN` | [second input](./getting-started.md#second-input), needs `I2S_AUX_DATA_IN_PIN`. ESP32-S3 only, not with `USE_MASTER_MODE`. Takes 4 KB of internal RAM, and 17 KB more while the graph has an AUX IN |
 | `USE_MASTER_MODE` | the ESP32 makes the I2S clock, at the fixed rate `DSP_SAMPLE_RATE_DEFAULT` |
 | `DSP_FRAME_SIZE` | stereo frames per block, 256 |
 | `ONLY_SERIAL` | no WiFi |
 | `SET_WIFI_ON_AS_DEFAULT` | WiFi is on until the user turns it off |
 | `USE_BUILTIN_SERIAL` | the app connects to the USB port of the board. Without it: UART |
 | `USING_AT_COMMAND_FOR_BT` | AT commands to the Bluetooth module, with `AT_CMD_BAUD`, `AT_RX_PIN`, `AT_TX_PIN` |
+| `AT_CMD_PAUSE`, `AT_CMD_BT_KICK` | defaults of `sys.at1` and `sys.at2`, and buttons of the TFT menu |
+| `AT_CMD_VOL_UP`, `AT_CMD_VOL_DOWN` | defaults of `sys.bt_vol_up` and `sys.bt_vol_down`, and buttons of the TFT menu |
 | `AT_CMD_BT_DEVICE`, `AT_ANSWER_BT_DEVICE` | defaults of `sys.bt_query` and `sys.bt_connected`: `"AT+GRBN"` and `"+REMOTE_NAME"` |
 | `USING_DISPLAY` | TFT display and encoder, ESP32-S3 only |
+| `USING_ENCODER` | [encoder without a display](./usage-guide.md#encoder), on `ENCODER_A_PIN`, `ENCODER_B_PIN`, `ENCODER_BTN_PIN`. Without effect when the TFT is in use |
+| `USING_TONE_POTS` | potentiometers for bass, mid and treble on `POT_BASS_PIN`, `POT_MID_PIN`, `POT_TREBLE_PIN`; -1 = not there. Without effect when the TFT is in use |
 | `USING_BATTERY_MON` | battery monitor INA226 |
 | `MUTE_PIN_LOGIC` | level of `MUTE_PIN` that mutes |
 | `USING_OUTPUT_GUARD` | the output guard is on by default |
@@ -110,7 +114,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 
 | Test | Checks |
 |---|---|
-| `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks, mixers and their delays, mono and stereo sub |
+| `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks, mixers and their delays, second input, mono and stereo sub |
 | `filter`, `compander`, `bassenh`, `dcblock` | curves and noise of both kinds of filters, the Compander, the Bass Enhancer and the DC Blocker against their formulas |
 | `isf` | the level the ISF reads, and that it does not go to and fro near a threshold |
 | `limiter` | no sample above the ceiling, the true peak measured by a longer interpolation, its delay, release and distortion |
@@ -123,6 +127,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `pipeline` | output equal to that of firmware `REF`, bit by bit |
 | `display` | the TFT menu against the effect graph: its list of effects, every value, and that every edit goes through the audio task |
 | `audio_io`, `system`, `prof`, `encoder` | I2S setup and fades, mute, CPU profile, button of the encoder |
+| `panel` | encoder and potentiometers without a display: gestures, actions, what is stored and what the app is told |
 | `latch`, `sound`, `bt` | power latch, storing and playing the sounds, and asking a simulated Bluetooth module for its device |
 
 They do not cover I2S, timing, WiFi, what the display looks like and the sound itself. Those need a board.
@@ -158,7 +163,7 @@ pio run -e esp32s3 -t merged      # build một file duy nhất cho địa chỉ
 ```
 
 - Hai môi trường để làm việc: `esp32s3` (N16R8, flash 16 MB, PSRAM 8 MB) và `esp32` (flash 4 MB, không PSRAM).
-- Bốn môi trường cho bản release: `esp32s3_full`, `esp32s3_serial`, `esp32_full`, `esp32_serial`. `full` có WiFi, trên ESP32-S3 có thêm TFT; `serial` không có cả hai. Bản nào cũng có đo pin. Chúng lấy `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY`, `USING_BATTERY_MON` từ `platformio.ini` chứ không từ `config.h`. Chân và các tuỳ chọn khác vẫn theo `pin_config.h` và `config.h`.
+- Mười hai môi trường cho bản release: `esp32s3_` và `esp32_` ghép với `full`, `encoder`, `pots`, `serial`, `serial_encoder`, `serial_pots`. `full` có WiFi, trên ESP32-S3 có thêm TFT; `encoder` có WiFi và núm xoay không cần TFT; `pots` thêm ba chiết áp bass, mid, treble; `serial` không có những thứ đó; `serial_encoder` và `serial_pots` như `encoder` và `pots` nhưng không có WiFi. Bản nào cũng có đo pin. Chúng lấy `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY`, `USING_ENCODER`, `USING_TONE_POTS`, `USING_BATTERY_MON` từ `platformio.ini` chứ không từ `config.h`. Chân và các tuỳ chọn khác vẫn theo `pin_config.h` và `config.h`.
 - `pio run` không có `-e` sẽ build tất cả.
 - `firmware_merged.bin` gồm bootloader, bảng phân vùng, `boot_app0` và firmware (`scripts/merge_firmware.py`). Nạp file này sẽ xoá phân vùng `nvs`: WiFi và cài đặt hệ thống. Preset trong `nvs2` còn nguyên.
 - Arduino core thêm `-Os` vào cuối các cờ biên dịch, nên `-O2` trong `build_flags` không có tác dụng. Riêng `src/` của `esp32s3` được đặt lại bằng `build_src_flags`.

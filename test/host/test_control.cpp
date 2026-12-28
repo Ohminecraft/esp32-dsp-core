@@ -135,15 +135,15 @@ static void hidden() {
 static void bassEnhancer() {
     const uint8_t id = 0x51;
     edit([](DspGraph& g) { insert(g, id, BLOCK_BASS_ENHANCER, MODULE_ID_EQ_DSP_2); });
-    const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float x; memcpy(&x, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] >= PARAM_HIDDEN) continue; if (f.cmd != CMD_SET_PARAM || f.data[0] != (v.size() < 6 ? v.size() : PARAM_FILTER_FORM)) return std::vector<float>{}; v.push_back(x); } return v; };
-    check(told() == std::vector<float>{ 50, 100, 100, 100, 200, 50, 0 }, "bass enhancer: a new one, as it is reported", (int)told().size());
-    int taken = 0; const float to[] = { 72, 140, 45, 60, 120, 35 };
-    for (uint8_t p = 0; p < 6; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
-    check(taken == 6 && told() == std::vector<float>{ 72, 140, 45, 60, 120, 35, 0 }, "bass enhancer: every parameter", taken);
-    for (uint8_t p = 0; p < 6; p++) param(id, p, 9999);
-    check(told() == std::vector<float>{ 100, 400, 200, 100, 500, 100, 0 }, "bass enhancer: the largest values");
-    for (uint8_t p = 0; p < 6; p++) param(id, p, -9999);
-    check(told() == std::vector<float>{ 0, 40, 20, 0, 40, 0, 0 }, "bass enhancer: the smallest values");
+    const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float x; memcpy(&x, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] >= PARAM_HIDDEN) continue; if (f.cmd != CMD_SET_PARAM || f.data[0] != (v.size() < 7 ? v.size() : PARAM_FILTER_FORM)) return std::vector<float>{}; v.push_back(x); } return v; };
+    check(told() == std::vector<float>{ 50, 100, 100, 100, 200, 50, 0, 0 }, "bass enhancer: a new one, as it is reported", (int)told().size());
+    int taken = 0; const float to[] = { 72, 140, 45, 60, 120, 35, 2.25f };
+    for (uint8_t p = 0; p < 7; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
+    check(taken == 7 && told() == std::vector<float>{ 72, 140, 45, 60, 120, 35, 2.25f, 0 }, "bass enhancer: every parameter", taken);
+    for (uint8_t p = 0; p < 7; p++) param(id, p, 9999);
+    check(told() == std::vector<float>{ 100, 400, 200, 100, 500, 100, 5, 0 }, "bass enhancer: the largest values");
+    for (uint8_t p = 0; p < 7; p++) param(id, p, -9999);
+    check(told() == std::vector<float>{ 0, 40, 20, 0, 40, 0, 0, 0 }, "bass enhancer: the smallest values");
     send(CMD_SET_GRAPH);
 }
 

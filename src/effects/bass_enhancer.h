@@ -22,6 +22,9 @@
  *   the direct way begins at the upper corner. So with strength 0 there is less bass than without the block.
  * - Nothing is raised below the gate, -90 dBFS on average: noise of a pause stays as it is, and the first note after it comes in
  *   softly. Down to there a quiet bass gets as much as a louder one.
+ * - Lookahead: both parts wait in a delay line behind the crossover while the level is taken in front of it, and the raise and the
+ *   levelling come down within that time instead of about 100 ms. Without it the first note after a quiet passage is as raised as
+ *   the quiet one was: up to 20 dB too loud. 0 = off, sample by sample as it was before there was one.
  * - The gate, that maximum of 5 x and a few more are hidden parameters (dsp_blocks.h). The numbers here are the usual ones.
  *
  * Its own code and structure. Compare: DynamicBass raises everything below a corner in three zones and adds no harmonics.
@@ -33,11 +36,14 @@
 #include "helper/biquad.h"
 #include "helper/headroom_guard.h"
 #include "../utils/fixed_math.h"
+#include "../utils/psram.h"
 
 class BassEnhancer : public DspModule {
     friend struct BlockParams;
 
 public:
+    ~BassEnhancer() override { PSRAM_FREE(_ring); }
+
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
     void reset() override;
@@ -54,6 +60,8 @@ public:
     void setHarmonics(int32_t percent);     // 0..100: 0 = the bass itself, 100 = only its 2nd harmonic
     void setCrossover(int32_t hz);          // 40..500: cut-off frequency of the speaker
     void setBalance  (int32_t percent);     // 50 = both parts as they are, 0 = only the high part, 100 = only the bass, twice as loud
+    void setLookahead(float ms);            // 0 = off, up to 5
+    float getLookahead() const { return _lookaheadMs; }
 
     int32_t getStrength()  const { return _strength; }
     int32_t getLowPass()   const { return _lowPassHz; }
@@ -61,6 +69,7 @@ public:
     int32_t getHarmonics() const { return _harmonics; }
     int32_t getCrossover() const { return _xoverHz; }
     int32_t getBalance()   const { return _balance; }
+    int     latencySamples() const override { return _late; }
     float   getLevelDb()   const;                           // peak of the bass, the louder channel
     float   getBoostDb()   const;                           // what raising adds in the middle between the corners
 
@@ -71,6 +80,7 @@ protected:
 
 private:
     static constexpr int   CHUNK       = 16;        // frames between two values of level and gains, straight lines between them
+    static constexpr int   LATE_MAX    = 480;       // frames: 5 ms at 96 kHz
     static constexpr float HARM_GAIN   = 43.0f;     // the square as loud as the bass at the corners
     static constexpr float FLOOR       = 0.125f;    // of HP2, far below its corner
     static constexpr float FALL        = 1.035f;    // of n in a second, x lower corner x (level x n² - 1)
@@ -85,6 +95,7 @@ private:
 
     // Parameters
     int32_t _strength = 50, _lowPassHz = 100, _highPassHz = 100, _harmonics = 100, _xoverHz = 200, _balance = 50;
+    float   _lookaheadMs = 0.0f;
     float   _gateDb = -90.0f, _startMs = 40.0f;     // average of the bass below which nothing is raised, and how fast it comes back
     float   _maxRaiseDb = 14.0f;                    // x (1 + low/high)²
     float   _harmDb = 0.0f;
@@ -113,6 +124,11 @@ private:
     float _guard = 1.0f;
     float _peak  = 0.0f;
 
+    // Lookahead
+    float* _ring = nullptr;                         // PSRAM, _late x both parts of both channels
+    int   _late = 0, _at = 0;                       // frames
+    float _far = 1.0f;                              // n x sqrt(level) that a steady bass never reaches: beyond it n comes down at once
+
     // Coefficients. All but the one of the guard are for one step per CHUNK
-    float _averageCoef = 0.0f, _startCoef = 0.0f, _raiseCoef = 0.0f, _changeCoef = 0.0f, _guardCoef = 0.0f, _meterCoef = 0.0f;
+    float _averageCoef = 0.0f, _startCoef = 0.0f, _raiseCoef = 0.0f, _yieldCoef = 0.0f, _changeCoef = 0.0f, _guardCoef = 0.0f, _meterCoef = 0.0f;
 };

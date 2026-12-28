@@ -148,6 +148,25 @@
 #define TFT_BACKLIGHT_PIN 5
 #endif
 
+// Tone potentiometers (USING_TONE_POTS): wipers, ends to 3.3 V and GND. ADC1 only, ADC2 does not work with WiFi. -1 = not there
+#ifndef POT_BASS_PIN
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define POT_BASS_PIN   9
+#define POT_MID_PIN    10
+#define POT_TREBLE_PIN 3        // backlight with a TFT, which has no potentiometers
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+#define POT_BASS_PIN   32
+#define POT_MID_PIN    34
+#define POT_TREBLE_PIN 36
+#endif
+#endif
+
+#if defined(CONFIG_IDF_TARGET_ESP32) && !defined(ENCODER_A_PIN)     // 1 is the serial port there, 2 a strapping pin
+#define ENCODER_A_PIN   18
+#define ENCODER_B_PIN   23
+#define ENCODER_BTN_PIN 4
+#endif
+
 // Set these to the GPIOs wired to the rotary encoder. The display UI compiles
 // with the encoder disabled while the pins are left at -1.
 #ifndef ENCODER_A_PIN

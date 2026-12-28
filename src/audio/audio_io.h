@@ -22,7 +22,8 @@
  *
  * Second input (USING_AUX_IN): an ADC that is a slave of the same BCLK and LRCK, its data on I2S_AUX_DATA_IN_PIN, read by the
  * RX half of the port of the sub output. One clock for all of it, so nothing has to be resampled. An ADC that needs a system
- * clock as well (PCM1808) must get it from the source too.
+ * clock as well (PCM1808) must get it from the source too. Its DMA buffers take 16 KB of internal RAM, so it is only open while
+ * the effect graph has an AUX IN: useAux().
  *
  * API mirrors the old AudioInput + AudioOutput split:
  *   readFrame()  — read one DSP frame from QCC5125
@@ -76,6 +77,13 @@ public:
      */
     void reinit(int32_t sampleRate);
 
+#ifdef USING_AUX_IN
+    /** Opens or closes the second input with the next reinit(). */
+    void useAux(bool on)   { _wantAux = on; }
+    bool wantsAux() const  { return _wantAux; }
+    bool auxOpen() const   { return _rxAuxHandle != nullptr; }      // false after reinit() although it was asked for: no memory
+#endif
+
     /**
      * @brief Disable and delete both channels.
      */
@@ -101,7 +109,7 @@ public:
 
 #ifdef USING_AUX_IN
     /** One block of the second input (interleaved stereo). Never waits: call it after each readFrame() that got a block. The two
-     *  ports end their blocks at different times, so one block is kept in reserve. false: nothing there, the buffer is silent. */
+     *  ports end their blocks at different times, so one block is kept in reserve. false: closed or nothing there, the buffer is silent. */
     bool readAux(float* __restrict buffer, size_t numSamples);
     uint32_t getAuxMisses() const { return _auxMiss; }      // how often a block did not come in time
 #endif
@@ -145,6 +153,8 @@ public:
 
 private:
     void initI2S();
+    bool openSecondPort(bool aux);
+    void closeSecondPort();
 
     static bool onTxMiss(i2s_chan_handle_t, i2s_event_data_t*, void* self);
     static bool onSubMiss(i2s_chan_handle_t, i2s_event_data_t*, void* self);
@@ -160,6 +170,7 @@ private:
     i2s_chan_handle_t _rxAuxHandle = nullptr;
     enum : uint8_t { AUX_START, AUX_WAIT, AUX_READY, AUX_RUNS };        // RUNS: the block before this one was there
     uint8_t  _auxState = AUX_START;                 // audio task, and reinit() while it is parked
+    bool     _wantAux  = false;
     volatile uint32_t _auxMiss = 0;
 #endif
 

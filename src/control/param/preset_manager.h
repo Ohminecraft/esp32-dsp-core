@@ -30,8 +30,12 @@ struct MainMenuParam {
 };
 #define MENU_TONE_RANGE_DB 16.0f        // bass, mid, treble: 0..100 = -16..+16 dB
 
+/** The two parts of applyMainMenuParam(). tone: 0 bass, 1 mid, 2 treble. */
+void applyMenuVolume(const MainMenuParam& mm, DspPipeline& pl);
+void applyMenuTone(const MainMenuParam& mm, uint8_t tone, DspPipeline& pl);
+
 /** Volume and tone of the TFT menu, laid over a preset: MM Param Gain and the gains of the first three Pre EQ bands.
- *  `mm` = MainMenuParam (a PresetPostApplyFn). Only for builds with a TFT: without one nobody can change these values. */
+ *  `mm` = MainMenuParam (a PresetPostApplyFn). Only for builds with a TFT or the panel (panel.h): without them nobody can change these values. */
 void applyMainMenuParam(void* mm, DspPipeline& pl);
 
 class PresetManager {
@@ -69,6 +73,9 @@ public:
      * @param slot 0..MAX_PRESET_SLOTS-1
      */
     void saveCurrentSlotIndex(uint8_t slot);
+
+    /** Did anybody save a preset there? */
+    bool isStored(uint8_t slot);
 
     /**
      * Get the current preset slot index.

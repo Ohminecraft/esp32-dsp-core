@@ -162,7 +162,7 @@ function read(text, base) {
         object(w, at, ['from', 'to'], mixer ? ['input', ...Object.keys(cliTables.MIX_PARAMS)] : [], notes);
         if (gone.includes(w.to) || gone.includes(w.from) && source(w.from) === undefined) return;
         const [from, to] = [source(w.from), w.to].map(name => nodes.get(name) ?? fail(`wire ${i + 1}: there is no block ${JSON.stringify(name)}`));
-        if (from === to || from.kind === KIND.OUT || from.kind === KIND.OUT_SUB || to.kind === KIND.IN) fail(`a wire from ${w.from} to ${w.to} is not possible`);
+        if (from === to || from.kind === KIND.OUT || from.kind === KIND.OUT_SUB || graphCore.isInput(to)) fail(`a wire from ${w.from} to ${w.to} is not possible`);
         if (mixer) {
             if (Object.hasOwn(w, 'input') && !(Number.isInteger(w.input) && w.input >= 1 && w.input <= MIX_INPUTS)) fail(`${at}.input: one of 1 to ${MIX_INPUTS} expected`);
             const set = (k, usual) => Object.hasOwn(w, k) ? parameter(cliTables.MIX_PARAMS[k], w[k], `${at}.${k}`, notes) : usual;

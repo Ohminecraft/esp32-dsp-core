@@ -46,6 +46,11 @@ public:
     /** Send acks/errors produced by commands that ran on the audio task. Call from the Core 0 control loop. */
     void flushResults();
 
+    /** Core 0: the device changed something by itself, show it in the app. */
+    void tellBlock(uint8_t id);
+    void tellState();                   // everything, like the answer to GET_ALL_STATE
+    void reportSystem();                // system settings, with those of the battery monitor if there is one
+
 private:
     // ── Core0 -> audio task plumbing ──────────────────────────────────────────
     AudioCmdQueue* _aq = nullptr;
@@ -93,7 +98,6 @@ private:
     void handleGetBatteryStatus(const UartCommand& cmd);
     bool setBattery(uint8_t key, float v);      // SYS_KEY_BATT_...; false: no INA226, or out of range
     bool hasBtLink() const;
-    void reportSystem();                        // system settings, with those of the battery monitor if there is one
 
     // ── ISF handlers ──────────────────────────────────────────────────────────
 

@@ -306,6 +306,67 @@ static void changes() {
     check(still < 2e-5, "and without a change", still);
 }
 
+/**
+ * A quiet bass, and out of nothing a loud one: how many dB the output goes above what it comes to after a second.
+ * A little is the filters' own: they answer the edge of the note, too, and let the quiet one ring.
+ */
+static double beyond(int content, float lookahead, double before, double loud, double f, int32_t rate) {
+    BassEnhancer* b = make({ 50, 100, 60, content, 200, 50 }, rate);
+    b->setLookahead(lookahead);
+    const int on = rate / N * N;
+    const auto y = play(*b, 2.5, rate, [&](int i, int) { return lin(i < on ? before : loud) * sin(2 * M_PI * (i < on ? 70 : f) * (i - on) / rate); });
+    double most = 0, rest = 0;
+    for (size_t i = 2 * on; i < y.size(); i += 2) { most = std::max(most, (double)fabs(y[i])); if (i > y.size() - rate / 2) rest = std::max(rest, (double)fabs(y[i])); }
+    free(b);
+    return dB(most / rest);
+}
+static void sudden() {
+    const double without = beyond(100, 0, -42, -12, 60, 48000);
+    check(without > 10, "a loud note out of a quiet bass, no lookahead: goes too far, dB", without);
+    for (int32_t rate : { 44100, 48000, 96000 }) for (float ms : { 2.0f, 5.0f }) {
+        double most = -99;
+        for (int content : { 0, 50, 100 }) for (double before : { -200.0, -60.0, -42.0, -30.0 }) for (double loud : { -20.0, -12.0 }) for (double f : { 45.0, 60.0, 90.0 })
+            most = std::max(most, beyond(content, ms, before, loud, f, rate));
+        char name[100];
+        snprintf(name, sizeof(name), "%d Hz, %g ms of lookahead: the first note no louder than the next, dB", (int)rate, ms);
+        check(most < 3, name, most);
+    }
+
+    // What is not raised only comes later, sample by sample the same
+    const Set s = { 100, 100, 60, 40, 200, 60 };
+    for (int32_t rate : { 44100, 96000 }) {
+        BassEnhancer* now = make(s, rate); BassEnhancer* late = make(s, rate);
+        late->setLookahead(3.3f);
+        const int d = late->latencySamples();
+        auto f = [&](int i, int c) { return lin(-100) * (sin(2 * M_PI * 60 * i / rate) + sin(2 * M_PI * (c ? 700 : 5000) * i / rate)); };
+        const auto a = play(*now, 1, rate, f), b = play(*late, 1, rate, f);
+        double most = 0;
+        for (size_t i = 0; i < b.size(); i++) most = std::max(most, (double)fabs(b[i] - (i < 2 * (size_t)d ? 0 : a[i - 2 * d])));
+        check(d == (int)lround(0.0033 * rate) && most == 0, "it is late by what it reports, and nothing else, samples", d);
+    }
+
+    // A steady bass comes to the same as without
+    double off = 0;
+    for (int corner : { 20, 60, 100, 200 }) for (int content : { 0, 100 }) for (double l : { -50.0, -30.0, -12.0 }) {
+        const Set t = { 60, 150, corner, content, 200, 50 };
+        BassEnhancer* a = make(t); BassEnhancer* b = make(t);
+        b->setLookahead(5);
+        const auto x = play(*a, 6, 48000, sine(60, l, 48000)), y = play(*b, 6, 48000, sine(60, l, 48000));
+        for (int h : { 60, 120 }) if (std::abs(part(x, h, 48000)) > lin(l - 40)) off = std::max(off, fabs(dB(std::abs(part(y, h, 48000)) / std::abs(part(x, h, 48000)))));
+    }
+    check(off < 0.25, "a steady bass: as without lookahead, dB", off);
+
+    BassEnhancer* b = make(FACTORY);
+    check(b->getLookahead() == 0 && b->latencySamples() == 0, "lookahead: none at first");
+    b->setLookahead(99); const float most = b->getLookahead();
+    b->setLookahead(-1); check(most == 5 && b->getLookahead() == 0, "lookahead: values outside are limited", most);
+    b->setLookahead(4); b->init(96000, 2);
+    check(b->getLookahead() == 4 && b->latencySamples() == 384, "lookahead: kept at a new sample rate", b->latencySamples());
+    double peak = 0;                // the ceiling holds with it, too
+    for (int harm : { 0, 100 }) { b = make({ 100, 120, 40, harm, 200, 50 }); b->setLookahead(5); for (float v : play(*b, 5, 48000, [](int i, int) { return lin(i < 96000 ? -84 : -0.5) * sin(2 * M_PI * 50 * i / 48000); })) peak = std::max(peak, (double)fabs(v)); }
+    check(peak <= 1.0, "from very quiet to full scale, with lookahead: never above it", peak);
+}
+
 int main() {
     parts();
     raised();
@@ -314,5 +375,6 @@ int main() {
     times();
     limits();
     changes();
+    sudden();
     return fails ? 1 : 0;
 }

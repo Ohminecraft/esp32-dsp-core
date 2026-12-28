@@ -187,6 +187,7 @@ struct BlockParams {
         f.hidden(b._fallPercent, 10, 1000, 100);
         f.hidden(b._guardMs,     1, 2000, 40);
         f.hidden(b._ceilingDb,   -24, 0, 0);
+        f.f32(b.getLookahead(), 0.0f, [&](float v) { b.setLookahead(v); });
     }
     static void changed(BassEnhancer& b) { b.design(); b.targets(); }
 

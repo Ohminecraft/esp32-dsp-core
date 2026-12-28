@@ -15,12 +15,12 @@
 import { CMD, MODULE, buildFrame } from './protocol.js';
 
 export const graphCore = (() => {
-const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84 };
+const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84, IN_AUX: 0x85 };
 const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, CROSSOVER: 15, LOUDNESS: 16 };      // 6 was Virtual Bass
 const PLAIN = 2, WITH_LABELS = 3, FRAME_DATA = 60;      // versions of the transfer format
 const STEREO_SUB = 1;                                   // its flag: a sub path without a Mono block is meant to be stereo
 const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63, MAX_LABEL = 32;      // MAX_LABEL: bytes
-const ADDED = 0x20, PORT = 0x80, PORT_ID = 0x83;        // first ID of added blocks, of ports, of Mono blocks and mixers
+const ADDED = 0x20, PORT = 0x80, PORT_ID = 0x83;        // first ID of added blocks, of ports, of those that can be added: Mono blocks, mixers, AUX IN
 const MIX_INPUTS = 4, MIX_GAIN = -6;                    // of a mixer: how many, and the dB of a new one: two equal signals give the level of one
 const COLUMN = 10, ROW = 4;                             // spacing of blocks in the drawing
 
@@ -38,7 +38,7 @@ const TYPES = {
     __proto__: null, gain: [TYPE.VOLUME, 1], eq: [TYPE.EQ, 3], comp: [TYPE.COMPANDER, 2], exciter: [TYPE.EXCITER, 2], dynbass: [TYPE.DYNAMIC_BASS, 2],
     dyneq: [TYPE.DYNAMIC_EQ, 2], isf: [TYPE.ISF, 3], lreq: [TYPE.LEFTRIGHT_EQ, 2], drc: [TYPE.DRC, 2],
     bassenh: [TYPE.BASS_ENHANCER, 1], dcblock: [TYPE.DC_BLOCKER, 1], limiter: [TYPE.LIMITER, 1], delay: [TYPE.DELAY, 1], xover: [TYPE.CROSSOVER, 1], loudness: [TYPE.LOUDNESS, 1],
-    mix: [KIND.MIXER, 1], mono: [KIND.MONO, 2]
+    mix: [KIND.MIXER, 1], mono: [KIND.MONO, 2], aux: [KIND.IN_AUX, MAX_NUM + 1]        // there is only one aux: never a number
 };
 const PORTS = { __proto__: null, in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB };
 const ALIASES = { __proto__: null, 'sub.isf': 'isf2', input: 'in', output: 'out' };
@@ -46,6 +46,7 @@ const ALIASES = { __proto__: null, 'sub.isf': 'isf2', input: 'in', output: 'out'
 const FIXED = new Set([KIND.IN, KIND.OUT, KIND.OUT_SUB, MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.POST_GAIN, MODULE.SUB_GAIN]);
 
 const isPort  = (n) => n.kind >= PORT;
+const isInput = (n) => n.kind === KIND.IN || n.kind === KIND.IN_AUX;      // nothing leads to it
 const isAdded = (id) => id >= ADDED && id < PORT;
 const isFixed = (n) => FIXED.has(isPort(n) ? n.kind : n.id);
 const hasSub  = (g) => g.nodes.some(n => n.kind === KIND.OUT_SUB);
@@ -61,12 +62,12 @@ const ERRORS = {
     1: () => 'too many blocks or wires',
     2: (b) => `${b}: a block of its kind cannot have this ID, or it is there twice`,
     3: (b) => `${b}: not in this firmware`,
-    4: () => 'in, out and out_sub must be there once each',
+    4: () => 'in, out and out_sub must be there once each, aux at most once',
     5: () => 'a wire leads to a block that does not exist',
     6: (b) => `${b}: two wires on one input`,
     7: (b) => `${b}: nothing is connected to its input`,
     8: (b) => `${b}: loop`,
-    9: (b) => `${b}: fixed block, not in its place (in > menu_gain > pre_eq, post_gain > out, sub > out_sub; only a limiter may stand before out and out_sub)`,
+    9: (b) => `${b}: fixed block, not in its place (in > menu_gain > pre_eq, post_gain > out, sub > out_sub; only a mixer may stand before menu_gain, only a limiter before out and out_sub)`,
     10: () => 'the sub leaves the main path at several places: lead them through one mono block',
     11: (b) => `${b}: more parallel branches than this device can run`,
     12: () => 'too many blocks for one pass',
@@ -227,7 +228,7 @@ function target(g, name) {
 function connect(g, a, b) {
     const s = need(g, a), { d, pin } = target(g, b);
     if (s.kind === KIND.OUT || s.kind === KIND.OUT_SUB) refuse(`${a} has no output`);
-    if (d.kind === KIND.IN) refuse(`${b} has no input`);
+    if (isInput(d)) refuse(`${b} has no input`);
     if (s === d) refuse(`${a} cannot feed itself`);
     const wires = inputsOf(g, d.id), mixer = d.kind === KIND.MIXER;
     if (mixer && pin === undefined && wires.some(w => w.src === s.id)) return;
@@ -257,7 +258,7 @@ function newBlock(g, name, device) {
     const spare = BUILT_IN[own] !== undefined ? own : what.num ? undefined
                 : Object.keys(BUILT_IN).find(k => k.replace(/\d$/, '') === own && !has(BUILT_IN[k]));
     if (spare && !has(BUILT_IN[spare])) return builtIn(spare);
-    if (what.kind === undefined || (what.num && find(g, own))) refuse(`${name} is in the graph already`);
+    if (what.kind === undefined || ((what.num || what.kind === KIND.IN_AUX) && find(g, own))) refuse(`${name} is in the graph already`);
     return numbered(g.nodes, what, device);
 }
 
@@ -266,7 +267,7 @@ const builtIn = (name) => ({ id: BUILT_IN[name], kind: TYPES[typeName(name)]?.[0
 /** An added block next to `nodes`: a free ID, also on the `device`, and its number or the next free one. */
 function numbered(nodes, { kind, first, num }, device) {
     const mono = kind === KIND.MONO, port = kind >= PORT, taken = (k) => nodes.some(n => n.kind === kind && n.id >= ADDED && n.num === k);
-    let id = port ? PORT_ID : ADDED, next = num ?? (mono && !taken(0) ? 0 : first);
+    let id = port ? PORT_ID : ADDED, next = num ?? (kind === KIND.IN_AUX || mono && !taken(0) ? 0 : first);
     while (nodes.some(n => n.id === id) || (!port && device?.nodes.some(n => n.id === id))) id++;
     if (!port && id >= PORT) refuse('too many blocks');
     if (!num) while (taken(next)) next++;
@@ -296,11 +297,11 @@ function named(names, device, isNew) {
 /** Into the wire that leads to `before`, or next to the others without a wire. */
 function insert(g, node, before) {
     if (before === undefined) {
-        Object.assign(node, { x: 4 * COLUMN, y: 0 });
+        Object.assign(node, isInput(node) ? { x: 0, y: ROW } : { x: 4 * COLUMN, y: 0 });
         while (g.nodes.some(n => n.x === node.x && n.y === node.y)) node.y += ROW;
     } else {
         const { d, pin } = target(g, before), wires = inputsOf(g, d.id);
-        if (d.kind === KIND.IN) refuse(`${before} has no input`);
+        for (const n of [node, d]) if (isInput(n)) refuse(`${n === d ? before : plainName(n)} has no input`);
         if (pin === undefined && wires.length > 1) refuse(`${before} has several inputs: before ${wires.map(w => inputName(g, w)).join(', ')}`);
         const w = pin === undefined ? wires[0] : wires.find(w => w.pin === pin);
         if (!w) refuse(`nothing is connected to ${before}`);
@@ -386,7 +387,7 @@ function describe(g) {
             if (used.has(n)) { names.unshift(nameOf(g, n.id)); break; }          // where the sub or a branch leaves the main path
             here.add(n);
             names.unshift(label(n));
-            if (n.kind === KIND.IN) break;
+            if (isInput(n)) break;
             const w = inputOf(g, n.id);
             if (!w) { names.unshift('(open)'); break; }
             n = g.nodes.find(b => b.id === w.src);
@@ -410,10 +411,10 @@ function describe(g) {
 
 /** Names of the blocks in a graph. */
 const blockNames = (g) => g.nodes.map(n => nameOf(g, n.id));
-/** What add() takes: every type, and the built-in blocks that are not in the graph. */
-const addNames = (g) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(k => !TYPES[k] && !g.nodes.some(n => n.id === BUILT_IN[k]))]
-    .filter(k => hasSub(g) || !ofSub(k));
+/** What add() takes: every type, and the built-in blocks that are not in the graph. aux: the device has a second input. */
+const addNames = (g, aux = false) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(k => !TYPES[k] && !g.nodes.some(n => n.id === BUILT_IN[k]))]
+    .filter(k => k === 'aux' ? aux && !find(g, k) : hasSub(g) || !ofSub(k));
 
-return { KIND, TYPE, MAX_NODES, MIX_INPUTS, MIX_GAIN, inputsOf, inputName, takeInputs, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
+return { KIND, TYPE, MAX_NODES, MIX_INPUTS, MIX_GAIN, isInput, inputsOf, inputName, takeInputs, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
          connect, cut, add, move, remove, addSubMono, named, cutLabel, cleanLabel, hasLabel, setLabel, describe, blockNames, addNames };
 })();

@@ -69,6 +69,14 @@ public:
         show();
     }
 
+    /** This colour instead of what update() shows. */
+    void set(const uint8_t rgb[3]) {
+        r = rgb[0];
+        g = rgb[1];
+        b = rgb[2];
+        show();
+    }
+
     /**
      * Turn off LED
      */

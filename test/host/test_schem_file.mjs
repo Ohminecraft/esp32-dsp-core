@@ -322,6 +322,16 @@ text = await c.write();
     bad = all([[/no block "foo"/, f => { into(f, 'eq1', 'vbass'); f.wires.find(w => w.to === 'vbass').from = 'foo'; }], [/unknown block "vbasses"/, f => { f.blocks.vbasses = {}; }]]);
     check(!bad.length, 'Virtual Bass: other mistakes are still refused', bad);
 
+    // The second input
+    {
+        const idOf = (g) => g.nodes.find(n => n.kind === graphCore.KIND.IN_AUX)?.id;
+        const g = edited(base, g => { graphCore.add(g, 'mix', 'menu_gain'); graphCore.add(g, 'aux'); graphCore.connect(g, 'aux', 'mix1'); graphCore.add(g, 'eq', 'mix1.in2'); }), t = schemFile.write(g, {});
+        r = schemFile.read(t, base);
+        check(/"aux": \{ "x": 0, "y": 4 \}/.test(t) && /"from": "aux", "to": "eq3"/.test(t) && !r.notes.length && graphCore.describe(r.graph).join() === graphCore.describe(g).join() && graphCore.same(schemFile.read(t, base).graph, r.graph) && idOf(schemFile.read(t, g).graph) === idOf(g), 'AUX IN is a block like others', [t.slice(0, 600), r.notes, graphCore.describe(r.graph)]);
+        const aux = (edit) => throws(() => schemFile.read(JSON.stringify((f => { edit(f); return f; })(JSON.parse(t))), base));
+        check(/a wire from comp to aux is not possible/.test(aux(f => f.wires.push({ from: 'comp', to: 'aux' }))) && /unknown block "aux2"/.test(aux(f => { f.blocks.aux2 = {}; })), 'AUX IN: nothing leads to it, and there is one', [aux(f => f.wires.push({ from: 'comp', to: 'aux' })), aux(f => { f.blocks.aux2 = {}; })]);
+    }
+
     r = read(f => { f.blocks.eq1.flip = 2; });
     check(node('eq1').flip === 2 && /"flip": 2/.test(schemFile.write(r.graph, r.settings)) && !/flip/.test(text), 'which way a block is turned is in it');
 }

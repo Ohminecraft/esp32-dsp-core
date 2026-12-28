@@ -46,8 +46,14 @@ HardwareSerial Serial, Serial0;
 void logPrintf(Print*, const char*, ...) {}
 static FakeChannel* add(int role) { g_ch.push_back(new FakeChannel); g_ch.back()->role = role; return g_ch.back(); }
 esp_err_t i2s_new_channel(const i2s_chan_config_t* c, i2s_chan_handle_t* tx, i2s_chan_handle_t* rx) { if (tx) *tx = add(c->role); if (rx) *rx = add(c->role); return ESP_OK; }
-esp_err_t i2s_del_channel(i2s_chan_handle_t) { return ESP_OK; }
-esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t h, const i2s_std_config_t* c) { h->rate = c->clk_cfg.sample_rate_hz; h->words = DSP_FRAME_SIZE * c->slot_cfg.slot_mode; h->pins = c->gpio_cfg; return ESP_OK; }
+static bool g_full = false;                         // no memory for the DMA buffers of the second input
+static int  g_wrong = 0;                            // deleted while it ran: the driver refuses
+esp_err_t i2s_del_channel(i2s_chan_handle_t h) { g_wrong += h->enabled; g_ch.erase(std::remove(g_ch.begin(), g_ch.end(), h), g_ch.end()); delete h; return ESP_OK; }
+esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t h, const i2s_std_config_t* c) {
+#ifdef USING_AUX_IN
+    if (g_full && c->gpio_cfg.din == I2S_AUX_DATA_IN_PIN) return ESP_ERR_NO_MEM;
+#endif
+    h->rate = c->clk_cfg.sample_rate_hz; h->words = DSP_FRAME_SIZE * c->slot_cfg.slot_mode; h->pins = c->gpio_cfg; return ESP_OK; }
 esp_err_t i2s_channel_reconfig_std_clock(i2s_chan_handle_t h, const i2s_std_clk_config_t* c) { if (h->enabled) g_late++; h->rate = c->sample_rate_hz; return ESP_OK; }
 esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t, const i2s_event_callbacks_t*, void*) { return ESP_OK; }
 esp_err_t i2s_channel_enable(i2s_chan_handle_t h) { h->enabled = true; return ESP_OK; }
@@ -208,7 +214,7 @@ struct Aux {
     float b[DSP_FRAME_SAMPLES];
     long  first = 0, last = 0;                      // frames that came out
     int   gaps = 0, silent = 0;
-    explicit Aux(double p) : phase(p) { g_ch.clear(); io.init(DSP_SAMPLE_RATE_DEFAULT, 2); ch = g_ch.back(); }
+    explicit Aux(double p) : phase(p) { g_ch.clear(); io.init(DSP_SAMPLE_RATE_DEFAULT, 2); io.useAux(true); io.reinit(DSP_SAMPLE_RATE_DEFAULT); ch = g_ch.back(); }
     void to(double time) { for (t = time; sent + 1 + phase <= t; sent++) ch->receive(numbered((int)sent)); }
     void read() {                                   // as the audio task does after a block of the main input
         const bool got = io.readAux(b, DSP_FRAME_SIZE);
@@ -223,6 +229,35 @@ struct Aux {
     }
 };
 static void testAux() {
+    {   // Its DMA buffers take 16 KB of internal RAM: only there while a graph uses it
+        AudioIO io; g_ch.clear(); io.init(DSP_SAMPLE_RATE_DEFAULT, 2);
+        const size_t without = g_ch.size();
+        float b[DSP_FRAME_SAMPLES]; b[5] = 1;
+        bool quiet = !io.readAux(b, DSP_FRAME_SIZE) && b[5] == 0;
+        check(!io.auxOpen() && quiet && io.getAuxMisses() == 0, "second input: closed at the start, reads as silence", (double)without);
+        auto good = [&](size_t n, int rate) { bool ok = g_ch.size() == n && !g_wrong && !g_late; for (FakeChannel* c : g_ch) ok = ok && c->enabled && 8.0 * c->rate / rate >= 8.0; return ok; };
+        io.useAux(true);
+        check(g_ch.size() == without && io.wantsAux() && !io.auxOpen(), "second input: opened with the next restart, not before", (double)g_ch.size());
+        for (int& l : g_level) l = -1;
+        io.reinit(96000);
+#ifdef USING_SUB_OUT
+        const size_t with = without + 1;
+        check(g_level[I2S_SUB_DATA_OUT_PIN] == LOW && g_mode[I2S_SUB_DATA_OUT_PIN] == OUTPUT, "second input: the line to the sub DAC is low while its port is set up again", g_level[I2S_SUB_DATA_OUT_PIN]);
+#else
+        const size_t with = without + 1;
+#endif
+        check(io.auxOpen() && good(with, 96000), "second input: open, everything runs", (double)g_ch.size());
+        io.reinit(48000);
+        check(io.auxOpen() && good(with, 48000), "second input: stays open at another rate", (double)g_ch.size());
+        io.useAux(false); io.reinit(48000); b[5] = 1;
+        quiet = !io.readAux(b, DSP_FRAME_SIZE) && b[5] == 0;
+        check(!io.auxOpen() && quiet && good(without, 48000) && io.getAuxMisses() == 0, "second input: closed again", (double)g_ch.size());
+        g_full = true; io.useAux(true); io.reinit(48000);
+        check(!io.auxOpen() && io.wantsAux() && good(without, 48000), "second input: no memory for it, the rest runs on", (double)g_ch.size());
+        g_full = false; io.reinit(48000);
+        check(io.auxOpen() && good(with, 48000), "second input: tried again with the next restart", (double)g_ch.size());
+        io.deinit(); check(g_ch.empty(), "second input: nothing is left at the end", (double)g_ch.size());
+    }
     {
         Aux a(0);
         const i2s_std_gpio_config_t &m = g_ch[1]->pins, &x = a.ch->pins;

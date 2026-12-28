@@ -45,6 +45,9 @@ public:
      */
     void poll(EncoderEvent* event, bool wantDouble);
 
+    /** Steps since init(), for those who do without poll(). */
+    long position() const;
+
 private:
     uint8_t _sw;
 

@@ -28,6 +28,8 @@
 enum SysText : uint8_t {
     SYS_TEXT_BT_QUERY     = 1,      // AT command that asks the Bluetooth module for the connected device (bt_link.h)
     SYS_TEXT_BT_CONNECTED = 2,      // text in its answer when there is one
+    SYS_TEXT_AT1 = 3, SYS_TEXT_AT2 = 4, SYS_TEXT_AT3 = 5,       // AT commands that a gesture of the encoder can send (panel.h); reported empty = none
+    SYS_TEXT_BT_VOL_UP = 6, SYS_TEXT_BT_VOL_DOWN = 7,           // one step of the volume of the Bluetooth module, for turning the encoder
 };
 
 enum SysKey : uint8_t {
@@ -52,9 +54,20 @@ enum SysKey : uint8_t {
     SYS_KEY_SHUTDOWN_DB  = 15,
     SYS_KEY_CONNECT_DB   = 16,      // a Bluetooth device connected
     SYS_KEY_DISCONNECT_DB = 17,
+    SYS_KEY_SOURCE       = 18,      // what is heard: 0 Bluetooth, 1 the second input, 2 both (only the CLI sets that); only reported with USING_AUX_IN
+    // encoder of a device without a display (panel.h): only reported when it was built in
+    SYS_KEY_ENC_TURN      = 19,     // Panel::Turn: 0 none, 1 volume, 2 bass, 3 mid, 4 treble, 5 sub, 6 volume of the Bluetooth module, 7 that and 1 together
+    SYS_KEY_ENC_PUSH_TURN = 20,     // ... while the button is pressed
+    SYS_KEY_ENC_CLICK1    = 21,     // Panel::Action: 0 none, 1 tone, 2 source, 3 preset, 4 mute, 5 WiFi, 6 to 8 AT commands
+    SYS_KEY_ENC_CLICK2    = 22,
+    SYS_KEY_ENC_CLICK3    = 23,
+    SYS_KEY_ENC_HOLD      = 24,     // 1 s
+    SYS_KEY_ENC_LONG      = 25,     // 5 s
+    SYS_KEY_TONE_DB      = 26,      // level of the tones that say what the encoder changes now, -60 = none
+    SYS_KEY_SOURCE_DB    = 27,      // level of the sounds for the source; only reported when there is room for them (sound_player.h)
     // actions (value ignored)
     SYS_KEY_REBOOT       = 0x70,
-    SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard/power settings (WiFi and battery are left as they are)
+    SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard/power/source settings (WiFi and battery are left as they are)
     // read only
     SYS_KEY_MUTED        = 0x80,    // state of the mute pin now
     SYS_KEY_LEVEL_DB     = 0x81,    // input peak of the last few hundred ms

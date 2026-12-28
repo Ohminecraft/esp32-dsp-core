@@ -30,6 +30,7 @@ inline uint32_t millis() { return micros() / 1000u; }
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t level);
 int digitalRead(uint8_t pin);
+uint32_t analogReadMilliVolts(uint8_t pin);
 #define digitalPinToInterrupt(pin) (pin)
 inline void attachInterrupt(uint8_t, void (*)(), int) {}
 struct Print {

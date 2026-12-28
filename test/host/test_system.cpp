@@ -12,6 +12,9 @@
 #include "control/uart_protocol.h"
 #include "control/param/settings_manager.h"
 #include "utils/log_buffer.h"
+#define private public
+#include "effects/dsp_pipeline.h"
+#undef private
 
 static int fails = 0;
 static void check(bool ok, const char* name) { printf("%s  system: %s\n", ok ? "PASS" : "FAIL", name); if (!ok) fails++; }
@@ -101,8 +104,50 @@ static void autoOff() {
       check(fabsf(reported(s, SYS_KEY_AUX_DB) + 6.02f) < 0.01f && reported(s, SYS_KEY_LEVEL_DB) == -140.0f, "second input: its level, on its own");
       g_ms += 400; s.feedAux(none, 2); check(reported(s, SYS_KEY_AUX_DB) == -140.0f, "second input: silence");
       run(s, 11000); s.feedAux(half, 2); check(reported(s, SYS_KEY_AUX_DB) == -140.0f, "second input: measured only while somebody looks"); }
+    {   // A graph that uses the second input: the louder one of those that are heard counts
+        DspPipeline* pl = (DspPipeline*)calloc(1, sizeof(DspPipeline));         // only what is asked for: which inputs its graph lets through
+        const float loud[2] = { 0.1f, 0.1f }, none[2] = { 0, 0 };
+        auto play = [&](SystemControl& s, const float* in, const float* aux, uint32_t ms) { for (uint32_t t = 0; t < ms; t++) { if (t % 5 == 0) { s.feedLevel(in, 2); s.feedAux(aux, 2); } g_ms++; s.updateMute(); } return muted(); };
+        auto start = [&](SystemControl& s, uint8_t heard, float source) { g_ms = 100000; s.muteEarly(); s.begin(pl, nullptr); s.set(SYS_KEY_MUTE_SOURCE, source); s.setClock(true); s.updateMute(); s.autoOff(); pl->_heard = heard; };
+        const std::vector<uint8_t> asSet = g_power; { Playing s; s.set(SYS_KEY_SOURCE, 2); }
+        { SystemControl s; start(s, GRAPH_INPUT_MAIN | GRAPH_INPUT_AUX, 2);
+          check(!play(s, none, loud, 10000), "second input: music there keeps the mute by level open"); check(!play(s, loud, none, 10000), "second input: the first one does so, too");
+          check(!play(s, none, none, 2900) && play(s, none, none, 200), "second input: both silent, muted after mute_ms"); check(!s.musicPlaying(), "second input: silent");
+          play(s, none, loud, 500); check(!muted() && !s.musicPlaying(), "second input: opens the mute, but says nothing about Bluetooth"); }
+        { SystemControl s; start(s, GRAPH_INPUT_MAIN, 2); play(s, loud, loud, 100); check(!muted() && play(s, none, loud, 4000), "second input: not heard, so it does not count"); }
+        { SystemControl s; start(s, GRAPH_INPUT_AUX, 2); check(play(s, loud, none, 4000), "second input: only this one is heard, the other one does not count"); check(!play(s, none, loud, 100), "second input: and this one does"); }
+        auto off = [&](uint8_t heard, const float* in, const float* aux) { SystemControl s; start(s, heard, 1); s.autoOff();
+            for (int sec = 0; sec < 3 * 3600; sec++) { for (int i = 0; i < 40; i++) { s.feedLevel(in, 2); s.feedAux(aux, 2); } s.updateMute(); if (s.autoOff()) return (sec + 30) / 60; g_ms += 1000; } return -1; };
+        check(off(3, none, loud) == -1 && off(3, none, none) == 30, "power: music at the second input keeps it on");
+        check(off(1, none, loud) == 30 && off(2, loud, none) == 30, "power: not an input that is not heard");
+
+        // The source: picked at the inputs, whatever the graph looks like
+        g_power = asSet;
+        const std::vector<uint8_t> before = g_power;
+        const int N = 64; float in[2 * N], aux[2 * N]; float* own = nullptr;
+        auto block = [&](SystemControl& s) { for (float& x : in) x = 0.25f; for (float& x : aux) x = 0.5f; own = s.pickSource(in, aux, N); };
+        auto heard = [&](SystemControl& s, float a, float b) { block(s); block(s); return in[0] == a && in[2 * N - 1] == a && aux[0] == b && aux[2 * N - 1] == b; };
+        { SystemControl s; start(s, 3, 1); check(reported(s, SYS_KEY_SOURCE) == 0 && heard(s, 0.25f, 0), "source: Bluetooth by default"); check(s.set(SYS_KEY_SOURCE, 2) && heard(s, 0.25f, 0.5f), "source: both");
+          check(s.set(SYS_KEY_SOURCE, 0) && heard(s, 0.25f, 0) && own == in, "source: only Bluetooth"); check(s.set(SYS_KEY_SOURCE, 1) && heard(s, 0, 0.5f) && own == in, "source: only AUX, the sounds of the device still have a way");
+          s.set(SYS_KEY_SOURCE, 0); block(s); float step = 0; for (int i = 2; i < 2 * N; i++) step = std::max(step, std::max(fabsf(in[i] - in[i - 2]), fabsf(aux[i] - aux[i - 2])));
+          check(step < 0.6f / N && fabsf(in[0]) < 0.01f && fabsf(aux[0] - 0.5f) < 0.01f && fabsf(in[2 * N - 1] - 0.25f) < 0.01f && aux[2 * N - 1] < 0.01f && in[10] == in[11], "source: changes over within a block, without a step");
+          check(!s.set(SYS_KEY_SOURCE, 3) && !s.set(SYS_KEY_SOURCE, -1) && !s.set(SYS_KEY_SOURCE, 0.5f), "source: 0 to 2 only"); s.set(SYS_KEY_SOURCE, 1); }
+        { SystemControl s; start(s, 1, 1); check(reported(s, SYS_KEY_SOURCE) == 1 && heard(s, 0.25f, 0.5f), "source: stored; a graph without AUX IN plays Bluetooth all the same");
+          pl->_heard = 2; check(heard(s, 0, 0.5f) && own == aux, "source: a graph that lets only AUX IN through: the sounds go there"); }
+        check(off(3, loud, none) == 30 && off(3, none, loud) == -1, "source: automatic off goes by the one picked");
+        { SystemControl s; start(s, 3, 2); check(play(s, loud, none, 4000), "source: mute by level, too"); check(s.musicPlaying(), "source: Bluetooth music that is not heard still is music for the question who is connected");
+          s.soundPlaying(); s.updateMute(); check(!muted(), "source: a sound of the device opens the mute"); s.set(SYS_KEY_DEFAULTS, 0); check(reported(s, SYS_KEY_SOURCE) == 0, "sys defaults: the source, too"); }
+        g_power = before; g_blob.clear();
+        free(pl); g_blob.clear();
+    }
     { Playing s; s.setSoundsAvailable(); check(reported(s, SYS_KEY_CONNECT_DB) == -10 && s.set(SYS_KEY_CONNECT_DB, -5) && s.set(SYS_KEY_DISCONNECT_DB, -7) && s.soundDb(2) == -5, "sounds: Bluetooth has levels of its own"); }
     { Playing s; check(s.soundDb(0) == -20 && s.soundDb(1) == 0 && s.soundDb(2) == -5 && s.soundDb(3) == -7, "sounds: all four levels are stored"); }
+    { const std::vector<uint8_t> all = g_power;
+      { Playing s; s.setSoundsAvailable(); s.report(uart); check(!g_report.count(SYS_KEY_SOURCE_DB) && !s.set(SYS_KEY_SOURCE_DB, -20), "sounds for the source: no level where there is no room for them"); }
+      { Playing s; s.setSoundsAvailable(true); check(reported(s, SYS_KEY_SOURCE_DB) == -10 && s.soundDb(5) == -10 && !s.set(SYS_KEY_SOURCE_DB, 1) && !s.set(SYS_KEY_SOURCE_DB, -61) && s.set(SYS_KEY_SOURCE_DB, -8), "sounds for the source: -10 dB, one level for both"); }
+      { Playing s; s.setSoundsAvailable(true); check(s.soundDb(4) == -8 && s.soundDb(5) == -8 && s.soundDb(3) == -7 && reported(s, SYS_KEY_SOURCE) == 0, "sounds for the source: stored"); s.set(SYS_KEY_DEFAULTS, 0); check(s.soundDb(4) == -10, "sys defaults: that, too"); }
+      g_power = all; g_blob.clear(); }
+    { const std::vector<uint8_t> all = g_power; g_power.resize(14); Playing s; check(s.soundDb(3) == -7 && reported(s, SYS_KEY_SOURCE) == 0, "source: the record of the version before still counts"); g_power = all; }
     { const std::vector<uint8_t> all = g_power; g_power.resize(12); g_power[2] &= 31; Playing s; check(s.soundDb(1) == 0 && s.soundDb(2) == -10, "sounds: the record with two levels still counts"); g_power = all; }
     { const std::vector<uint8_t> all = g_power; g_power.resize(10); g_power[2] &= 7; Playing s; check(s.powerOffMs() == 2000 && s.soundDb(0) == -10, "power: the shorter record of the version before still counts"); g_power = all; }
     { SystemControl s; check(s.readPowerOnMs() == 0 && s.powerOffMs() == 2000 && g_blob.empty(), "power button: read before anything else has started, in a record of its own");

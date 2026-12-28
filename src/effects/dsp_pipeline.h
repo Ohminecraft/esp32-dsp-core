@@ -75,6 +75,9 @@ static_assert(DSP_MODULE_COUNT == 14, "config.h is from a firmware with other bu
 // One block travelling through the two stages of the split pipeline (see dsp_split.h).
 struct DspFrame {
     float __attribute__((aligned(16))) buf[GRAPH_MAX_BUFFERS][DSP_FRAME_SAMPLES];   // buf[0]: input
+#ifdef USING_AUX_IN
+    float __attribute__((aligned(16))) aux[DSP_FRAME_SAMPLES];                      // second input
+#endif
     // Fixed when the block enters: a later reorder does not touch a block in flight
     const GraphProgram* prog = nullptr;
     uint64_t maskA = 0, maskB = 0;          // steps of stage A (core 0) and stage B (core 1, one frame later)
@@ -92,13 +95,16 @@ public:
 
     void init(int32_t sampleRate, int32_t numChannels);
 
+#if DSP_PLAIN_PATH
     /** One core: run the graph on one block. Returns the buffer that holds the main output (`samples` itself for two
-     *  plain chains). `samples` must stay valid until processSub() has returned. */
-    float* processFrame(float* samples, size_t numSamples);
+     *  plain chains). aux: the block of the second input, for a graph that has one; it is only read. Both must stay valid until
+     *  processSub() has returned. */
+    float* processFrame(float* samples, size_t numSamples, float* aux = nullptr);
+#endif
 
 #if DSP_DUAL_CORE
     // ── Split pipeline (used by DspSplit). planStages/rebalance/serviceGuard: only while stage A is idle. ──
-    void planStages(DspFrame& f, size_t numSamples);
+    void planStages(DspFrame& f, size_t numSamples, bool alone = false);     // alone: nothing for stage A
     void runStageA(DspFrame& f);            // core 0
     void runStageB(DspFrame& f);            // core 1
     static bool stagesShareModule(const DspFrame& next, const DspFrame& pending);
@@ -111,7 +117,7 @@ public:
     DspModule& profStageATotal() { return _profStageA; }
 #ifdef USING_SUB_OUT
     const float* processSubFrame(DspFrame& f);     // nullptr while the sub output is off
-    const float* silentSub(size_t numSamples);     // same, but silence instead of audio
+    const float* silentSub(float* buf, size_t numSamples);     // same, but silence instead of audio, in `buf`
 #endif
 #endif
 
@@ -170,6 +176,7 @@ public:
     DspModule**    getSubChain()       { return _subChain; }
     size_t         getSubChainLength() const { return SUB_CHAIN_LENGTH; }
 
+#if DSP_PLAIN_PATH
     /**
      * Run the sub chain on the tap captured by the last processFrame() call (call it right after
      * processFrame(), with the same frame length).
@@ -177,6 +184,7 @@ public:
      * The returned buffer stays valid until the next call.
      */
     const float* processSub(size_t numSamples);
+#endif
     uint32_t getSubNanResets() const { return _subNanResets; }
 
     /** Sub enable bits in a FIXED layout (used by presets and the control app, never "1 << chainIndex"):
@@ -229,6 +237,10 @@ public:
     /** The graph asked for last (the switch may still be waiting for silence). nullptr: no memory for it at start.
      *  Other tasks than the audio task: hold graphLock(). */
     const DspGraph* getGraph() const { return _graph; }
+    /** Any task: is there an AUX IN in the graph asked for last, wired or not? Its port is open then (AudioIO). */
+    bool     hasAux() const { return _hasAux; }
+    /** Any task: which inputs that graph lets through to an output, GRAPH_INPUT_*. */
+    uint8_t  heardInputs() const { return _heard; }
     /** Does the block work on the sound: switched on, connected, and not on the way to a sub output that is off?
      *  In the graph asked for last. Core 0, holding graphLock(). */
     bool     runs(const DspModule& m) const;
@@ -270,6 +282,7 @@ private:
     void runSteps(const GraphProgram& p, uint64_t mask, float* const* buf, size_t numSamples, SharedScratchpad* pad, const GraphDelays& delay);
     void planDelays(const GraphProgram& p, GraphDelays& d) const;        // from the lookaheads that are on now
     void retireMixers(GraphProgram& p);                      // the mixer inputs of a program that is not used any more
+    void noteInputs();                                       // after every change of _graph
     bool outputIsBad(const float* samples, size_t total);   // output guard scan, tracks the peak
 #ifdef USING_SUB_OUT
     void resetSubState();                                    // before the sub runs again after being off
@@ -311,11 +324,13 @@ private:
     volatile uint8_t _next = 0;             // program of the graph asked for last; not _active: it waits for silence
     volatile int  _settle = 0;              // frames to stay silent after a switch: old audio in delay lines and core 1's block
     volatile bool _wantSilence = false, _isSilent = false;
+    volatile bool _hasAux = false;
+    volatile uint8_t _heard = GRAPH_INPUT_MAIN;
     DspModule*   _added = nullptr;          // blocks the user added, changed by useGraph() only
     DspModule*   _retired = nullptr;        // removed ones, and mixer inputs, that wait for freeRetired()
     int32_t      _rate = DSP_SAMPLE_RATE_DEFAULT;
     std::recursive_mutex _graphLock;
-#if GRAPH_MAX_BUFFERS > 1
+#if DSP_PLAIN_PATH && GRAPH_MAX_BUFFERS > 1
     float __attribute__((aligned(16))) _buf[GRAPH_MAX_BUFFERS - 1][DSP_FRAME_SAMPLES];   // one core: buffers after `samples`
 #endif
 
@@ -329,9 +344,12 @@ private:
     VolumeControl _subGain;      // [5] MODULE_ID_SUB_GAIN (also the sub master switch)
     DspModule*    _subChain[SUB_CHAIN_LENGTH];
     DspModule*    _subDefaultChain[SUB_CHAIN_LENGTH];
-    float*        _mainIn  = nullptr;           // one core: block of the last processFrame()
+#if DSP_PLAIN_PATH
+    float*        _mainIn  = nullptr;           // one core: blocks of the last processFrame()
+    float*        _auxIn   = nullptr;
     size_t        _subTapN = 0;                 // one core: frames waiting for processSub(), 0 = none
     GraphDelays   _delays = {};                 // one core: those of the same block
+#endif
     static const int SUB_ALIGN_MAX = 5 * MIX_LATE_MAX;   // compander, dyn bass, dyn EQ, ISF, DRC: 10 ms each @ 96 kHz
     float*        _subDelay  = nullptr;         // PSRAM ring, SUB_ALIGN_MAX + 1 frames of SUB_OUT_CHANNELS floats
     int           _subDelayW = 0;

@@ -209,13 +209,16 @@
 // Misc Configs
 // ============================================================================
 
-#ifndef RELEASE_BUILD    // releases set the next six in platformio.ini (esp32s3_full and the others)
+#ifndef RELEASE_BUILD    // releases set the next eight in platformio.ini (esp32s3_full and the others)
 //#define USING_DISPLAY
 //#define USING_BATTERY_MON
 //#define DISABLE_PERF_LOG
 #define ONLY_SERIAL
 #define USE_BUILTIN_SERIAL
 //#define SET_WIFI_ON_AS_DEFAULT
+// Without a display (panel.h), pins in pin_config.h
+#define USING_ENCODER             // rotary encoder with button: volume, tone, source, presets..., can be changed with sys.enc_* in the CLI
+//#define USING_TONE_POTS           // one potentiometer each for bass, mid and treble of Pre EQ
 #endif
 
 #define AUTO_SHUTDOWN_TIMER_MS 1800000 // 30min

@@ -5,12 +5,19 @@
 #include <string>
 #include "fake_control.h"
 #include "audio/sound_player.h"
+#include "control/panel.h"
+#include <RotaryEncoder.h>
+
+void pinMode(uint8_t, uint8_t) {}
+int digitalRead(uint8_t) { return HIGH; }
+long RotaryEncoder::getPosition() { return 0; }
 
 int main(int argc, char** argv) {
     startDevice();
+    g_panel.begin(pl, &pm, &pc, &q);
     BatteryMonitor battery;
     g_hasSystem = argc > 1;
-    if (argc > 1 && g_sounds.begin()) pc.setSounds(&g_sounds);
+    if (argc > 1 && g_sounds.begin(true)) pc.setSounds(&g_sounds);
     if (argc > 1 && std::string(argv[1]) == "battery") { INA226::present = true; INA226::volts = 11.4f; INA226::milliamps = 300.0f; battery.begin(41, 42); pc.setBatteryMonitor(&battery); }
     for (std::string line; std::getline(std::cin, line);) {
         Bytes b;
@@ -28,9 +35,9 @@ int main(int argc, char** argv) {
         fflush(stdout);
         battery.update();
         for (int i = 0; i < 4 || pl->graphBusy(); i++) {     // some sound: the graph switches and the blocks report their load
-            float x[2 * DSP_FRAME_SIZE] = { 0.1f };
+            float x[2 * DSP_FRAME_SIZE] = { 0.1f }, aux[2 * DSP_FRAME_SIZE] = { 0.1f };
             pl->serviceGraph(true);
-            pl->processFrame(x, DSP_FRAME_SIZE);
+            pl->processFrame(x, DSP_FRAME_SIZE, aux);
 #ifdef USING_SUB_OUT
             pl->processSub(DSP_FRAME_SIZE);
 #endif
