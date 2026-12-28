@@ -6,10 +6,14 @@
 //
 // Edges: a DC signal is played through a model of the driver's DMA ring (starts at buffer 0; a buffer is cleared after it was
 // sent; buffers not sent yet keep their data over a restart). Any jump at the DAC is a pop.
+//
+// Second input: its port runs on the same clock, but its blocks end at another time than those of the first one. None of them
+// may get lost or come twice.
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <deque>
 #include <vector>
 #include "dsp_types.h"
 #include "audio/audio_io.h"
@@ -22,6 +26,10 @@ struct FakeChannel {
     std::vector<int32_t> desc[RING];
     int      play = 0, queued = 0;
     std::vector<float> dac;                         // every word sent
+    std::deque<std::vector<int32_t>> in;            // blocks received and not read yet
+    void receive(const std::vector<int32_t>& b) { if (!enabled) return; if (in.size() == RING - 1) in.pop_front(); in.push_back(b); }      // full: the driver drops the oldest
+    i2s_std_gpio_config_t pins = {};
+    int      role = -1;
     void fill(const void* d, size_t bytes) { desc[(play + queued++) % RING].assign((const int32_t*)d, (const int32_t*)d + bytes / 4); }
     void period() {                                 // one DMA buffer goes out
         std::vector<int32_t>& b = desc[play];
@@ -36,10 +44,10 @@ static std::vector<FakeChannel*> g_ch;              // in the order they were cr
 static int g_late = 0;                              // clock changed while the channel was running: the driver refuses that
 HardwareSerial Serial, Serial0;
 void logPrintf(Print*, const char*, ...) {}
-static FakeChannel* add() { g_ch.push_back(new FakeChannel); return g_ch.back(); }
-esp_err_t i2s_new_channel(const i2s_chan_config_t*, i2s_chan_handle_t* tx, i2s_chan_handle_t* rx) { if (tx) *tx = add(); if (rx) *rx = add(); return ESP_OK; }
+static FakeChannel* add(int role) { g_ch.push_back(new FakeChannel); g_ch.back()->role = role; return g_ch.back(); }
+esp_err_t i2s_new_channel(const i2s_chan_config_t* c, i2s_chan_handle_t* tx, i2s_chan_handle_t* rx) { if (tx) *tx = add(c->role); if (rx) *rx = add(c->role); return ESP_OK; }
 esp_err_t i2s_del_channel(i2s_chan_handle_t) { return ESP_OK; }
-esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t h, const i2s_std_config_t* c) { h->rate = c->clk_cfg.sample_rate_hz; h->words = DSP_FRAME_SIZE * c->slot_cfg.slot_mode; return ESP_OK; }
+esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t h, const i2s_std_config_t* c) { h->rate = c->clk_cfg.sample_rate_hz; h->words = DSP_FRAME_SIZE * c->slot_cfg.slot_mode; h->pins = c->gpio_cfg; return ESP_OK; }
 esp_err_t i2s_channel_reconfig_std_clock(i2s_chan_handle_t h, const i2s_std_clk_config_t* c) { if (h->enabled) g_late++; h->rate = c->sample_rate_hz; return ESP_OK; }
 esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t, const i2s_event_callbacks_t*, void*) { return ESP_OK; }
 esp_err_t i2s_channel_enable(i2s_chan_handle_t h) { h->enabled = true; return ESP_OK; }
@@ -48,7 +56,16 @@ esp_err_t i2s_channel_preload_data(i2s_chan_handle_t h, const void* d, size_t n,
     if (h->queued < RING) { h->fill(d, n); *done = n; } else *done = 0;
     return ESP_OK;
 }
-esp_err_t i2s_channel_read(i2s_chan_handle_t, void*, size_t, size_t*, uint32_t) { return ESP_ERR_TIMEOUT; }
+static uint32_t g_waited = 0;                       // longest time a read of the second input was ready to wait
+esp_err_t i2s_channel_read(i2s_chan_handle_t h, void* d, size_t n, size_t* done, uint32_t ms) {
+    *done = 0;
+    if (h != g_ch[1]) g_waited = std::max(g_waited, ms);
+    if (h->in.empty()) return ESP_ERR_TIMEOUT;
+    memcpy(d, h->in.front().data(), n);
+    h->in.pop_front();
+    *done = n;
+    return ESP_OK;
+}
 esp_err_t i2s_channel_write(i2s_chan_handle_t h, const void* d, size_t n, size_t* done, uint32_t) {
     while (h->queued >= RING - 1) h->period();      // waits for a free buffer
     h->fill(d, n);
@@ -56,7 +73,8 @@ esp_err_t i2s_channel_write(i2s_chan_handle_t h, const void* d, size_t n, size_t
     return ESP_OK;
 }
 
-static int g_mode[64], g_level[64];                 // of the pins, before the driver has them
+static int g_mode[64], g_level[64], g_down[64];     // of the pins, before the driver has them. g_down: pull-down
+esp_err_t gpio_pulldown_en(gpio_num_t pin) { g_down[pin] = 1; return ESP_OK; }
 void pinMode(uint8_t pin, uint8_t mode) { g_mode[pin] = mode; }
 void digitalWrite(uint8_t pin, uint8_t level) { g_level[pin] = level; }
 
@@ -174,9 +192,102 @@ static void testLines() {
     check(low, "before the driver runs: the data lines of the DACs are low", (double)pins.size());
 }
 
+#ifdef USING_AUX_IN
+// ── Second input ────────────────────────────────────────────────────────────
+static std::vector<int32_t> numbered(int n) {       // block n: its frames are counted on, right = -left
+    std::vector<int32_t> b(DSP_FRAME_SAMPLES);
+    for (int i = 0; i < DSP_FRAME_SIZE; i++) { b[2 * i] = (n * DSP_FRAME_SIZE + i + 1) * 256; b[2 * i + 1] = -b[2 * i]; }
+    return b;
+}
+struct Aux {
+    AudioIO io;
+    FakeChannel* ch;
+    double phase;                                   // when its block ends, in blocks after the main one
+    long  sent = 0;
+    double t = 0;                                   // time of the audio task, in blocks
+    float b[DSP_FRAME_SAMPLES];
+    long  first = 0, last = 0;                      // frames that came out
+    int   gaps = 0, silent = 0;
+    explicit Aux(double p) : phase(p) { g_ch.clear(); io.init(DSP_SAMPLE_RATE_DEFAULT, 2); ch = g_ch.back(); }
+    void to(double time) { for (t = time; sent + 1 + phase <= t; sent++) ch->receive(numbered((int)sent)); }
+    void read() {                                   // as the audio task does after a block of the main input
+        const bool got = io.readAux(b, DSP_FRAME_SIZE);
+        if (!got) { silent++; for (float v : b) if (v != 0) gaps++; return; }
+        for (int i = 0; i < DSP_FRAME_SIZE; i++) {
+            const long n = lround(b[2 * i] * 2147483648.0 / 256);
+            if (last && n != last + 1) gaps++;
+            if (b[2 * i + 1] != -b[2 * i]) gaps++;
+            if (!first) first = n;
+            last = n;
+        }
+    }
+};
+static void testAux() {
+    {
+        Aux a(0);
+        const i2s_std_gpio_config_t &m = g_ch[1]->pins, &x = a.ch->pins;
+        check(x.din == I2S_AUX_DATA_IN_PIN && x.din != m.din && x.bclk == m.bclk && x.ws == m.ws && x.mclk == I2S_GPIO_UNUSED && a.ch->role == I2S_ROLE_SLAVE,
+              "second input: own data line, clock of the source", x.din);
+        check(m.din == I2S_IN_OUT_DATA_IN_PIN && g_ch[0]->pins.dout == I2S_IN_OUT_DATA_OUT_PIN, "second input: the first one stays as it was", m.din);
+#ifdef USING_SUB_OUT
+        check(g_ch[2]->pins.dout == I2S_SUB_DATA_OUT_PIN, "second input: the sub output stays as it was", g_ch[2]->pins.dout);
+#endif
+        check(g_down[I2S_AUX_DATA_IN_PIN] == 1, "second input: nothing connected reads as silence", I2S_AUX_DATA_IN_PIN);
+    }
+    // The audio task is up to 0.6 blocks late, at random; every phase of the two ports
+    int gaps = 0, misses = 0; long late = 0, blocks = 0;
+    uint32_t seed = 1;
+    for (int p = 0; p < 20; p++) {
+        Aux a(p / 20.0);
+        for (int n = 1; n < 2000; n++) {
+            seed = seed * 1664525u + 1013904223u;
+            a.to(n + (seed >> 8) % 600 / 1000.0);
+            a.read();
+        }
+        gaps += a.gaps; misses += (int)a.io.getAuxMisses(); late = std::max(late, a.sent * DSP_FRAME_SIZE - a.last); blocks += 1999 - a.silent;
+    }
+    check(gaps == 0 && misses == 0 && blocks > 20 * 1990, "second input: no frame lost or repeated, whatever its phase", gaps + misses);
+    check(late <= 3 * DSP_FRAME_SIZE, "second input: blocks waiting, at most", (double)late / DSP_FRAME_SIZE);
+    check(g_waited == 0, "second input: the audio task never waits for it", g_waited);
+
+    {   // The audio task stands still for 5 blocks, then catches up: the driver has kept them all
+        Aux a(0.5);
+        for (int n = 1; n < 20; n++) { a.to(n); a.read(); }
+        a.to(25);
+        for (int i = 0; i < 6; i++) a.read();
+        for (int n = 26; n < 60; n++) { a.to(n); a.read(); }
+        check(a.gaps == 0 && a.io.getAuxMisses() == 0, "second input: late by 5 blocks, nothing lost", a.gaps);
+    }
+    {   // It stops, then comes back: silence, one miss counted, then in order again
+        Aux a(0.3);
+        for (int n = 1; n < 20; n++) { a.to(n); a.read(); }
+        const long before = a.last;
+        a.ch->enabled = false; a.to(30); a.ch->enabled = true;
+        for (int i = 0; i < 10; i++) a.read();
+        const int quiet = a.silent;
+        a.last = 0; a.first = 0;
+        for (int n = 31; n < 60; n++) { a.to(n); a.read(); }
+        check(quiet >= 8 && a.first > before && a.gaps == 0 && a.io.getAuxMisses() == 1, "second input: gone and back again", a.io.getAuxMisses());
+    }
+    {   // Restart for another rate: what was received before it is not played
+        Aux a(0.3);
+        for (int n = 1; n < 20; n++) { a.to(n); a.read(); }
+        a.to(27);
+        const long before = a.sent * DSP_FRAME_SIZE;
+        a.io.reinit(48000);
+        a.last = a.first = 0; a.silent = 0;
+        for (int n = 28; n < 60; n++) { a.to(n); a.read(); }
+        check(a.first > before && a.gaps == 0 && a.silent <= 3 && a.io.getAuxMisses() == 0 && a.ch->enabled, "second input: new sample rate, nothing old is played", a.silent);
+    }
+}
+#endif
+
 int main() {
     testLines();
     testClock();
     testEdges();
+#ifdef USING_AUX_IN
+    testAux();
+#endif
     return fails ? 1 : 0;
 }

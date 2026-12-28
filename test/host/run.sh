@@ -78,6 +78,7 @@ wanted exciter  && job link new_sub exciter test_exciter.cpp "$fw/effects/excite
 wanted loudness && job link new_sub loudness test_loudness.cpp "$fw/effects/loudness.cpp" "$fw/effects/helper/biquad.cpp"
 wanted audio_io && job link new_sub audio_io $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted audio_io && job link new_sub audio_io_mono -DSUB_OUT_CHANNELS=1 $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
+wanted audio_io && job link new_nosub audio_io_nosub $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted swap     && job link new_sub swap_mono -DSUB_OUT_CHANNELS=1 test_swap.cpp "$fw/audio/audio_io.cpp" "$fw/effects/dsp_pipeline.cpp" $(effects new_sub | grep -v dsp_pipeline)
 wanted system   && job link new_sub system $fake test_system.cpp "$fw/control/system_control.cpp"
 wanted encoder  && job link new_sub encoder $fake test_encoder.cpp "$fw/control/display/encoder.cpp"
@@ -146,6 +147,7 @@ slots() {     # <sub|nosub>
 for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder battery latch sound bt; do wanted $t && start $t "$B/$t.exe"; done
 wanted loudness && for p in use 44100 48000 96000; do start loudness_$p "$B/loudness.exe" $p; done
 for t in audio_io swap; do wanted $t && start ${t}_mono "$B/${t}_mono.exe"; done      # sub output with one channel (classic ESP32)
+wanted audio_io && start audio_io_nosub "$B/audio_io_nosub.exe"
 for v in sub nosub; do
     for t in blocks prof swap control control_tft display; do wanted $t && start ${t}_$v "$B/${t}_$v.exe"; done
     if wanted graph_cmd; then for p in commands websocket control rate; do start graph_cmd_${v}_$p "$B/graph_cmd_$v.exe" $p; done; fi

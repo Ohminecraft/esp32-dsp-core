@@ -36,6 +36,10 @@
 //#define USE_MASTER_MODE
 //#define DISABLE_DUAL_CORE_DSP      // Disable dual-core DSP pipeline
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(USE_MASTER_MODE)
+    #define USING_AUX_IN              // Second input: an ADC on the clock of the source, its data on I2S_AUX_DATA_IN_PIN
+#endif
+
 #ifdef CONFIG_IDF_TARGET_ESP32
     #define USING_SUB_OUT_ASYNC       // Requires for ESP32 target due to DRAM limitations
 #endif

@@ -35,6 +35,7 @@ esp_err_t i2s_channel_enable(i2s_chan_handle_t) { return ESP_OK; }
 esp_err_t i2s_channel_disable(i2s_chan_handle_t) { return ESP_OK; }
 esp_err_t i2s_channel_preload_data(i2s_chan_handle_t, const void*, size_t n, size_t* done) { *done = n; return ESP_OK; }
 esp_err_t i2s_channel_read(i2s_chan_handle_t, void*, size_t, size_t*, uint32_t) { return ESP_ERR_TIMEOUT; }
+esp_err_t gpio_pulldown_en(gpio_num_t) { return ESP_OK; }
 esp_err_t i2s_channel_write(i2s_chan_handle_t h, const void* d, size_t n, size_t* done, uint32_t) {
     for (size_t i = 0; i < n / 4; i++) h->dac.push_back((float)(((const int32_t*)d)[i] / 2147483648.0));
     *done = n; return ESP_OK;

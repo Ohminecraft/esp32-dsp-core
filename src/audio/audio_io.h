@@ -20,6 +20,10 @@
  * This eliminates the TX/RX inter-domain drift that caused
  * audio glitches after ~30 minutes of playback.
  *
+ * Second input (USING_AUX_IN): an ADC that is a slave of the same BCLK and LRCK, its data on I2S_AUX_DATA_IN_PIN, read by the
+ * RX half of the port of the sub output. One clock for all of it, so nothing has to be resampled. An ADC that needs a system
+ * clock as well (PCM1808) must get it from the source too.
+ *
  * API mirrors the old AudioInput + AudioOutput split:
  *   readFrame()  — read one DSP frame from QCC5125
  *   writeFrame() — write one DSP frame to PCM5102A
@@ -95,6 +99,13 @@ public:
      */
     size_t writeFrame(const float* __restrict buffer, size_t numSamples);
 
+#ifdef USING_AUX_IN
+    /** One block of the second input (interleaved stereo). Never waits: call it after each readFrame() that got a block. The two
+     *  ports end their blocks at different times, so one block is kept in reserve. false: nothing there, the buffer is silent. */
+    bool readAux(float* __restrict buffer, size_t numSamples);
+    uint32_t getAuxMisses() const { return _auxMiss; }      // how often a block did not come in time
+#endif
+
     // ── Diagnostics ────────────────────────────────────────────────────────
 
 #ifdef USING_SUB_OUT
@@ -145,6 +156,12 @@ private:
     i2s_chan_handle_t _rxHandle = nullptr;
     i2s_chan_handle_t _txHandle = nullptr;
     i2s_chan_handle_t _txSubHandle = nullptr;
+#ifdef USING_AUX_IN
+    i2s_chan_handle_t _rxAuxHandle = nullptr;
+    enum : uint8_t { AUX_START, AUX_WAIT, AUX_READY, AUX_RUNS };        // RUNS: the block before this one was there
+    uint8_t  _auxState = AUX_START;                 // audio task, and reinit() while it is parked
+    volatile uint32_t _auxMiss = 0;
+#endif
 
     int32_t  _sampleRate  = DSP_SAMPLE_RATE_DEFAULT;
     int32_t  _numChannels = 2;

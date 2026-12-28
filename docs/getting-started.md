@@ -35,6 +35,7 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 | data from the source | 7 | 35 |
 | data to the main DAC | 5 | 22 |
 | data to the sub DAC, with the same BCK and WS | 15 | none |
+| data from the ADC of the second input, with the same BCK and WS | 16 | none |
 | mute output, low = muted | 8 | none |
 | AT commands: from / to the Bluetooth module | 21 / 45 | 16 / 17 |
 
@@ -42,6 +43,22 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 - Connect the grounds of all boards.
 - PCM5102A: SCK to GND. The mute output can go to XSMT.
 - **Noise right after power-on:** put 10 kΩ between DIN of each DAC and GND. The source may give a clock before the ESP32 drives the data line, and the DAC then plays what the open line picks up. If the mute output goes to XSMT, 10 kΩ from XSMT to GND keeps the DAC muted until the ESP32 runs.
+
+<a name="second-input"></a>
+**Second input** (optional, ESP32-S3): an ADC such as a PCM1808, for a line input. For now the device only reads it and shows its level, it is not in the sound yet.
+
+| PCM1808 | To |
+|---|---|
+| SCKI | MCLK of the source |
+| BCK, LRCK | BCK, WS of the source |
+| DOUT | GPIO 16 (`I2S_AUX_DATA_IN_PIN`) |
+| MD0, MD1, FMT | GND: slave, I2S |
+| VCC, VDD | 5 V, 3.3 V |
+
+- MCLK of the source has to be 256, 384 or 512 times the sample rate, at every rate: with 256 that is 11.2896 MHz at 44.1 kHz, 12.288 MHz at 48 kHz and 24.576 MHz at 96 kHz. If it stays the same when the rate changes, the PCM1808 does not work at all rates.
+- The input takes at most 3 V peak to peak, about 1 V RMS. A source with 2 V RMS needs a voltage divider.
+- An ADC that makes its system clock from BCK, such as a PCM1861, needs no MCLK.
+- To check it without an ADC, connect GPIO 16 to GPIO 7. Play music and type `sys` twice in the CLI tab: `sys.aux_level` and `sys.input_level` show about the same.
 
 <a name="power-latch"></a>
 **Power latch** (optional), so that a button switches the device on and off:
@@ -199,6 +216,7 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 | dữ liệu từ nguồn phát | 7 | 35 |
 | dữ liệu ra DAC chính | 5 | 22 |
 | dữ liệu ra DAC sub, dùng chung BCK và WS | 15 | không có |
+| dữ liệu từ ADC của ngõ vào thứ hai, dùng chung BCK và WS | 16 | không có |
 | ngõ mute, mức thấp = tắt tiếng | 8 | không có |
 | lệnh AT: từ / đến module Bluetooth | 21 / 45 | 16 / 17 |
 
@@ -206,6 +224,22 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 - Nối chung GND của tất cả các board.
 - PCM5102A: nối SCK xuống GND. Ngõ mute có thể nối vào XSMT.
 - **Rè ngay khi cấp điện:** gắn điện trở 10 kΩ giữa DIN của mỗi DAC và GND. Nguồn phát có thể tạo clock trước khi ESP32 điều khiển chân data, lúc đó DAC phát ra nhiễu mà chân thả nổi thu được. Nếu ngõ mute nối vào XSMT, điện trở 10 kΩ từ XSMT xuống GND giữ DAC im cho tới khi ESP32 chạy.
+
+<a name="ngo-vao-thu-hai"></a>
+**Ngõ vào thứ hai** (tuỳ chọn, ESP32-S3): một ADC như PCM1808, dùng cho ngõ line in. Hiện thiết bị mới chỉ đọc và hiện mức tín hiệu, chưa đưa vào âm thanh.
+
+| PCM1808 | Nối tới |
+|---|---|
+| SCKI | MCLK của nguồn phát |
+| BCK, LRCK | BCK, WS của nguồn phát |
+| DOUT | GPIO 16 (`I2S_AUX_DATA_IN_PIN`) |
+| MD0, MD1, FMT | GND: chế độ slave, định dạng I2S |
+| VCC, VDD | 5 V, 3.3 V |
+
+- MCLK của nguồn phát phải bằng 256, 384 hoặc 512 lần tần số lấy mẫu, ở mọi tần số: với 256 là 11.2896 MHz ở 44.1 kHz, 12.288 MHz ở 48 kHz và 24.576 MHz ở 96 kHz. Nếu MCLK đứng yên khi đổi tần số thì PCM1808 không chạy được ở mọi tần số.
+- Ngõ vào chịu tối đa 3 V đỉnh-đỉnh, khoảng 1 V RMS. Nguồn 2 V RMS cần cầu chia áp.
+- ADC tự tạo clock hệ thống từ BCK, như PCM1861, thì không cần MCLK.
+- Để thử khi chưa có ADC, nối GPIO 16 với GPIO 7. Phát nhạc rồi gõ `sys` hai lần trong tab CLI: `sys.aux_level` và `sys.input_level` phải gần bằng nhau.
 
 <a name="mach-chot-nguon"></a>
 **Mạch chốt nguồn** (tuỳ chọn), để bật và tắt thiết bị bằng một nút:

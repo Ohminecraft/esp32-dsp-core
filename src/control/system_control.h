@@ -36,6 +36,7 @@ public:
 
     // ── audio task ─────────────────────────────────────────────────────────
     void feedLevel(const float* samples, size_t total);     // raw input block, before the DSP
+    void feedAux(const float* samples, size_t total);       // block of the second input
     bool dualCore() const { return _dualCore; }
     bool holding() const;               // holdMute() in progress: the output stays digitally silent too, and fades in after it
 
@@ -103,6 +104,8 @@ private:
     volatile bool     _haveSignal = false;                  // audio task
     volatile float    _peakHold = 0.0f;                     // audio task
     uint32_t          _peakHoldMs = 0;                      // audio task
+    volatile float    _auxHold = 0.0f;                      // audio task
+    uint32_t          _auxHoldMs = 0;                       // audio task
     volatile bool     _mutedByLevel = true;                 // control tasks
     volatile uint32_t _meterUntilMs = 0;                    // measure for the CLI even with another source
     volatile bool     _metering = false;

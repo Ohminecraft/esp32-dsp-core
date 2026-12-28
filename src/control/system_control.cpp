@@ -197,6 +197,15 @@ uint8_t SystemControl::effectiveSource() const {
 #endif
 }
 
+static inline float IRAM_ATTR peakOf(const float* samples, size_t total) {
+    float peak = 0.0f;
+    for (size_t i = 0; i < total; i++) {
+        const float a = fabsf(samples[i]);
+        if (a > peak) peak = a;
+    }
+    return peak;
+}
+
 // Audio task, once per block. One pass over the input, only while somebody needs the level.
 // The automatic off and musicPlaying() need only one now and then.
 void IRAM_ATTR SystemControl::feedLevel(const float* samples, size_t total) {
@@ -205,15 +214,18 @@ void IRAM_ATTR SystemControl::feedLevel(const float* samples, size_t total) {
         if (++_skipped < IDLE_BLOCKS) return;
         _skipped = 0;
     }
-    float peak = 0.0f;
-    for (size_t i = 0; i < total; i++) {
-        const float a = fabsf(samples[i]);
-        if (a > peak) peak = a;
-    }
+    const float peak = peakOf(samples, total);
     const uint32_t now = millis();
     const float threshold = _mutedByLevel ? _thresholdLin * UNMUTE_HYSTERESIS : _thresholdLin;
     if (peak >= threshold) { _lastLoudMs = now; _haveSignal = true; }
     if (peak >= _peakHold || now - _peakHoldMs > 300) { _peakHold = peak; _peakHoldMs = now; }
+}
+
+void IRAM_ATTR SystemControl::feedAux(const float* samples, size_t total) {
+    if (!_metering) return;
+    const float peak = peakOf(samples, total);
+    const uint32_t now = millis();
+    if (peak >= _auxHold || now - _auxHoldMs > 300) { _auxHold = peak; _auxHoldMs = now; }
 }
 
 void SystemControl::setClock(bool present) {
@@ -365,8 +377,11 @@ void SystemControl::report(UartProtocol& uart) {
     send(SYS_KEY_OUTPUT_GUARD, _guard ? 1.0f : 0.0f);
     send(SYS_KEY_WIFI, (_settings && _settings->getWifiEnabled()) ? 1.0f : 0.0f);
     send(SYS_KEY_MUTED, _pinMuted == 0 ? 0.0f : 1.0f);
-    const float peak = _peakHold;
-    send(SYS_KEY_LEVEL_DB, peak > 1.0e-7f ? 20.0f * log10f(peak) : -140.0f);
+    auto dB = [](float peak) { return peak > 1.0e-7f ? 20.0f * log10f(peak) : -140.0f; };
+    send(SYS_KEY_LEVEL_DB, dB(_peakHold));
+#ifdef USING_AUX_IN
+    send(SYS_KEY_AUX_DB, dB(_auxHold));
+#endif
     send(SYS_KEY_MUTE_PIN, (float)MUTE_PIN);
     send(SYS_KEY_DUAL_AVAIL, _dualAvail ? 1.0f : 0.0f);
 #ifdef USE_MASTER_MODE

@@ -64,6 +64,9 @@ static BatteryMonitor  g_battery;
 
 // Audio processing buffer (16-byte aligned for SIMD)
 static float __attribute__((aligned(16))) g_audioBuf[DSP_FRAME_SAMPLES];
+#ifdef USING_AUX_IN
+static float __attribute__((aligned(16))) g_auxBuf[DSP_FRAME_SAMPLES];     // second input
+#endif
 #if DSP_DUAL_CORE
 static DspSplit g_split;   // main chain split over both cores (effects/dsp_split.h); unused if begin() fails
 #endif
@@ -202,6 +205,14 @@ static void IRAM_ATTR watchClockGap(size_t framesRead) {
     if (missed == 2) g_system.holdMute(AudioSync::maxDetectMs());
 }
 
+/** After every block of the main input: the block of the second input that goes with it. */
+static void IRAM_ATTR readSecondInput(size_t frames) {
+#ifdef USING_AUX_IN
+    g_audioIO.readAux(g_auxBuf, frames);
+    g_system.feedAux(g_auxBuf, frames * DSP_NUM_CHANNELS);
+#endif
+}
+
 void IRAM_ATTR audioTask(void* param) {
     LOG_INFO("AUDIO", "Audio task started on core %d", xPortGetCoreID());
     size_t sampleReadSize = 0;
@@ -247,6 +258,7 @@ void IRAM_ATTR audioTask(void* param) {
             sampleReadSize = g_audioIO.readFrame(in, DSP_FRAME_SIZE);
             watchClockGap(sampleReadSize);
             if (sampleReadSize == 0) continue;
+            readSecondInput(sampleReadSize);
             g_sounds.mix(in, sampleReadSize, g_currentSampleRate);
             g_system.feedLevel(in, sampleReadSize * DSP_NUM_CHANNELS);
 
@@ -267,6 +279,7 @@ void IRAM_ATTR audioTask(void* param) {
         sampleReadSize = g_audioIO.readFrame(g_audioBuf, DSP_FRAME_SIZE);
         watchClockGap(sampleReadSize);
         if (sampleReadSize == 0) continue; // Read timeout or error — skip processing and try again
+        readSecondInput(sampleReadSize);
         g_sounds.mix(g_audioBuf, sampleReadSize, g_currentSampleRate);
         g_system.feedLevel(g_audioBuf, sampleReadSize * DSP_NUM_CHANNELS);
 
@@ -580,6 +593,9 @@ void IRAM_ATTR controlTask(void* param) {
                 LOG_INFO("PERF", "I2S: TX miss main %lu, sub %lu, RX overflow %lu",
                     (unsigned long)g_audioIO.getTxMisses(), (unsigned long)g_audioIO.getSubTxMisses(),
                     (unsigned long)g_audioIO.getRxOverflows());
+                #ifdef USING_AUX_IN
+                LOG_INFO("PERF", "Second input: miss %lu", (unsigned long)g_audioIO.getAuxMisses());
+                #endif
                 #if DSP_DUAL_CORE
                 if (g_split.active() && g_system.dualCore() && !g_isclockabsent) {
                     LOG_INFO("PERF", "Dual core: core0 %lu us (max %lu), core1 %lu us (max %lu), on core0: %u main + %u sub modules, serial blocks: %lu",

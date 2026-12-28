@@ -256,6 +256,7 @@ o = await batt.run('set sys.batt_cells 7', 'get sys.batt_cells'); check(has(o, '
 batt.close();
 const noBatt = connect({ args: ['system'] });
 o = await noBatt.run('sys'); check(has(o, 'sys.last_reset = brownout', 'sys.last_off = power button', 'sys.first_clock = 1800 ms after the start'), 'why it started, what switched it off, first clock', o);
+check(has(o, 'sys.aux_level = -23.5 dBFS'), 'level of the second input', o);
 check(has(o, 'sys.power_on_ms = 1000 ms', 'sys.power_off_ms = 5000 ms', 'sys.auto_off_min = 30 min'), 'power button and automatic off are shown', o);
 o = await noBatt.run('set sys power_on_ms=0 power_off_ms=3000', 'set sys.auto_off_min 0');
 check(has(o, 'ok  sys.power_on_ms = 0 ms', 'ok  sys.power_off_ms = 3000 ms', 'ok  sys.auto_off_min = 0 min'), 'power button and automatic off are set', o);

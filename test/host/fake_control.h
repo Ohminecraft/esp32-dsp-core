@@ -37,7 +37,7 @@ IPAddress WiFiManager::getIP() const { return IPAddress(); }
 
 SystemControl g_system;
 static bool g_hasSystem = false;                             // cli_device.cpp: at least one setting, so that the CLI shows them
-static std::map<uint8_t, float> g_sys = { { 1, 0 }, { 11, 1000 }, { 12, 5000 }, { 13, 30 }, { 14, -10 }, { 15, -10 }, { 16, -10 }, { 17, -10 }, { 0x86, 9 }, { 0x87, 1 }, { 0x88, 1800 } };      // brownout, power button, ms
+static std::map<uint8_t, float> g_sys = { { 1, 0 }, { 11, 1000 }, { 12, 5000 }, { 13, 30 }, { 14, -10 }, { 15, -10 }, { 16, -10 }, { 17, -10 }, { 0x86, 9 }, { 0x87, 1 }, { 0x88, 1800 }, { 0x8A, -23.5f } };      // brownout, power button, ms
 void SystemControl::report(UartProtocol& u) {
     for (auto& s : g_sys) if (g_hasSystem) { uint8_t p[5] = { s.first }; memcpy(p + 1, &s.second, 4); u.sendFrame(0x5A, MODULE_ID_SYSTEM, p, 5); }
 }

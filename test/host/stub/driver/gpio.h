@@ -8,6 +8,7 @@ enum gpio_int_type_t { GPIO_INTR_DISABLE = 0, GPIO_INTR_LOW_LEVEL = 4 };
 struct gpio_config_t { uint64_t pin_bit_mask; gpio_mode_t mode; gpio_pullup_t pull_up_en; gpio_pulldown_t pull_down_en; gpio_int_type_t intr_type; };
 esp_err_t gpio_config(const gpio_config_t* c);
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level);
+esp_err_t gpio_pulldown_en(gpio_num_t pin);
 esp_err_t gpio_hold_en(gpio_num_t pin);
 esp_err_t gpio_hold_dis(gpio_num_t pin);
 esp_err_t gpio_sleep_sel_dis(gpio_num_t pin);

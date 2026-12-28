@@ -66,6 +66,7 @@ enum SysKey : uint8_t {
     SYS_KEY_LAST_OFF     = 0x87,    // what switched it off before: SoftLatch::OffReason, 0 = not the firmware
     SYS_KEY_FIRST_CLOCK  = 0x88,    // ms after the start when the first I2S clock was reported, -1 = none yet
     SYS_KEY_BT_DEVICE    = 0x89,    // BtLink::Shown: 0 not asked, 1 no device, 2 connected, 3 the module does not answer
+    SYS_KEY_AUX_DB       = 0x8A,    // peak of the second input, as SYS_KEY_LEVEL_DB; only reported with USING_AUX_IN
 };
 
 #endif

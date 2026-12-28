@@ -58,6 +58,9 @@
 #define I2S_SUB_DATA_OUT_PIN       15                      // DOUT
 #define I2S_SUB_DATA_IN_PIN        I2S_IN_OUT_DATA_IN_PIN  // DIN
 
+// Second input (USING_AUX_IN): BCK and WS same as in/out full
+#define I2S_AUX_DATA_IN_PIN        16                      // DIN
+
 #if defined(USE_MASTER_MODE)
 #define I2S_IN_OUT_MCLK_PIN -1
 #endif

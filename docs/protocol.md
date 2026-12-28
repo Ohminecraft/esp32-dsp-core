@@ -218,6 +218,7 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | `87` | read only | what switched the device off before: 0 not the firmware, 1 power button, 2 no input clock, 3 battery empty, 4 no music |
 | `88` | read only | ms from the start to the first input clock, -1 = none yet |
 | `89` | read only | Bluetooth device: 0 not asked, 1 none, 2 connected, 3 the module does not answer. Reported with `69` |
+| `8A` | read only | level of the second input, dBFS, like `81`. Only reported by firmware with a second input |
 
 Keys from `70` on are hexadecimal.
 

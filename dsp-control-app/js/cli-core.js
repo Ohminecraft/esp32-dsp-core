@@ -27,7 +27,7 @@ import { blockModel } from './block-model.js';
 // so names at file level would collide between files.
 const cliModule = (() => {
 const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, CONNECT_DB: 16, DISCONNECT_DB: 17, REBOOT: 0x70, DEFAULTS: 0x71,
-              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88, BT_DEVICE: 0x89 };
+              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88, BT_DEVICE: 0x89, AUX_LEVEL: 0x8A };
 const SYS_TEXTS = { bt_query: 1, bt_connected: 2 }, SYS_TEXT_MAX = 48;      // settings that are a text: how the Bluetooth module is asked for the connected device
 const BT_DEVICE = ['not asked, there is no sound for it', 'none', 'connected', 'the module does not answer'];
 const RESET_REASONS = ['unknown', 'power on', 'reset pin', 'restart by the firmware', 'crash', 'interrupt watchdog', 'task watchdog', 'watchdog', 'deep sleep', 'brownout', 'SDIO', 'USB', 'JTAG',
@@ -581,10 +581,11 @@ function createCli(io, opts = {}) {
             print(`sys.${k} = ${formatValue(spec, s[spec.key])}${note}`);
         }
         for (const [k, id] of Object.entries(SYS_TEXTS)) if (model.sysText[id] !== undefined) print(`sys.${k} = ${model.sysText[id]}`);
-        const level = s[SYS.LEVEL];
+        const dBFS = (level) => level <= -139 ? 'silent / not measured yet' : fmtNum(level) + ' dBFS';
         print(`sys.mute_pin = ${s[SYS.PIN] < 0 ? 'none (define MUTE_PIN in pin_config.h)' : 'GPIO ' + fmtNum(s[SYS.PIN])}`, 'cli-dim');
         print(`sys.muted = ${s[SYS.MUTED] ? 'yes' : 'no'}`, 'cli-dim');
-        print(`sys.input_level = ${level <= -139 ? 'silent / not measured yet' : fmtNum(level) + ' dBFS'}`, 'cli-dim');
+        print(`sys.input_level = ${dBFS(s[SYS.LEVEL])}`, 'cli-dim');
+        if (s[SYS.AUX_LEVEL] !== undefined) print(`sys.aux_level = ${dBFS(s[SYS.AUX_LEVEL])}`, 'cli-dim');
         print(`sys.master_mode = ${s[SYS.MASTER] ? 'yes' : 'no'}`, 'cli-dim');
         if (s[SYS.BT_DEVICE] !== undefined) print(`sys.bt_device = ${BT_DEVICE[s[SYS.BT_DEVICE]] || s[SYS.BT_DEVICE]}`, 'cli-dim');
         if (s[SYS.RESET_REASON] === undefined) return;      // older firmware

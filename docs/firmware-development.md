@@ -39,6 +39,7 @@ In [config.h](../include/config.h), or with `-D` in `platformio.ini`. The pins a
 |---|---|
 | `USING_SUB_OUT` | sub output, needs `I2S_SUB_DATA_OUT_PIN` |
 | `SUB_OUT_CHANNELS` | channels of the sub output: 2 on the ESP32-S3, 1 on the classic ESP32 (`dsp_types.h`) |
+| `USING_AUX_IN` | [second input](./getting-started.md#second-input), needs `I2S_AUX_DATA_IN_PIN`. ESP32-S3 only, not with `USE_MASTER_MODE`. Takes 16 KB of internal RAM for DMA |
 | `USE_MASTER_MODE` | the ESP32 makes the I2S clock, at the fixed rate `DSP_SAMPLE_RATE_DEFAULT` |
 | `DSP_FRAME_SIZE` | stereo frames per block, 256 |
 | `ONLY_SERIAL` | no WiFi |

@@ -5,6 +5,13 @@
 
 #include "audio_io.h"
 
+#include <string.h>
+#include "driver/gpio.h"
+
+#if defined(USING_AUX_IN) && defined(USE_MASTER_MODE)
+#error "USING_AUX_IN: the second input runs on the clock of the source, there is none with USE_MASTER_MODE"
+#endif
+
 static const char* TAG = "AudioIO";
 
 // Rate the I2S clock is set up for. As a slave the port samples BCLK/WS with a module clock of 8 x BCLK of this rate, and
@@ -80,6 +87,10 @@ void AudioIO::reinit(int32_t sampleRate) {
     #ifdef USING_SUB_OUT
     i2s_channel_disable(_txSubHandle);
     #endif
+    #ifdef USING_AUX_IN
+    i2s_channel_disable(_rxAuxHandle);
+    _auxState = AUX_START;
+    #endif
 
     // Zeros into every DMA buffer: the ring starts again at the first one, and buffers that were not sent before the stop
     // still hold old audio.
@@ -95,11 +106,17 @@ void AudioIO::reinit(int32_t sampleRate) {
     #ifdef USING_SUB_OUT
     i2s_channel_reconfig_std_clock(_txSubHandle, &clk);
     #endif
+    #ifdef USING_AUX_IN
+    i2s_channel_reconfig_std_clock(_rxAuxHandle, &clk);
+    #endif
 
     i2s_channel_enable(_rxHandle);
     i2s_channel_enable(_txHandle);
     #ifdef USING_SUB_OUT
     i2s_channel_enable(_txSubHandle);
+    #endif
+    #ifdef USING_AUX_IN
+    i2s_channel_enable(_rxAuxHandle);
     #endif
 
     /*
@@ -137,6 +154,13 @@ void AudioIO::deinit() {
         _txSubHandle = nullptr;
     }
     #endif
+    #ifdef USING_AUX_IN
+    if (_rxAuxHandle) {
+        i2s_channel_disable(_rxAuxHandle);
+        i2s_del_channel(_rxAuxHandle);
+        _rxAuxHandle = nullptr;
+    }
+    #endif
 
     //i2s_driver_uninstall(I2S_INPUT_OUTPUT_FULL_PORT);
     //i2s_driver_uninstall(I2S_OUTPUT_SUB_PORT);
@@ -157,15 +181,20 @@ void AudioIO::initI2S() {
     chan_cfg.dma_frame_num = DSP_FRAME_SIZE;
     chan_cfg.auto_clear    = true;               // zero-fill TX on underrun → no noise
 
-    #ifdef USING_SUB_OUT
+    #if defined(USING_SUB_OUT) || defined(USING_AUX_IN)
     i2s_chan_config_t sub_chan_cfg = chan_cfg;
     sub_chan_cfg.id        = I2S_OUTPUT_SUB_PORT;
     #endif
     
     // Pass both handles → IDF allocates a full-duplex pair on the same port
     ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &_txHandle, &_rxHandle));
-    #if defined(USING_SUB_OUT)
-    ESP_ERROR_CHECK(i2s_new_channel(&sub_chan_cfg, &_txSubHandle, nullptr)); // RX-only sub-channel for simultaneous read/write on the same port (see readFrame/writeFrame)
+    // Second port: the sub output and the second input, whichever is there
+    #if defined(USING_SUB_OUT) && defined(USING_AUX_IN)
+    ESP_ERROR_CHECK(i2s_new_channel(&sub_chan_cfg, &_txSubHandle, &_rxAuxHandle));
+    #elif defined(USING_SUB_OUT)
+    ESP_ERROR_CHECK(i2s_new_channel(&sub_chan_cfg, &_txSubHandle, nullptr));
+    #elif defined(USING_AUX_IN)
+    ESP_ERROR_CHECK(i2s_new_channel(&sub_chan_cfg, nullptr, &_rxAuxHandle));
     #endif
 
     // ── Slot config ───────────────────────────────────────────────────────
@@ -208,6 +237,16 @@ void AudioIO::initI2S() {
     // the direction-specific registers while keeping the shared clock pins.
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_rxHandle, &std_cfg));
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txHandle, &std_cfg));
+    #ifdef USING_AUX_IN
+    i2s_std_config_t aux_cfg = std_cfg;                            // same clock pins and format, another data line
+    aux_cfg.gpio_cfg.din  = (gpio_num_t)I2S_AUX_DATA_IN_PIN;
+    #ifdef USING_SUB_OUT
+    aux_cfg.gpio_cfg.dout = (gpio_num_t)I2S_SUB_DATA_OUT_PIN;      // the other half of the port
+    #else
+    aux_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
+    #endif
+    ESP_ERROR_CHECK(i2s_channel_init_std_mode(_rxAuxHandle, &aux_cfg));
+    #endif
     #ifdef USING_SUB_OUT
     #if SUB_OUT_CHANNELS == 1
     std_cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
@@ -217,8 +256,15 @@ void AudioIO::initI2S() {
     std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;                 // the mono default is LEFT only: the DAC's right output stayed silent
     #endif
     std_cfg.gpio_cfg.dout      = (gpio_num_t)I2S_SUB_DATA_OUT_PIN; // separate DOUT pin for sub out (-1 = not connected yet)
+    #ifdef USING_AUX_IN
+    std_cfg.gpio_cfg.din       = (gpio_num_t)I2S_AUX_DATA_IN_PIN;
+    #else
     std_cfg.gpio_cfg.din       = I2S_GPIO_UNUSED;                  // TX-only channel: never claim the shared DIN pin
+    #endif
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(_txSubHandle, &std_cfg));
+    #endif
+    #ifdef USING_AUX_IN
+    gpio_pulldown_en((gpio_num_t)I2S_AUX_DATA_IN_PIN);             // no ADC connected: silence, not what the open line picks up
     #endif
 
     // Deadline counters: must be registered before the channels are enabled
@@ -239,6 +285,9 @@ void AudioIO::initI2S() {
     ESP_ERROR_CHECK(i2s_channel_enable(_txHandle));
     #ifdef USING_SUB_OUT
     ESP_ERROR_CHECK(i2s_channel_enable(_txSubHandle));
+    #endif
+    #ifdef USING_AUX_IN
+    ESP_ERROR_CHECK(i2s_channel_enable(_rxAuxHandle));
     #endif
 
 
@@ -282,6 +331,9 @@ void AudioIO::initI2S() {
     LOG_INFO(TAG, "  BCLK=GPIO%d  WS=GPIO%d  DIN=GPIO%d  DOUT=GPIO%d",
              I2S_IN_OUT_BCK_PIN, I2S_IN_OUT_WS_PIN, I2S_IN_OUT_DATA_IN_PIN, I2S_IN_OUT_DATA_OUT_PIN);
 #endif
+#ifdef USING_AUX_IN
+    LOG_INFO(TAG, "Second input: DIN=GPIO%d", I2S_AUX_DATA_IN_PIN);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +368,33 @@ size_t IRAM_ATTR AudioIO::readFrame(float* __restrict buffer, size_t numSamples)
 
     return bytesRead / (sizeof(int32_t) * (size_t)_numChannels);
 }
+
+// ---------------------------------------------------------------------------
+// Second input — hot path
+// ---------------------------------------------------------------------------
+
+#ifdef USING_AUX_IN
+bool IRAM_ATTR AudioIO::readAux(float* __restrict buffer, size_t numSamples) {
+    if (numSamples > DSP_FRAME_SIZE) return false;
+    const size_t samples = numSamples * 2;
+    size_t bytes = 0;
+    if (_auxState == AUX_START) {               // take out what has piled up, then let two blocks come
+        for (int i = 0; i < DSP_DMA_BUFFER_COUNT && i2s_channel_read(_rxAuxHandle, s_rxBuf, sizeof(s_rxBuf), &bytes, 0) == ESP_OK; i++) {}
+        _auxState = AUX_WAIT;
+    } else if (_auxState == AUX_WAIT) {
+        _auxState = AUX_READY;
+    } else if (i2s_channel_read(_rxAuxHandle, s_rxBuf, samples * sizeof(int32_t), &bytes, 0) == ESP_OK) {
+        for (size_t i = 0; i < samples; i++) buffer[i] = (float)s_rxBuf[i] * (1.0f / 2147483648.0f);
+        _auxState = AUX_RUNS;
+        return true;
+    } else {
+        if (_auxState == AUX_RUNS) _auxMiss = _auxMiss + 1;
+        _auxState = AUX_START;
+    }
+    memset(buffer, 0, samples * sizeof(float));
+    return false;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Output fade — only while the level changes or is zero

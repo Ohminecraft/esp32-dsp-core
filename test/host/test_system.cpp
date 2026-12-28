@@ -97,6 +97,10 @@ static void autoOff() {
       s.setSoundsAvailable(); check(reported(s, SYS_KEY_STARTUP_DB) == -10 && reported(s, SYS_KEY_SHUTDOWN_DB) == -10, "sounds: -10 dB");
       check(!s.set(SYS_KEY_STARTUP_DB, 1) && !s.set(SYS_KEY_SHUTDOWN_DB, -61) && s.set(SYS_KEY_STARTUP_DB, -20) && s.set(SYS_KEY_SHUTDOWN_DB, 0), "sounds: -60 to 0 dB"); }
     { Playing s; check(s.soundDb(0) == -20 && s.soundDb(1) == 0 && s.powerOffMs() == 2000, "sounds: levels are stored"); }
+    { Playing s; const float half[2] = { 0.1f, -0.5f }, none[2] = { 0, 0 }; reported(s, SYS_KEY_AUX_DB); s.feedAux(half, 2);
+      check(fabsf(reported(s, SYS_KEY_AUX_DB) + 6.02f) < 0.01f && reported(s, SYS_KEY_LEVEL_DB) == -140.0f, "second input: its level, on its own");
+      g_ms += 400; s.feedAux(none, 2); check(reported(s, SYS_KEY_AUX_DB) == -140.0f, "second input: silence");
+      run(s, 11000); s.feedAux(half, 2); check(reported(s, SYS_KEY_AUX_DB) == -140.0f, "second input: measured only while somebody looks"); }
     { Playing s; s.setSoundsAvailable(); check(reported(s, SYS_KEY_CONNECT_DB) == -10 && s.set(SYS_KEY_CONNECT_DB, -5) && s.set(SYS_KEY_DISCONNECT_DB, -7) && s.soundDb(2) == -5, "sounds: Bluetooth has levels of its own"); }
     { Playing s; check(s.soundDb(0) == -20 && s.soundDb(1) == 0 && s.soundDb(2) == -5 && s.soundDb(3) == -7, "sounds: all four levels are stored"); }
     { const std::vector<uint8_t> all = g_power; g_power.resize(12); g_power[2] &= 31; Playing s; check(s.soundDb(1) == 0 && s.soundDb(2) == -10, "sounds: the record with two levels still counts"); g_power = all; }

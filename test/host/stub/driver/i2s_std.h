@@ -2,6 +2,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "gpio.h"
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_ERR_TIMEOUT 0x107
