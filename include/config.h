@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define FIRMWARE_VERSION "1.5"
+#define FIRMWARE_VERSION "2.0"
 
 // ============================================================================
 // Audio Configuration

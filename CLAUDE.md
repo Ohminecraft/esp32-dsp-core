@@ -2,7 +2,7 @@
 
 Real-time stereo audio DSP firmware for ESP32-S3 (PlatformIO, Arduino framework on pioarduino, ESP-IDF APIs used directly) plus an Electron/browser control app. Owner: Nagumo.
 
-State described here: firmware v20 and app v16, plus the effect graph of branch `feature/effect-graph` up to phase 5 (2026-12-28). The source is the authority: if this file and the code disagree, trust the code, say so, and fix this file.
+State described here: version 2.0 of firmware and app (2026-12-28), with the effect graph. The number stands in `FIRMWARE_VERSION` (`include/config.h`), `dsp-control-app/package.json` and twice in `package-lock.json`. "v20" in this file, the docs and the tests is not 2.0: it is the last firmware before the effect graph, commit `a91c573`. The source is the authority: if this file and the code disagree, trust the code, say so, and fix this file.
 
 ## How to work here
 
@@ -31,6 +31,7 @@ cd dsp-control-app && npm install && npm start
 - `default_envs` is empty: always pass `-e`.
 - `scripts/build_webui.py` runs before the build and bundles `dsp-control-app/` into `include/embedded_ui.h`. Edit the UI source, never the generated header.
 - Flash firmware and update the app together when the protocol changes.
+- A push to `dev` or `release` on GitHub builds both environments and publishes a pre-release or release named after `FIRMWARE_VERSION` (`.github/workflows/build.yml`), with the switches that `config.h` has in that commit.
 
 Feature switches in `config.h` / `-D`:
 
@@ -274,8 +275,8 @@ Measured while there was a Virtual Bass, which no longer exists.
 | v18, two cores | light | core 0 702 us, core 1 1226 us (max 1558) |
 | v18, two cores | heavy, sub on | core 0 1519 us, core 1 2272 us (max 2545) |
 | v20 + real `-O2`, two cores | Pre EQ, Compander, Exciter, Dynamic Bass, ISF 1, EQ 1, multi-band DRC; sub off | core 0 713 us, core 1 793 us (max 943), no TX miss |
-| graph engine (phase 1), two cores, guard on | same without Pre EQ; sub off | core 0 626 us, core 1 875 us (max 1122), no TX miss |
-| graph engine (phase 1), two cores, guard on | the same + Virtual Bass; sub off | core 0 899 us (max 913), core 1 914 us (max 1148), no TX miss |
+| graph engine of 2026-12-26, two cores, guard on | same without Pre EQ; sub off | core 0 626 us, core 1 875 us (max 1122), no TX miss |
+| graph engine of 2026-12-26, two cores, guard on | the same + Virtual Bass; sub off | core 0 899 us (max 913), core 1 914 us (max 1148), no TX miss |
 
 - Most expensive modules: Dynamic Bass (305 cycles/sample), ISF (260, up to 560 while it moves between presets), Exciter, Dynamic EQ.
 - Host/x86 timing does not predict the S3: a "halved instruction count" EQ change barely moved cycles on the board. Decide with `prof on` and `[PERF]` logs.
@@ -285,25 +286,31 @@ Measured while there was a Virtual Bass, which no longer exists.
 ## Open items
 
 - Original complaint: after long playback the sound becomes distorted, then noisy, then recovers by itself. Root cause not confirmed on hardware.
+- The code of 2.0 runs stably on the board by the user's account (2026-12-28); no log seen, and not said with which blocks. So these have no CPU figures from the board: Limiter, Delay, Crossover, Loudness, oversampling of the Exciter, DC Blocker, mixer inputs. `prof on` gives them.
+- Never run on a board, only in host tests and builds: the TFT menu that follows the graph, and the fixes of 2026-12-27 to WiFi and the encoder (WiFi and TFT are switched off in the user's build). On 2026-12-26 nothing was connected to the sub output yet.
 - v18 still clicked in the heavy case and faintly in the light case. v19 splits the sub chain too and adds TX-miss counters. v20 in a light case ran 90 s with every counter at 0; the user reported no problem in the heavy case (sub and Virtual Bass on, 90 s, 2026-12-26), without a log. If counters stay flat and it still clicks, compare with `dualcore off`.
 - Both environments build without errors (2026-12-28): `esp32s3` RAM 46.6%, flash 22.6%; `esp32` RAM 35.6%, flash 35.3% of its 4 MB table. The Arduino core appends `-Os` after `build_flags`, so `-O2` there has no effect (checked on v20; `esp32` still builds as `-Os`); `src/` on `esp32s3` now gets a real `-O2 -fno-unroll-loops` through `build_src_flags`. Run on the board once (2026-12-26, 90 s, sub and Virtual Bass off, see the table above). The heavy case (sub on) with `-O2` is not measured yet.
-- Limiter (block type 13, 2026-12-28): true peak, lookahead, for the place behind Post Gain or Sub Gain. Not in the factory graph: without one, high gain clips at the DAC. Has only run in host tests and builds; to be measured on the board: its CPU (estimate from the instructions of its loops: 150-200 cycles/sample at 96 kHz, 300-400 at 48 kHz, 6-8 % of a core in both).
-- Delay (type 14, 0-20 ms per channel; `latencySamples()` stays 0 on purpose, or the graph would take the delay back) and Crossover (type 15, LR4/LR8, one side per block, two EQs inside to change over without a click), 2026-12-28: have only run in host tests and builds.
-- Loudness (type 16, 2026-12-28): LUFS meter (BS.1770) and the curve of ISO 226 by three fixed filters with gliding gains; the level comes from the music in front of it, `full_scale` says how loud 0 LUFS is. Exciter `oversample` (parameter 3, factory off, so old presets sound as before): 2x at 44.1 and 48 kHz, 11 samples of latency, nothing at 96 kHz. Both have only run in host tests and builds. CPU estimates from the instructions of the loops: Loudness about 200 cycles/sample, oversampling about 300-400 more.
+- Limiter (block type 13, 2026-12-28): true peak, lookahead, for the place behind Post Gain or Sub Gain. Not in the factory graph: without one, high gain clips at the DAC. CPU, estimated from the instructions of its loops: 150-200 cycles/sample at 96 kHz, 300-400 at 48 kHz, 6-8 % of a core in both.
+- Delay (type 14, 0-20 ms per channel; `latencySamples()` stays 0 on purpose, or the graph would take the delay back) and Crossover (type 15, LR4/LR8, one side per block, two EQs inside to change over without a click), 2026-12-28.
+- Loudness (type 16, 2026-12-28): LUFS meter (BS.1770) and the curve of ISO 226 by three fixed filters with gliding gains; the level comes from the music in front of it, `full_scale` says how loud 0 LUFS is. Exciter `oversample` (parameter 3, factory off, so old presets sound as before): 2x at 44.1 and 48 kHz, 11 samples of latency, nothing at 96 kHz. CPU estimates from the instructions of the loops: Loudness about 200 cycles/sample, oversampling about 300-400 more.
 - Changing sample rate reloads the preset and drops unsaved edits, an unsaved graph included.
-- Phase 5 (TFT menu, overload warning, 2026-12-28) has only run in host tests and builds; the user's build has no TFT.
-- Phase 4 (mixers) has only run in host tests and builds. To be measured on the board: CPU of mixer inputs with and without a delay (`prof on` has a line for each, `Mixer 1 input 2`; `graph` and the list of blocks do not show them), and whether 13 KB less internal RAM (4 graph buffers instead of 2) is a problem with WiFi.
-- Phase 3d (names of blocks, biquad or SVF, the curve of the Compander, Bass Enhancer, sub output with two channels) runs on the board. CPU by the user's account (2026-12-27, no log seen): Compander about as before, SVF about 2-4 % more than biquad, Bass Enhancer about the same as Dynamic Bass or a little less. The second sub channel needs 8 KB more internal RAM for DMA and 19 KB PSRAM.
-- Bass Enhancer did not raise very quiet music (silence limit -70 dBFS, levelling for the harmonics ended at -54 dBFS). Now it does down to -90 dBFS. This and the hidden parameters have only run in host tests and builds.
-- ISF (2026-12-28): it measured (L+R)/2, so wide music read up to 3 dB low and opposite channels as silence; now the mean power of both. It goes back to a preset only 3 dB below the threshold (hidden `hysteresis`): with a beat near a threshold it was between two presets 89 % of the time, now 17 % at worst (host test). Not on the board yet.
-- DC Blocker (block type 12, only as an added block, 1st order, 1 to 20 Hz): added on 2026-12-27, has only run in host tests and builds. Besides it only a high-pass in an EQ (20 Hz and up) removes DC.
-- Phases 3a (added blocks, new preset format), 3b (Schematic tab, load of the cores, `atcmd` in the CLI) and 3c (Export and Import, app only) work on the board by the user's account (2026-12-27), without a log. The fixes of 2026-12-27 to WiFi, the encoder and the preset save before a restart have only run in host tests; WiFi and TFT are switched off in the user's build.
+- Mixers: `prof on` has a line for each input (`Mixer 1 input 2`); `graph` and the list of blocks do not show them. The 4 graph buffers instead of 2 take 13 KB of internal RAM; not known whether that is a problem with WiFi.
+- CPU by the user's account (2026-12-27, no log seen): Compander about as before, SVF about 2-4 % more than biquad, Bass Enhancer about the same as Dynamic Bass or a little less. The second sub channel needs 8 KB more internal RAM for DMA and 19 KB PSRAM.
+- Bass Enhancer did not raise very quiet music (silence limit -70 dBFS, levelling for the harmonics ended at -54 dBFS). Now it does down to -90 dBFS.
+- ISF (2026-12-28): it measured (L+R)/2, so wide music read up to 3 dB low and opposite channels as silence; now the mean power of both. It goes back to a preset only 3 dB below the threshold (hidden `hysteresis`): with a beat near a threshold it was between two presets 89 % of the time, now 17 % at worst (host test).
+- DC Blocker (block type 12, only as an added block, 1st order, 1 to 20 Hz): added on 2026-12-27. Besides it only a high-pass in an EQ (20 Hz and up) removes DC.
 - DRC crossover type `q` (Q-controlled) still has a notch at the crossover.
 
 ## Roadmap (user's ideas, not started)
 
+- Next, in this order: auto EQ from a measurement (first the import of a measurement file, then a sweep with a measuring microphone), long FIR (partitioned FFT, ESP32-S3 only).
 - Master mode on/off at run time, with sample-rate selection **in master mode only** (decided: no DSP sample-rate setting in slave mode).
 - CLI settings for battery, display, frame size, DMA count, and main mono/stereo (mono disables L/R EQ and sets I2S std to mono). `config.h` values stay as defaults.
-- ADAU-style drawing of the effect graph instead of fixed reorderable modules. In progress on branch `feature/effect-graph`, plan and decisions in `docs/effect-graph-plan.md`. Phase 1 (engine) ran on the board on 2026-12-26 without a counter moving, phase 2 (commands, fade, CLI `graph`) on the same day with a clean log by the user's account (log not seen here); nothing is connected to the sub output yet. Phase 3a: added blocks, IDs, new presets, CLI. Phase 3b: the Schematic tab replaces Main, Left Right, Sub Out and the chain editor, the CLI the tab for AT commands. Phase 3c: Export and Import of a drawing with all settings. Phase 3d: the list of the user from 2026-12-27. Phase 4: mixers with delay compensation. Phase 5: warnings, the TFT menu follows the graph, docs. Next: board test, merge into `Dev`, version 2.0. After that: auto EQ from a measurement, sweep, long FIR.
-- Second input (AUX through a PCM1808 on its own I2S line, mixed or selected in the graph): options in section 10 of the plan, the user leans to B and has put it aside. The mixers it needs are there.
+- Second input (AUX through a PCM1808 on its own I2S line, mixed or selected in the graph; the mixers it needs are there). Put aside by the user, who leans to B. A PCM1808 needs a system clock of 256, 384 or 512 fs even as a slave, so the ESP32 is the master of that line. Its crystal and that of the QCC5125 differ, so its clock has to follow the QCC5125, or the input has to be resampled.
+  - A: ESP32 master of everything; the QCC5125 must be able to run as a slave.
+  - B: DAC and PCM1808 on the clock of the ESP32, which follows the QCC5125; BCK/LRCK of the DAC move to the ESP32. AUX plays without Bluetooth.
+  - C: wires as now, only the PCM1808 on the clock of the ESP32; AUX is silent when the QCC5125 stops its clock.
+  - D: real resampling, takes the most CPU.
+  - B and C need 4 pins, proposed GPIO 14, 16, 17, 18. B or C: disconnect Bluetooth and look for `Pipeline stopped: clock absent` in the log. If it comes, only B works.
+- L and R as two wires of the effect graph.
 - Port to pure ESP-IDF for ESP32-S31 with A2DP, LE Audio and AirPlay.
