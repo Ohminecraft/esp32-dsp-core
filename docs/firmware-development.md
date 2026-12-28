@@ -15,17 +15,21 @@ How the firmware is put together: [Architecture](./architecture.md). A new effec
 ```bash
 pio run -e esp32s3                # build
 pio run -e esp32s3 -t upload      # build and flash
+pio run -e esp32s3 -t merged      # build one file for address 0x0: firmware_merged.bin
 ```
 
 | Environment | Board | Partitions |
 |---|---|---|
 | `esp32s3` | ESP32-S3-DevKitC-1 N16R8, 16 MB flash, 8 MB PSRAM | `modified_16MB.csv` |
 | `esp32` | ESP32 DevKit, 4 MB flash, no PSRAM | `modified_4MB.csv` |
+| `esp32s3_full`, `esp32s3_serial`, `esp32_full`, `esp32_serial` | the variants of a release: `full` with WiFi, on the ESP32-S3 also with TFT, `serial` without both. All have the battery monitor | as above |
 
-- `pio run` without `-e` builds both.
+- `pio run` without `-e` builds all of them.
+- The release variants take `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY` and `USING_BATTERY_MON` from `platformio.ini` instead of `config.h`. The other switches and the pins are those of `config.h` and `pin_config.h`.
+- `firmware_merged.bin` holds bootloader, partition table, `boot_app0` and firmware (`scripts/merge_firmware.py`). Flashing it empties the partition `nvs`: WiFi and system settings. The presets in `nvs2` stay.
 - The Arduino core appends `-Os` to the compiler flags, so the `-O2` in `build_flags` has no effect. For `src/` of `esp32s3`, `build_src_flags` sets it again.
 - Before every build `scripts/build_webui.py` packs the control app into `include/embedded_ui.h`. This header is generated: change the files in `dsp-control-app/`.
-- A push to `dev` or `release` builds both environments and publishes the files, see [build.yml](../.github/workflows/build.yml).
+- A push to `dev` or `release` builds the four release variants and publishes them, see [build.yml](../.github/workflows/build.yml).
 
 ### Switches
 
@@ -147,12 +151,16 @@ Cấu trúc của firmware: [Kiến trúc](./architecture.md#tiếng-việt). Vi
 ```bash
 pio run -e esp32s3                # build
 pio run -e esp32s3 -t upload      # build và nạp
+pio run -e esp32s3 -t merged      # build một file duy nhất cho địa chỉ 0x0: firmware_merged.bin
 ```
 
-- Có hai môi trường: `esp32s3` (N16R8, flash 16 MB, PSRAM 8 MB) và `esp32` (flash 4 MB, không PSRAM). `pio run` không có `-e` sẽ build cả hai.
+- Hai môi trường để làm việc: `esp32s3` (N16R8, flash 16 MB, PSRAM 8 MB) và `esp32` (flash 4 MB, không PSRAM).
+- Bốn môi trường cho bản release: `esp32s3_full`, `esp32s3_serial`, `esp32_full`, `esp32_serial`. `full` có WiFi, trên ESP32-S3 có thêm TFT; `serial` không có cả hai. Bản nào cũng có đo pin. Chúng lấy `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY`, `USING_BATTERY_MON` từ `platformio.ini` chứ không từ `config.h`. Chân và các tuỳ chọn khác vẫn theo `pin_config.h` và `config.h`.
+- `pio run` không có `-e` sẽ build tất cả.
+- `firmware_merged.bin` gồm bootloader, bảng phân vùng, `boot_app0` và firmware (`scripts/merge_firmware.py`). Nạp file này sẽ xoá phân vùng `nvs`: WiFi và cài đặt hệ thống. Preset trong `nvs2` còn nguyên.
 - Arduino core thêm `-Os` vào cuối các cờ biên dịch, nên `-O2` trong `build_flags` không có tác dụng. Riêng `src/` của `esp32s3` được đặt lại bằng `build_src_flags`.
 - Trước mỗi lần build, `scripts/build_webui.py` đóng gói app vào `include/embedded_ui.h`. File này được sinh tự động, muốn sửa giao diện thì sửa trong `dsp-control-app/`.
-- Push lên `dev` hoặc `release` sẽ build cả hai môi trường và phát hành file, xem [build.yml](../.github/workflows/build.yml).
+- Push lên `dev` hoặc `release` sẽ build bốn bản release và phát hành chúng, xem [build.yml](../.github/workflows/build.yml).
 
 Các tuỳ chọn nằm trong [config.h](../include/config.h), chân nằm trong [pin_config.h](../include/pin_config.h). Tác dụng của từng tuỳ chọn: [bảng Switches](#switches).
 

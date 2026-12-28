@@ -17,6 +17,7 @@
 #include "../system_control.h"
 #include "../../effects/dsp_blocks.h"
 #include "../../utils/debug_log.h"
+#include <math.h>
 #include <string.h>
 
 #define TAG "PARAM"
@@ -213,13 +214,23 @@ void ParamController::handleCommand(const UartCommand& cmd) {
 
         // ── System settings (CLI tab). Not DSP state: handled on the receiving task ──
         case CMD_SYS_SET: {
-            const bool ok = cmd.dataLen >= 5 && g_system.set(cmd.data[0], extractFloat(&cmd.data[1]));
+            const uint8_t key = cmd.data[0];
+            const float   v   = cmd.dataLen >= 5 ? extractFloat(&cmd.data[1]) : NAN;
+            const bool battery = key >= SYS_KEY_BATT_CELLS && key <= SYS_KEY_BATT_SHUNT;
+            const bool ok = cmd.dataLen >= 5 && (battery ? setBattery(key, v) : g_system.set(key, v));
             _uart->sendAck(MODULE_ID_SYSTEM, ok ? 0 : 1);
-            g_system.report(*_uart);
+            reportSystem();
             break;
         }
         case CMD_SYS_GET:
-            g_system.report(*_uart);
+            reportSystem();
+            break;
+
+        // ── Sounds for switching on and off (`sound` in the CLI of the app) ──
+        case CMD_SOUND:
+        case CMD_SOUND_DATA:
+            if (_sounds) _sounds->command(cmd, *_uart);
+            else if (cmd.cmd == CMD_SOUND) _uart->sendAck(MODULE_ID_SYSTEM, 1);
             break;
 
         // ── Bluetooth AT passthrough (`atcmd` in the CLI of the app) ────────────
@@ -789,7 +800,8 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     _uart->sendFrame(CMD_GET_CURRENT_PRESET_INDEX, MODULE_ID_SYSTEM, pkt, 1);
 
     logStreamReportCapability(*_uart);      // the app shows the "CLI" tab only when it sees this
-    g_system.report(*_uart);
+    reportSystem();
+    if (_sounds) _sounds->report(*_uart);
 
     _graph.report(*_uart);
     _graph.reportOrder(false, *_uart);
@@ -1370,6 +1382,30 @@ void ParamController::handleWifiClearSta(const UartCommand &cmd) {
 
 void ParamController::setBatteryMonitor(BatteryMonitor* batteryMgr) {
   _batteryMgr = batteryMgr;
+}
+
+bool ParamController::setBattery(uint8_t key, float v) {
+    if (!_batteryMgr || !_batteryMgr->isPresent()) return false;
+    BatteryConfig cfg = _batteryMgr->config();
+    const auto in = [v](float lo, float hi) { return v >= lo && v <= hi; };     // false for NaN
+    if      (key == SYS_KEY_BATT_CELLS && in(1.0f, 6.0f))       cfg.cellS     = (uint8_t)v;
+    else if (key == SYS_KEY_BATT_MAH   && in(100.0f, 20000.0f)) cfg.cellMah   = (uint32_t)v;
+    else if (key == SYS_KEY_BATT_SHUNT && in(1.0f, 1000.0f))    cfg.shuntMOhm = (uint32_t)v;
+    else return false;
+    _batteryMgr->setConfig(cfg);
+    return true;
+}
+
+void ParamController::reportSystem() {
+    g_system.report(*_uart);
+    if (!_batteryMgr || !_batteryMgr->isPresent()) return;
+    const BatteryConfig cfg = _batteryMgr->config();
+    const float values[] = { (float)cfg.cellS, (float)cfg.cellMah, (float)cfg.shuntMOhm };      // in the order of the keys
+    for (uint8_t i = 0; i < 3; i++) {
+        uint8_t pkt[5] = { (uint8_t)(SYS_KEY_BATT_CELLS + i) };
+        packFloat(&pkt[1], values[i]);
+        _uart->sendFrame(CMD_SYS_REPORT, MODULE_ID_SYSTEM, pkt, sizeof(pkt));
+    }
 }
 
 void ParamController::handleGetBatteryStatus(const UartCommand &cmd) {

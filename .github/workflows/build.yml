@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # The environments of platformio.ini that a release holds
+  VARIANTS: esp32s3_full esp32s3_serial esp32_full esp32_serial
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -45,180 +49,117 @@ jobs:
           python -m pip install --upgrade pip
           pip install platformio
 
-      # ─── Build env:esp32, esp32s3 ───────────────────────────────────────────
-      - name: Build [esp32, esp32s3]
-        run: pio run
+      # ─── Build every variant, each also as one merged file ────────────────────
+      - name: Build
+        run: pio run -t merged $(printf -- '-e %s ' $VARIANTS)
 
-      # ─── Rename & collect all flash binaries ──────────────────────────────────
-      - name: Rename and collect firmware binaries
+      # ─── <variant>_install.bin for 0x0, <variant>_update.bin for 0x10000 ──────
+      - name: Collect the files
         run: |
-          # ── ESP32 ──
-          mv .pio/build/esp32/firmware.bin              firmware_esp32.bin
-          mv .pio/build/esp32/bootloader.bin            bootloader_esp32.bin
-          mv .pio/build/esp32/partitions.bin            partitions_esp32.bin
-          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
-             boot_app0_esp32.bin
+          mkdir files
+          for v in $VARIANTS; do
+            cp .pio/build/$v/firmware_merged.bin files/${v}_install.bin
+            cp .pio/build/$v/firmware.bin        files/${v}_update.bin
+          done
+          ls -l files
 
-          # ── ESP32-S3 ──
-          mv .pio/build/esp32s3/firmware.bin            firmware_esp32s3.bin
-          mv .pio/build/esp32s3/bootloader.bin          bootloader_esp32s3.bin
-          mv .pio/build/esp32s3/partitions.bin          partitions_esp32s3.bin
-          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
-             boot_app0_esp32s3.bin
-
-      # ─── Generate flash_args for esptool (one per variant) ───────────────────
-      - name: Generate flash_args files
-        run: |
-          # ESP32  — bootloader at 0x1000
-          cat > flash_args_esp32.txt << 'EOF'
-          --chip esp32 --baud 460800 write_flash --flash_mode dio --flash_freq 40m --flash_size detect
-          0x1000   bootloader_esp32.bin
-          0x8000   partitions_esp32.bin
-          0xe000   boot_app0_esp32.bin
-          0x10000  firmware_esp32.bin
-          EOF
-
-          # ESP32-S3 — bootloader at 0x0000
-          cat > flash_args_esp32s3.txt << 'EOF'
-          --chip esp32s3 --baud 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size detect
-          0x0000   bootloader_esp32s3.bin
-          0x8000   partitions_esp32s3.bin
-          0xe000   boot_app0_esp32s3.bin
-          0x10000  firmware_esp32s3.bin
-          EOF
-
-      # ─── Upload artifacts (both branches) ────────────────────────────────────
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ github.sha }}
-          path: |
-            firmware_esp32.bin
-            bootloader_esp32.bin
-            partitions_esp32.bin
-            boot_app0_esp32.bin
-            flash_args_esp32.txt
-            firmware_esp32s3.bin
-            bootloader_esp32s3.bin
-            partitions_esp32s3.bin
-            boot_app0_esp32s3.bin
-            flash_args_esp32s3.txt
+          path: files
+
+      # ─── Text of the release ──────────────────────────────────────────────────
+      - name: Describe the files
+        env:
+          GUIDE: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/docs/getting-started.md
+        run: |
+          cat > files.md << EOF
+          ## 📦 Files
+
+          Take one file. / Chỉ cần một file.
+
+          | File | Board | USB | Battery | WiFi | TFT |
+          |---|---|---|---|---|---|
+          | \`esp32s3_full\` | ESP32-S3 N16R8 | ✓ | ✓ | ✓ | ✓ |
+          | \`esp32s3_serial\` | ESP32-S3 N16R8 | ✓ | ✓ | | |
+          | \`esp32_full\` | ESP32, 4 MB | ✓ | ✓ | ✓ | |
+          | \`esp32_serial\` | ESP32, 4 MB | ✓ | ✓ | | |
+
+          | Ending | Address | |
+          |---|---|---|
+          | \`_install.bin\` | \`0x0\` | First time, or after the bootloader or the partitions changed. Resets WiFi and system settings, keeps presets. / Lần đầu nạp. Đặt lại WiFi và cài đặt hệ thống, giữ preset |
+          | \`_update.bin\` | \`0x10000\` | Newer firmware on a device that has one already. Keeps everything. / Cập nhật, giữ nguyên mọi thứ |
+
+          💡 [How to flash](${GUIDE}#flash-a-release) / [Cách nạp](${GUIDE}#nap-ban-release)
+          EOF
 
       # ─── Pre-release on dev push ──────────────────────────────────────────────
+      - name: Text of the pre-release
+        if: github.ref == 'refs/heads/dev'
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          {
+            echo "> ⚠️ This is an **automated pre-release** built from the latest commit on the \`dev\` branch."
+            echo ""
+            echo "**Firmware Version:** \`v$VERSION\`"
+            echo "**Commit:** $GITHUB_SHA"
+            echo "**Author:** $GITHUB_ACTOR"
+            printf '**Message:** %s\n' "$MESSAGE"
+            echo ""
+            echo "---"
+            echo ""
+            cat files.md
+          } > notes.md
+
       - name: Create Pre-Release
         if: github.ref == 'refs/heads/dev'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "v${{ steps.version.outputs.value }}-pre+${{ github.run_number }}"
+          target_commitish: ${{ github.sha }}  # Without it the tag lands on the default branch
           name: "Pre-Release v${{ steps.version.outputs.value }} (build ${{ github.run_number }})"
           prerelease: true
           draft: false
-          body: |
-            > ⚠️ This is an **automated pre-release** built from the latest commit on the `dev` branch.
-
-            **Firmware Version:** `v${{ steps.version.outputs.value }}`
-            **Commit:** `${{ github.sha }}`
-            **Author:** ${{ github.actor }}
-            **Message:** ${{ github.event.head_commit.message }}
-
-            ---
-
-            ## 📦 Included Files
-
-            | File | Description |
-            |------|-------------|
-            | `firmware_esp32.bin` | Application firmware — ESP32 |
-            | `bootloader_esp32.bin` | Bootloader — ESP32 (flash @ `0x1000`) |
-            | `partitions_esp32.bin` | Partition table — ESP32 (flash @ `0x8000`) |
-            | `boot_app0_esp32.bin` | OTA data initial — ESP32 (flash @ `0xe000`) |
-            | `flash_args_esp32.txt` | esptool arguments — ESP32 |
-            | `firmware_esp32s3.bin` | Application firmware — ESP32-S3 |
-            | `bootloader_esp32s3.bin` | Bootloader — ESP32-S3 (flash @ `0x0000`) |
-            | `partitions_esp32s3.bin` | Partition table — ESP32-S3 (flash @ `0x8000`) |
-            | `boot_app0_esp32s3.bin` | OTA data initial — ESP32-S3 (flash @ `0xe000`) |
-            | `flash_args_esp32s3.txt` | esptool arguments — ESP32-S3 |
-
-            > 💡 Xem hướng dẫn flash tại [Getting Started](./docs/getting-started.md)
-            > 💡 See how to flash at [Getting Started](./docs/getting-started.md)
-          files: |
-            firmware_esp32.bin
-            bootloader_esp32.bin
-            partitions_esp32.bin
-            boot_app0_esp32.bin
-            flash_args_esp32.txt
-            firmware_esp32s3.bin
-            bootloader_esp32s3.bin
-            partitions_esp32s3.bin
-            boot_app0_esp32s3.bin
-            flash_args_esp32s3.txt
+          body_path: notes.md
+          files: files/*.bin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # ─── Release on release branch ────────────────────────────────────────────
-      - name: Generate changelog from dev commits
+      - name: Text of the release
         if: github.ref == 'refs/heads/release'
-        id: changelog
         run: |
-          # Get the last stable release tag (or fall back to first commit)
-          LAST_TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*.[0-9]*" 2>/dev/null || git rev-list --max-parents=0 HEAD)
+          # Commits since the last stable release (or since the first commit), without merge commits
+          LAST_TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*.[0-9]*" --exclude "*-pre*" 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)
           echo "Changelog since: $LAST_TAG"
-
-          # All commits on dev since last release (exclude merge commits)
-          CHANGELOG=$(git log origin/dev --pretty=format:"- %s (%h)" --no-merges "${LAST_TAG}..HEAD" 2>/dev/null || \
-                      git log origin/dev --pretty=format:"- %s (%h)" --no-merges)
-
+          CHANGELOG=$(git log --pretty=format:"- %s (%h)" --no-merges "${LAST_TAG}..HEAD")
           [ -z "$CHANGELOG" ] && CHANGELOG="- No individual commits listed."
-
           {
-            echo "notes<<CHANGELOG_EOF"
             echo "## What's Changed"
             echo ""
-            echo "$CHANGELOG"
+            printf '%s\n' "$CHANGELOG"
             echo ""
             echo "---"
             echo ""
-            echo "## 📦 Included Files"
-            echo ""
-            echo "| File | Description |"
-            echo "|------|-------------|"
-            echo "| \`firmware_esp32.bin\` | Application firmware — ESP32 |"
-            echo "| \`bootloader_esp32.bin\` | Bootloader — ESP32 (flash @ \`0x1000\`) |"
-            echo "| \`partitions_esp32.bin\` | Partition table — ESP32 (flash @ \`0x8000\`) |"
-            echo "| \`boot_app0_esp32.bin\` | OTA data initial — ESP32 (flash @ \`0xe000\`) |"
-            echo "| \`flash_args_esp32.txt\` | esptool arguments — ESP32 |"
-            echo "| \`firmware_esp32s3.bin\` | Application firmware — ESP32-S3 |"
-            echo "| \`bootloader_esp32s3.bin\` | Bootloader — ESP32-S3 (flash @ \`0x0000\`) |"
-            echo "| \`partitions_esp32s3.bin\` | Partition table — ESP32-S3 (flash @ \`0x8000\`) |"
-            echo "| \`boot_app0_esp32s3.bin\` | OTA data initial — ESP32-S3 (flash @ \`0xe000\`) |"
-            echo "| \`flash_args_esp32s3.txt\` | esptool arguments — ESP32-S3 |"
-            echo ""
-            echo "> 💡 Xem hướng dẫn flash tại [Getting Started](./docs/getting-started.md)"
-            echo "> 💡 See how to flash at [Getting Started](./docs/getting-started.md)"
+            cat files.md
             echo ""
             echo "---"
-            echo "_Built from \`dev\` merged into \`release\` — commit \`${{ github.sha }}\`_"
-            echo "CHANGELOG_EOF"
-          } >> $GITHUB_OUTPUT
+            echo "_Built from commit ${GITHUB_SHA}_"
+          } > notes.md
 
       - name: Create Release
         if: github.ref == 'refs/heads/release'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "v${{ steps.version.outputs.value }}"
+          target_commitish: ${{ github.sha }}
           name: "Release v${{ steps.version.outputs.value }}"
           prerelease: false
           draft: false
-          body: ${{ steps.changelog.outputs.notes }}
-          files: |
-            firmware_esp32.bin
-            bootloader_esp32.bin
-            partitions_esp32.bin
-            boot_app0_esp32.bin
-            flash_args_esp32.txt
-            firmware_esp32s3.bin
-            bootloader_esp32s3.bin
-            partitions_esp32s3.bin
-            boot_app0_esp32s3.bin
-            flash_args_esp32s3.txt
+          body_path: notes.md
+          files: files/*.bin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

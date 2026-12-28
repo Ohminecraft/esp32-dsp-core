@@ -47,6 +47,17 @@ class AudioIO {
 public:
     // ── Lifecycle ──────────────────────────────────────────────────────────
 
+    /** First thing in setup(): holds the data lines to the DACs low until init(). They float after a reset, and the source
+     *  may give a clock before the ESP32 is ready: the DACs then play what the open lines pick up. */
+    static void quietLines() {
+        pinMode(I2S_IN_OUT_DATA_OUT_PIN, OUTPUT);
+        digitalWrite(I2S_IN_OUT_DATA_OUT_PIN, LOW);
+#if I2S_SUB_DATA_OUT_PIN >= 0
+        pinMode(I2S_SUB_DATA_OUT_PIN, OUTPUT);
+        digitalWrite(I2S_SUB_DATA_OUT_PIN, LOW);
+#endif
+    }
+
     /**
      * @brief Initialize full-duplex I2S in slave mode.
      * @param sampleRate   Nominal rate (Hz) — used only for DMA buffer sizing.

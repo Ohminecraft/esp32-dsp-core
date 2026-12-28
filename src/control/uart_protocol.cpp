@@ -13,6 +13,7 @@ void UartProtocol::init(uint32_t baud) {
     UART.setPins(UART_CONTROL_RX_PIN, UART_CONTROL_TX_PIN);
     #endif
 
+    UART.setRxBufferSize(4096);   // before begin(). The USB port drops what does not fit (256 by default); the app sends up to 2.3 KB of a sound ahead
     UART.begin(115200);
     if (!_txMux) _txMux = xSemaphoreCreateRecursiveMutex();
     resetParser();

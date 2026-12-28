@@ -11,6 +11,7 @@
 #include "control/chain_cmd.h"
 #include "control/log_stream.h"
 #include "control/system_control.h"
+#include <map>
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int);     // the queue sleeps 1 ms, not 15
@@ -35,8 +36,17 @@ void   WiFiManager::getStaCredentials(char*, size_t, char*, size_t) const {}
 IPAddress WiFiManager::getIP() const { return IPAddress(); }
 
 SystemControl g_system;
-bool SystemControl::set(uint8_t, float) { return true; }
-void SystemControl::report(UartProtocol&) {}
+static bool g_hasSystem = false;                             // cli_device.cpp: at least one setting, so that the CLI shows them
+static std::map<uint8_t, float> g_sys = { { 1, 0 }, { 11, 1000 }, { 12, 5000 }, { 13, 30 }, { 14, -10 }, { 15, -10 }, { 0x86, 9 }, { 0x87, 1 }, { 0x88, 1800 } };      // brownout, power button, ms
+void SystemControl::report(UartProtocol& u) {
+    for (auto& s : g_sys) if (g_hasSystem) { uint8_t p[5] = { s.first }; memcpy(p + 1, &s.second, 4); u.sendFrame(0x5A, MODULE_ID_SYSTEM, p, 5); }
+}
+bool SystemControl::set(uint8_t key, float v) { g_sys[key] = v; return true; }
+#if __has_include("audio/sound_player.h") && !defined(REAL_SOUNDS)
+#include "audio/sound_player.h"
+void SoundPlayer::command(const UartCommand&, UartProtocol&) {}
+void SoundPlayer::report(UartProtocol&) {}
+#endif
 void logStreamControl(const uint8_t*, uint16_t) {}
 void logStreamReportCapability(UartProtocol&) {}
 

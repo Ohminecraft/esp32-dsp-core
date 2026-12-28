@@ -15,6 +15,7 @@
 #include "../graph_control.h"
 #include "../wifi/wifi_manager.h"
 #include "../display/battery_monitor.h"
+#include "../../audio/sound_player.h"
 
 extern volatile uint16_t s_cpu_usage;
 extern volatile uint16_t s_coreLoad[2];      // see CMD_REPORT_CORE_LOAD
@@ -31,6 +32,7 @@ public:
     void setWifiManager(WiFiManager* wifiMgr);
 
     /** Wire up the battery monitor instance so CMD_GET_BATTERY_STATUS can report on it. */
+    void setSounds(SoundPlayer* s) { _sounds = s; }      // only if the device has room for them
     void setBatteryMonitor(BatteryMonitor* batteryMgr);
 
     /** Call from the control task loop to poll for UART commands. */
@@ -68,6 +70,7 @@ private:
     PresetManager* _presetMgr;
     WiFiManager*   _wifiMgr = nullptr;
     BatteryMonitor* _batteryMgr = nullptr;
+    SoundPlayer*    _sounds = nullptr;
     GraphControl    _graph;
 
     // ── Existing handlers ─────────────────────────────────────────────────────
@@ -88,6 +91,8 @@ private:
 
     // ── Battery ────────────────────────────────────────────────────────────────
     void handleGetBatteryStatus(const UartCommand& cmd);
+    bool setBattery(uint8_t key, float v);      // SYS_KEY_BATT_...; false: no INA226, or out of range
+    void reportSystem();                        // system settings, with those of the battery monitor if there is one
 
     // ── ISF handlers ──────────────────────────────────────────────────────────
 

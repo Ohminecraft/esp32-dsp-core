@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <INA226.h>
@@ -27,6 +28,8 @@ static constexpr uint8_t INA226_ADDR = 0x40;
 // ── Li-Ion cell limits ───────────────────────────────────────────────────────
 static constexpr float LIION_CELL_MIN_V  = 3.6f;   // hard cutoff → shutdown
 static constexpr float LIION_CELL_MAX_V  = 4.2f;
+static constexpr uint32_t LIION_LOW_MS   = 60000; // below the minimum for so long → CRITICAL: a loud bass note does not switch the
+                                                  // device off, and there is time to correct the number of cells (sys.batt_cells)
 static constexpr float LIION_CELL_WARN_V = 3.7f;   // warning threshold — must stay above LIION_CELL_MIN_V,
                                                     // otherwise the WARNING state in the update() state
                                                     // machine is unreachable (CRITICAL always fires first)
@@ -95,6 +98,10 @@ public:
     const BatteryConfig& getConfig()  const { return _cfg; }
     BatteryConfig&       editConfig()       { return _cfg; }
 
+    /** Settings from another task: the next update() takes them over. */
+    void setConfig(const BatteryConfig& cfg) { _wanted = cfg; _newConfig = true; }
+    /** The settings, with those that update() has not taken over yet. */
+    BatteryConfig config() const { return _newConfig ? _wanted : _cfg; }
     /** Apply edited config (recalculates calibration via lib). */
     void applyConfig();
 
@@ -127,6 +134,9 @@ private:
     uint32_t       _lastUpdateMs  = 0;
     uint32_t       _lastNvsSaveMs = 0;
     bool           _criticalFired = false;
+    uint32_t       _lowMs         = 0;      // time below the minimum voltage without a break
+    BatteryConfig  _wanted;                 // setConfig()
+    std::atomic<bool> _newConfig{ false };
 
     // SoC display smoothing — see updateSoC(). _filtCellV/_filtCurrentMa are
     // low-pass filtered inputs to the OCV/CC blend (removes most of the

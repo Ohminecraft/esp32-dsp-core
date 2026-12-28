@@ -70,6 +70,9 @@ public:
     /** @brief Longest time from a sample-rate change to the callback, in ms. */
     static uint32_t maxDetectMs();
 
+    /** @brief While the flash is written, pulses are lost: what is measured then does not count. */
+    static void pause(bool on) { _paused = on; }
+
 private:
     static ClockState classifyRate(uint32_t measuredHz);
     static uint32_t   nominalRateHz(ClockState state);
@@ -77,4 +80,5 @@ private:
     static RateChangeCallback _cb;
     static ClockState         _state;
     static uint32_t           _rateHz;
+    static volatile bool      _paused;
 };

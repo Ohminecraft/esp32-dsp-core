@@ -52,6 +52,7 @@ static constexpr int   RATE_CONFIRM_WINDOWS = 3;
 RateChangeCallback        AudioSync::_cb;
 ClockState                AudioSync::_state      = ClockState::ABSENT;
 uint32_t                  AudioSync::_rateHz     = 0;
+volatile bool             AudioSync::_paused     = false;
 
 static pcnt_unit_handle_t    s_pcnt_unit = nullptr;
 static pcnt_channel_handle_t s_pcnt_ch   = nullptr;
@@ -135,6 +136,7 @@ void IRAM_ATTR AudioSync::monitorTask(void* arg) {
     ClockState lastState = ClockState::ABSENT;
 
     while (true) {
+        const bool lost = _paused;
         // --- Atomic reset: stop ISR from firing between clear_count and
         //     resetting s_overflowCount, which would lose an overflow tick ---
         portENTER_CRITICAL(&s_mux);
@@ -159,6 +161,8 @@ void IRAM_ATTR AudioSync::monitorTask(void* arg) {
 
         // Reconstruct total BCK pulses in window
         uint32_t totalPulses = overflows * (uint32_t)PCNT_HIGH_LIMIT + (uint32_t)residual;
+
+        if (lost || _paused) { pendingCount = 0; continue; }
 
         ClockState newState;
         uint32_t   newRate = 0;

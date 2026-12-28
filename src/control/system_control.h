@@ -31,6 +31,8 @@ class SystemControl {
 public:
     void muteEarly();                                       // first thing in setup(): pin to "muted"
     void begin(DspPipeline* pipeline, SettingsManager* settings);
+    uint32_t readPowerOnMs();           // how long to hold the button to switch on; may be called before begin()
+    void setStartInfo(uint8_t resetReason, uint8_t lastOff) { _resetReason = resetReason; _lastOff = lastOff; }   // for the CLI
 
     // ── audio task ─────────────────────────────────────────────────────────
     void feedLevel(const float* samples, size_t total);     // raw input block, before the DSP
@@ -43,6 +45,15 @@ public:
     void rateChanged();                 // audio is about to run at a new sample rate: hold for rate_mute_ms
     void shutdownMute();                // muted for good (power off / reboot)
     void updateMute();                  // drive the pin; call often
+
+    // ── power off by itself ────────────────────────────────────────────────
+    uint8_t autoOff();                  // SoftLatch::OffReason once there was no music or no clock for auto_off_min, else 0; call often
+    uint32_t powerOffMs() const { return _powerOffMs; }     // how long to hold the button to switch off
+
+    // ── sounds for switching on and off ────────────────────────────────────
+    void  setSoundsAvailable() { _sounds = true; }
+    float startupDb() const  { return _startupDb; }
+    float shutdownDb() const { return _shutdownDb; }
 
     // ── CLI ────────────────────────────────────────────────────────────────
     bool set(uint8_t key, float value);                     // false: unknown key or value not usable
@@ -72,6 +83,18 @@ private:
     bool     _guard = false;
     bool     _dualAvail = false;
 
+    // power button, automatic off and sounds, a record of their own
+    void loadPower();
+    void savePower();
+    uint8_t  _powerSet = 0;                                 // which of them the user stored
+    uint16_t _powerOnMs = 1000, _powerOffMs = 5000;
+    volatile uint16_t _autoOffMin = 0;
+    bool     _sounds = false;
+    volatile int8_t _startupDb = -10, _shutdownDb = -10;
+    volatile uint32_t _idleSinceMs = 0;                     // music or a new clock was last seen then
+    bool     _idleClock = false;
+    uint8_t  _skipped = 0;                                  // audio task
+
     // level detector: each variable has one writer
     volatile float    _thresholdLin = 0.0f;
     volatile uint32_t _lastLoudMs = 0;                      // audio task
@@ -87,6 +110,8 @@ private:
     volatile bool _clock = false;
     volatile bool _started = false;                         // the audio ran at least once
     volatile bool _shutdown = false;
+    uint8_t  _resetReason = 0, _lastOff = 0;
+    volatile int32_t _firstClockMs = -1;
     volatile int8_t _pinMuted = -1;                         // -1 = never written
 
     volatile bool     _wifiPending = false, _rebootPending = false;

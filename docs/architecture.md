@@ -86,6 +86,7 @@ Two missing blocks in a row (30 ms without a clock) mute at once, because the so
 | What | Where |
 |---|---|
 | 5 presets: graph and all parameters | partition `nvs2`, one namespace per slot, with version and CRC-16 |
+| sounds for switching on and off | partition `spiffs`, one slot of 1 MB each, 16-bit PCM at 48 kHz |
 | System settings of the CLI | `nvs`, only the values that were changed |
 | Selected preset, WiFi, display settings | `nvs` |
 
@@ -156,6 +157,7 @@ Thiếu hai block liên tiếp (30 ms không có clock) thì mute ngay, vì ngu�
 | Nội dung | Nơi lưu |
 |---|---|
 | 5 preset: sơ đồ và mọi tham số | partition `nvs2`, mỗi slot một namespace, có phiên bản và CRC-16 |
+| âm bật và âm tắt | partition `spiffs`, mỗi âm một slot 1 MB, PCM 16 bit 48 kHz |
 | Cài đặt hệ thống của CLI | `nvs`, chỉ những giá trị đã đổi |
 | Preset đang chọn, WiFi, cài đặt màn hình | `nvs` |
 

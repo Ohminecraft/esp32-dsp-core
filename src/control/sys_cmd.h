@@ -30,9 +30,20 @@ enum SysKey : uint8_t {
     SYS_KEY_OUTPUT_GUARD = 5,
     SYS_KEY_WIFI         = 6,
     SYS_KEY_RATE_MUTE_MS = 7,       // mute after a sample-rate change, 100..60000
+    // battery monitor: only reported when an INA226 was found, stored with its other data
+    SYS_KEY_BATT_CELLS   = 8,       // cells in series, 1..6
+    SYS_KEY_BATT_MAH     = 9,       // capacity, 100..20000
+    SYS_KEY_BATT_SHUNT   = 10,      // mOhm, 1..1000
+    // power button and automatic off: only reported when the board has a power latch
+    SYS_KEY_POWER_ON_MS  = 11,      // how long to hold the button to switch on, 0..10000, 0 = at once
+    SYS_KEY_POWER_OFF_MS = 12,      // ... to switch off, 1000..20000
+    SYS_KEY_AUTO_OFF_MIN = 13,      // minutes without music or without a clock, 0..1440, 0 = never
+    // sounds for switching on and off (audio/sound_player.h): only reported when there is room for them
+    SYS_KEY_STARTUP_DB   = 14,      // level, -60..0 dB
+    SYS_KEY_SHUTDOWN_DB  = 15,
     // actions (value ignored)
     SYS_KEY_REBOOT       = 0x70,
-    SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard settings (WiFi is left as it is)
+    SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard/power settings (WiFi and battery are left as they are)
     // read only
     SYS_KEY_MUTED        = 0x80,    // state of the mute pin now
     SYS_KEY_LEVEL_DB     = 0x81,    // input peak of the last few hundred ms
@@ -40,6 +51,9 @@ enum SysKey : uint8_t {
     SYS_KEY_DUAL_AVAIL   = 0x83,    // dual core compiled in and worker running
     SYS_KEY_MASTER       = 0x84,    // built with USE_MASTER_MODE
     SYS_KEY_WIFI_AVAIL   = 0x85,    // 0 in ONLY_SERIAL builds
+    SYS_KEY_RESET_REASON = 0x86,    // why the chip started: esp_reset_reason()
+    SYS_KEY_LAST_OFF     = 0x87,    // what switched it off before: SoftLatch::OffReason, 0 = not the firmware
+    SYS_KEY_FIRST_CLOCK  = 0x88,    // ms after the start when the first I2S clock was reported, -1 = none yet
 };
 
 #endif

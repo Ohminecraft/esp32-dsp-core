@@ -205,12 +205,14 @@
 // Misc Configs
 // ============================================================================
 
+#ifndef RELEASE_BUILD    // releases set the next six in platformio.ini (esp32s3_full and the others)
 //#define USING_DISPLAY
 //#define USING_BATTERY_MON
 //#define DISABLE_PERF_LOG
 #define ONLY_SERIAL
 #define USE_BUILTIN_SERIAL
 //#define SET_WIFI_ON_AS_DEFAULT
+#endif
 
 #define AUTO_SHUTDOWN_TIMER_MS 1800000 // 30min
 #define SHUTDOWN_COUNTDOWN_MS 5000 // 5s

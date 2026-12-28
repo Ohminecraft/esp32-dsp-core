@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "pin_config.h"
+#include "soft_latch.h"
 #include "sys_cmd.h"
 #include "uart_protocol.h"
 #include "param/settings_manager.h"
@@ -39,6 +40,13 @@
 #define SYS_DEFAULT_DUAL_CORE 1
 #endif
 
+#ifndef SHUTDOWN_COUNTDOWN_MS
+#define SHUTDOWN_COUNTDOWN_MS 5000
+#endif
+#ifndef AUTO_SHUTDOWN_TIMER_MS
+#define AUTO_SHUTDOWN_TIMER_MS 1800000
+#endif
+
 SystemControl g_system;
 
 namespace {
@@ -58,6 +66,13 @@ struct SysBlob {
     uint16_t rateMuteMs;        // was padding (0) up to v20: same size, so v20 still reads the record
     uint32_t muteMs;
 };
+
+// Power button, automatic off, sounds. New fields at the end, as in SysBlob. Not in SysBlob: older firmware refuses a longer one with all its settings.
+constexpr bool     HAS_LATCH = POWER_PIN_OUT >= 0 && POWER_PIN_OFF >= 0;
+constexpr uint16_t POWER_MAGIC = 0x5057;
+constexpr uint8_t  F_POWER_ON = 1, F_POWER_OFF = 2, F_AUTO_OFF = 4, F_STARTUP = 8, F_SHUTDOWN = 16;
+constexpr uint8_t  IDLE_BLOCKS = 16;                // only for the automatic off: every 16th block is measured (at most 93 ms apart)
+struct PowerBlob { uint16_t magic, setMask, onMs, offMs, autoOffMin; int8_t startupDb, shutdownDb; };
 }
 
 void SystemControl::muteEarly() {
@@ -102,6 +117,45 @@ void SystemControl::load() {
     if (_setMask & F_GUARD)       _guard      = b.guard != 0;
 }
 
+void SystemControl::loadPower() {
+    _powerSet   = 0;
+    _powerOnMs  = 1000;
+    _powerOffMs = SHUTDOWN_COUNTDOWN_MS;
+    _autoOffMin = AUTO_SHUTDOWN_TIMER_MS / 60000;
+    _startupDb  = -10;
+    _shutdownDb = -10;
+    nvs_handle_t h;
+    if (nvs_open("sys", NVS_READONLY, &h) != ESP_OK) return;
+    PowerBlob b = {};
+    size_t len = sizeof(b);
+    const esp_err_t e = nvs_get_blob(h, "power", &b, &len);
+    nvs_close(h);
+    if (e != ESP_OK || b.magic != POWER_MAGIC) return;
+    _powerSet = (uint8_t)b.setMask;
+    if (_powerSet & F_POWER_ON)  _powerOnMs  = b.onMs;
+    if (_powerSet & F_POWER_OFF) _powerOffMs = b.offMs;
+    if (_powerSet & F_AUTO_OFF)  _autoOffMin = b.autoOffMin;
+    if (_powerSet & F_STARTUP)   _startupDb  = b.startupDb;
+    if (_powerSet & F_SHUTDOWN)  _shutdownDb = b.shutdownDb;
+}
+
+void SystemControl::savePower() {
+    const PowerBlob b = { POWER_MAGIC, _powerSet, _powerOnMs, _powerOffMs, _autoOffMin, _startupDb, _shutdownDb };
+    nvs_handle_t h;
+    if (nvs_open("sys", NVS_READWRITE, &h) != ESP_OK) {
+        LOG_WARN(TAG, "settings not saved: nvs_open failed");
+        return;
+    }
+    nvs_set_blob(h, "power", &b, sizeof(b));
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+uint32_t SystemControl::readPowerOnMs() {
+    loadPower();
+    return _powerOnMs;
+}
+
 void SystemControl::save() {
     SysBlob b;
     memset(&b, 0, sizeof(b));
@@ -131,6 +185,7 @@ void SystemControl::begin(DspPipeline* pipeline, SettingsManager* settings) {
     _pipeline = pipeline;
     _settings = settings;
     load();
+    loadPower();
     applyLevels();
     if (_pipeline) _pipeline->setOutputGuard(_guard);
 }
@@ -144,8 +199,12 @@ uint8_t SystemControl::effectiveSource() const {
 }
 
 // Audio task, once per block. One pass over the input, only while somebody needs the level.
+// The automatic off needs only one now and then.
 void IRAM_ATTR SystemControl::feedLevel(const float* samples, size_t total) {
-    if (effectiveSource() != SRC_LEVEL && !_metering) return;
+    if (effectiveSource() != SRC_LEVEL && !_metering) {
+        if (!HAS_LATCH || !_autoOffMin || ++_skipped < IDLE_BLOCKS) return;
+        _skipped = 0;
+    }
     float peak = 0.0f;
     for (size_t i = 0; i < total; i++) {
         const float a = fabsf(samples[i]);
@@ -159,7 +218,9 @@ void IRAM_ATTR SystemControl::feedLevel(const float* samples, size_t total) {
 
 void SystemControl::setClock(bool present) {
     _clock = present;
-    if (present) _started = true;
+    if (!present) return;
+    _started = true;
+    if (_firstClockMs < 0) _firstClockMs = (int32_t)millis();
 }
 
 // Any task, the audio task included: only sets the deadline, updateMute() drives the pin
@@ -239,6 +300,23 @@ bool SystemControl::set(uint8_t key, float v) {
             _guard = on; _setMask |= F_GUARD;
             if (_pipeline) _pipeline->setOutputGuard(on);
             break;
+        case SYS_KEY_POWER_ON_MS:
+            if (!HAS_LATCH || v < 0.0f || v > 10000.0f) return false;
+            _powerOnMs = (uint16_t)v; _powerSet |= F_POWER_ON; savePower(); return true;
+        case SYS_KEY_POWER_OFF_MS:
+            if (!HAS_LATCH || v < 1000.0f || v > 20000.0f) return false;
+            _powerOffMs = (uint16_t)v; _powerSet |= F_POWER_OFF; savePower(); return true;
+        case SYS_KEY_AUTO_OFF_MIN:
+            if (!HAS_LATCH || v < 0.0f || v > 1440.0f) return false;
+            _idleSinceMs = millis();                // counts from now
+            _autoOffMin = (uint16_t)v; _powerSet |= F_AUTO_OFF; savePower(); return true;
+        case SYS_KEY_STARTUP_DB:
+        case SYS_KEY_SHUTDOWN_DB: {
+            if (!_sounds || v < -60.0f || v > 0.0f) return false;
+            const bool startup = key == SYS_KEY_STARTUP_DB;
+            (startup ? _startupDb : _shutdownDb) = (int8_t)lroundf(v);
+            _powerSet |= startup ? F_STARTUP : F_SHUTDOWN; savePower(); return true;
+        }
         case SYS_KEY_WIFI:
 #ifdef ONLY_SERIAL
             return false;
@@ -255,6 +333,10 @@ bool SystemControl::set(uint8_t key, float v) {
             loadDefaults();
             applyLevels();
             if (_pipeline) _pipeline->setOutputGuard(_guard);
+            {   nvs_handle_t h;
+                if (nvs_open("sys", NVS_READWRITE, &h) == ESP_OK) { nvs_erase_key(h, "power"); nvs_commit(h); nvs_close(h); }
+                _idleSinceMs = millis();
+                loadPower(); }
             break;
         default:
             return false;
@@ -295,6 +377,30 @@ void SystemControl::report(UartProtocol& uart) {
 #else
     send(SYS_KEY_WIFI_AVAIL, 1.0f);
 #endif
+    if (HAS_LATCH) {
+        send(SYS_KEY_POWER_ON_MS, (float)_powerOnMs);
+        send(SYS_KEY_POWER_OFF_MS, (float)_powerOffMs);
+        send(SYS_KEY_AUTO_OFF_MIN, (float)_autoOffMin);
+    }
+    if (_sounds) {
+        send(SYS_KEY_STARTUP_DB, (float)_startupDb);
+        send(SYS_KEY_SHUTDOWN_DB, (float)_shutdownDb);
+    }
+    send(SYS_KEY_RESET_REASON, (float)_resetReason);
+    send(SYS_KEY_LAST_OFF, (float)_lastOff);
+    send(SYS_KEY_FIRST_CLOCK, (float)_firstClockMs);
+}
+
+// Control task. Music is what is louder than mute_db
+uint8_t SystemControl::autoOff() {
+    const uint32_t loud = _lastLoudMs;              // read before millis(), as in updateMute()
+    const uint32_t now  = millis();
+    const bool clock = _clock;
+    if (clock && !_idleClock) _idleSinceMs = now;
+    _idleClock = clock;
+    if (_haveSignal && (int32_t)(loud - _idleSinceMs) > 0) _idleSinceMs = loud;
+    if (!HAS_LATCH || !_autoOffMin || now - _idleSinceMs < _autoOffMin * 60000UL) return SoftLatch::OFF_NONE;
+    return clock ? SoftLatch::OFF_NO_MUSIC : SoftLatch::OFF_NO_CLOCK;
 }
 
 bool SystemControl::takeWifiRequest() {

@@ -56,6 +56,10 @@ esp_err_t i2s_channel_write(i2s_chan_handle_t h, const void* d, size_t n, size_t
     return ESP_OK;
 }
 
+static int g_mode[64], g_level[64];                 // of the pins, before the driver has them
+void pinMode(uint8_t pin, uint8_t mode) { g_mode[pin] = mode; }
+void digitalWrite(uint8_t pin, uint8_t level) { g_level[pin] = level; }
+
 static int fails = 0;
 static void check(bool ok, const char* name, double value) { printf("%s  audio_io: %s (%g)\n", ok ? "PASS" : "FAIL", name, value); if (!ok) fails++; }
 
@@ -159,7 +163,19 @@ static void testEdges() {
     check(worstStep(LEVEL) < SMOOTH && left() == LEVEL, "on again during the fade-out: no step", worstStep(LEVEL));
 }
 
+// Until init() nobody drives the data lines, but the source may give a clock already: a DAC plays what it picks up there
+static void testLines() {
+    std::vector<int> pins = { I2S_IN_OUT_DATA_OUT_PIN };
+    if (I2S_SUB_DATA_OUT_PIN >= 0) pins.push_back(I2S_SUB_DATA_OUT_PIN);
+    for (int& l : g_level) l = -1;
+    AudioIO::quietLines();
+    bool low = g_ch.empty();
+    for (int p : pins) low = low && g_mode[p] == OUTPUT && g_level[p] == LOW;
+    check(low, "before the driver runs: the data lines of the DACs are low", (double)pins.size());
+}
+
 int main() {
+    testLines();
     testClock();
     testEdges();
     return fails ? 1 : 0;

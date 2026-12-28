@@ -23,6 +23,9 @@ HardwareSerial Serial2;
 AudioCmdQueue g_audioCmdQ;
 volatile bool g_userShutdownRequest = false, g_timerShutdownTriggered = false, g_softLatchPinIsAvailable = false, g_shutdownButtonIsHolding = false;
 volatile uint32_t g_shutdownCountdown = 0;
+volatile uint8_t g_offReason = 0;
+static bool g_button = false;           // power button
+bool SoftLatch::buttonDown() { return g_button; }
 void pinMode(uint8_t, uint8_t) {}
 void digitalWrite(uint8_t, uint8_t) {}
 int  digitalRead(uint8_t) { return HIGH; }
@@ -300,6 +303,20 @@ static void anything(int steps) {
     check(direct == 0, "whatever is done goes through the audio task", std::to_string(direct) + " did not, " + lastDirect);
 }
 
+/** The power button and 30 minutes without music: the page for 5 seconds, then off. Last, the menu does not come back from it. */
+static void timerShutdown() {
+    int ms = 0;
+    g_softLatchPinIsAvailable = g_button = true;
+    for (; ms < 20000 && !tft._powerOffScreenActive; ms += 10) { g_ms += 10; tft.update(EncoderEvent::NONE); }
+    check(ms >= 4900 && ms <= 5200 && !g_userShutdownRequest, "power button: held for the time set, then the page", std::to_string(ms) + " ms");
+    tft._powerOffScreenActive = g_softLatchPinIsAvailable = g_button = false;
+
+    g_timerShutdownTriggered = true;
+    ms = 0;
+    for (; ms < 20000 && !g_userShutdownRequest; ms += 10) { g_ms += 10; tft.update(EncoderEvent::NONE); }
+    check(g_userShutdownRequest && ms >= 4900 && ms <= 5200, "no clock: switched off after the page", std::to_string(ms) + " ms");
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     startDevice();
@@ -314,5 +331,6 @@ int main() {
     meters();
     edits();
     anything(3000);
+    timerShutdown();
     return fails ? 1 : 0;
 }

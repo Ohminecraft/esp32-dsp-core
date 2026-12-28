@@ -144,6 +144,7 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `set eq1.filter svf` | how the filters of a block are calculated: `biquad` or `svf` |
 | `get bassenh1.adv`, `set bassenh1.adv.gate -100` | [hidden parameters](./parameter-tuning.md#hidden-parameters) of an effect, which no panel shows. `set bassenh1.adv factory` puts them back |
 | `sys` | show the system settings |
+| `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off |
 | `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
 | `log on`, `prof on` | show the log and the CPU profile of the device |
 
@@ -157,8 +158,13 @@ System settings are applied and stored at once:
 | `sys.dualcore` | use both cores (ESP32-S3) |
 | `sys.guard` | output guard: mutes a block with invalid samples and measures the peak |
 | `sys.wifi` | WiFi, also `wifi on` and `wifi off` |
+| `sys.power_on_ms` | how long to hold the power button to switch on, 0 to 10000. 0 = at once |
+| `sys.power_off_ms` | how long to hold it to switch off, 1000 to 20000 |
+| `sys.auto_off_min` | switch off after so many minutes without a clock or with an input quieter than `sys.mute_db`, up to 1440. 0 = never |
+| `sys.startup_db`, `sys.shutdown_db` | level of the [sounds](#sounds) for switching on and off, -60 to 0 dB |
+| `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | battery: cells in series, capacity, shunt of the INA226. Only there when the device has one |
 
-`sys defaults` sets them back, except WiFi. `reboot` restarts the device.
+`sys defaults` sets them back, except WiFi and battery. `reboot` restarts the device.
 
 ### 6. WiFi
 
@@ -174,7 +180,25 @@ Name and password of its own network can be changed on the same page. Anyone in 
 
 These depend on the board, see [pin_config.h](../include/pin_config.h).
 
-**Power button** (ESP32-S3, builds without a display): hold it for 5 seconds to switch off. Without an input clock the device switches itself off after 30 minutes. Both need the power latch of the board.
+**Power button**: hold it for a second to switch on. To switch off, hold it for 5 seconds and let go. After 30 minutes without music or without an input clock the device switches itself off, also while the app is connected. The three times are `sys.power_on_ms`, `sys.power_off_ms` and `sys.auto_off_min`. All this needs the [power latch](./getting-started.md#power-latch) of the board. Without one, or while USB supplies the board, the chip sleeps and its USB port disappears: the power button or a reset wakes it.
+
+`sys` also shows why the device started (`sys.last_reset`), what switched it off before that (`sys.last_off`) and how long after the start the first input clock came (`sys.first_clock`).
+
+<a name="sounds"></a>
+**Sounds for switching on and off** (ESP32-S3 with 16 MB flash). In the CLI tab:
+
+| Command | Does |
+|---|---|
+| `sound` | shows what is stored |
+| `sound startup load` | asks for an audio file (WAV, MP3 and what else the browser can read) and stores the first 5 seconds. The music goes on while it is sent and stops for a few seconds while it is stored |
+| `sound shutdown load` | the same for switching off |
+| `sound startup play`, `sound startup remove` | play it now, remove it |
+| `set sys.startup_db -20`, `set sys.shutdown_db -20` | level, -10 dB at first |
+
+- They go through the effects like music, so the volume, a crossover and a Limiter hold for them too.
+- They need the clock of the source. If none comes within 10 seconds after switching on, or if there is none when the device switches off, there is no sound.
+- The first one is only played after switching on, not after `reboot`. A new sample rate, for example when a phone connects, ends it.
+- When switching off, the music fades out first. If the battery is empty the device switches off without a sound.
 
 **Status light** (ESP32-S3):
 
@@ -328,6 +352,7 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 - `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng.
+- `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat).
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
 - `log on` hiện log của thiết bị, `prof on` hiện thêm số đo CPU.
 
@@ -341,8 +366,13 @@ Các cài đặt hệ thống có tác dụng và được lưu ngay:
 | `sys.dualcore` | dùng cả hai nhân (ESP32-S3) |
 | `sys.guard` | bảo vệ ngõ ra: tắt tiếng block có mẫu không hợp lệ và đo đỉnh |
 | `sys.wifi` | WiFi, cũng có thể dùng `wifi on` và `wifi off` |
+| `sys.power_on_ms` | giữ nút nguồn bao lâu để bật, 0 đến 10000. 0 = bật ngay |
+| `sys.power_off_ms` | giữ nút nguồn bao lâu để tắt, 1000 đến 20000 |
+| `sys.auto_off_min` | tự tắt sau bao nhiêu phút mất clock hoặc tín hiệu nhỏ hơn `sys.mute_db`, tối đa 1440. 0 = không tự tắt |
+| `sys.startup_db`, `sys.shutdown_db` | âm lượng của [âm bật và âm tắt](#am-bat-tat), -60 đến 0 dB |
+| `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | pin: số cell nối tiếp, dung lượng, điện trở shunt của INA226. Chỉ có khi thiết bị gắn INA226 |
 
-`sys defaults` đưa về mặc định, trừ WiFi. `reboot` khởi động lại thiết bị.
+`sys defaults` đưa về mặc định, trừ WiFi và pin. `reboot` khởi động lại thiết bị.
 
 ### 6. WiFi
 
@@ -358,7 +388,25 @@ Tên và mật khẩu của mạng do thiết bị phát đổi được ở cù
 
 Tuỳ board, xem [pin_config.h](../include/pin_config.h).
 
-**Nút nguồn** (ESP32-S3, bản không có màn hình): giữ 5 giây để tắt. Không có clock ngõ vào thì sau 30 phút thiết bị tự tắt. Cả hai cần mạch chốt nguồn trên board.
+**Nút nguồn**: giữ một giây để bật, giữ 5 giây rồi thả ra để tắt. Sau 30 phút không có nhạc hoặc không có clock ngõ vào thì thiết bị tự tắt, kể cả khi app đang kết nối. Ba khoảng thời gian này là `sys.power_on_ms`, `sys.power_off_ms` và `sys.auto_off_min`. Tất cả cần [mạch chốt nguồn](./getting-started.md#mach-chot-nguon) trên board. Nếu không có mạch này, hoặc đang cấp nguồn bằng USB, thì chip ngủ và cổng USB của nó biến mất: nhấn nút nguồn hoặc reset để đánh thức.
+
+Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_reset`), trước đó cái gì đã tắt nó (`sys.last_off`) và clock ngõ vào đầu tiên đến sau khi khởi động bao lâu (`sys.first_clock`).
+
+<a name="am-bat-tat"></a>
+**Âm bật và âm tắt** (ESP32-S3 có flash 16 MB). Trong tab CLI:
+
+| Lệnh | Tác dụng |
+|---|---|
+| `sound` | xem đang lưu âm nào |
+| `sound startup load` | chọn file âm thanh (WAV, MP3 và các loại trình duyệt đọc được), lưu 5 giây đầu. Nhạc vẫn phát trong lúc gửi, và dừng vài giây trong lúc lưu |
+| `sound shutdown load` | tương tự, cho lúc tắt |
+| `sound startup play`, `sound startup remove` | phát thử, xoá |
+| `set sys.startup_db -20`, `set sys.shutdown_db -20` | âm lượng, ban đầu là -10 dB |
+
+- Âm đi qua các hiệu ứng như nhạc, nên âm lượng, crossover và Limiter cũng có tác dụng với nó.
+- Cần có clock của nguồn phát. Nếu trong 10 giây sau khi bật không có clock, hoặc lúc tắt không có clock, thì không có âm.
+- Âm bật chỉ phát khi bật máy, không phát sau `reboot`. Đổi tần số lấy mẫu, ví dụ lúc điện thoại kết nối, sẽ ngắt âm này.
+- Khi tắt, nhạc nhỏ dần rồi mới tới âm tắt. Hết pin thì tắt ngay, không có âm.
 
 **Đèn trạng thái** (ESP32-S3):
 

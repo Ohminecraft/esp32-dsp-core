@@ -17,6 +17,7 @@ import { registerOutTab, setOutTabPresent } from './out-tabs.js';
 import { downloadText } from './download.js';
 import { createCli } from './cli-core.js';
 import { store } from './store.js';
+import { pickSound } from './sound-file.js';
 
 const DBG_MAX_LINES = 3000;
 const DBG_KEEPALIVE_MS = 3000;
@@ -63,6 +64,7 @@ export function initDebugLog(api) {
         loadPreset: (i) => (api.loadPreset ? api.loadPreset(i) : dbgSendFn(buildLoadPreset(i))),
         savePreset: (i) => { store.setActivePreset(i); dbgSendFn(buildSavePreset(i)); },
         isfOverrides: api.isfOverrides,
+        pickSound,
         log: dbgSetCapture,
         profile: dbgSetProfile,
         clear: () => { dbg.lines = []; dbg.partial = ''; dbgRerender(); }
@@ -83,7 +85,7 @@ export function watchCliFrame(frame) { if (dbgCli) dbgCli.onFrame(frame); }
 
 /** Called for every frame; returns true when the frame belonged to the log / CLI only. */
 export function handleDebugFrame(frame) {
-    if (frame.cmd === CMD.BT_AT_RX || frame.cmd === CMD.REPORT_BT_AT) return true;      // the CLI has read it, see watchCliFrame()
+    if (frame.cmd === CMD.BT_AT_RX || frame.cmd === CMD.REPORT_BT_AT || frame.cmd === CMD.SOUND_REPORT) return true;      // the CLI has read it, see watchCliFrame()
     if (frame.cmd !== CMD.LOG_DATA && frame.cmd !== CMD.SYS_REPORT) return false;
     if (!dbg.present) {
         dbg.present = true;

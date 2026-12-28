@@ -27,11 +27,14 @@
 #include "../param/preset_manager.h"
 #include "../param/settings_manager.h"
 #include "battery_monitor.h"
+#include "../soft_latch.h"
+#include "../system_control.h"
 #include "../wifi/wifi_manager.h"
 #include "config.h" // For MAX_PRESET_SLOTS and DSP_MODULE_COUNT
 
 extern volatile bool g_userShutdownRequest;
 extern volatile bool g_timerShutdownTriggered;
+extern volatile uint8_t g_offReason;            // SoftLatch::OffReason
 extern volatile bool g_softLatchPinIsAvailable;
 extern volatile uint32_t g_shutdownCountdown;
 extern volatile bool g_shutdownButtonIsHolding;

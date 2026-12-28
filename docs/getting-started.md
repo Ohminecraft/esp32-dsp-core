@@ -41,6 +41,20 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 - The source makes BCK and WS. The ESP32 and the DACs only listen.
 - Connect the grounds of all boards.
 - PCM5102A: SCK to GND. The mute output can go to XSMT.
+- **Noise right after power-on:** put 10 kΩ between DIN of each DAC and GND. The source may give a clock before the ESP32 drives the data line, and the DAC then plays what the open line picks up. If the mute output goes to XSMT, 10 kΩ from XSMT to GND keeps the DAC muted until the ESP32 runs.
+
+<a name="power-latch"></a>
+**Power latch** (optional), so that a button switches the device on and off:
+
+| Signal | ESP32-S3 | ESP32 |
+|---|---|---|
+| Latch output, high = power on (`POWER_PIN_OUT`) | 39 | 33 |
+| Power button, low = pressed (`POWER_PIN_OFF`) | 38 | 27 |
+
+- The latch output drives the transistor that keeps the power switch on, for example a 2N3904 through a base resistor.
+- **Put a pull-down of 4.7 kΩ between base and emitter of that transistor.** During every reset GPIO 39 of the ESP32-S3 has an internal pull-up of about 45 kΩ. Without the pull-down it switches the transistor on again while the voltage is falling, and the device restarts instead of staying off.
+- With 4.7 kΩ at the base, a base resistor of 1 kΩ to 2.2 kΩ still switches the transistor on fully from 3.3 V.
+- A board without a latch goes to sleep after 30 minutes without music. `set sys.auto_off_min 0` stops that, or -1 for both pins in `pin_config.h`.
 
 **A source without a clock**, such as a PCM1808 ADC: define `USE_MASTER_MODE` in `config.h`. The ESP32 then makes the clock at a fixed 96 kHz (`DSP_SAMPLE_RATE_DEFAULT`). MCLK comes out of GPIO 0 on the classic ESP32. On the ESP32-S3 choose a pin with `I2S_IN_OUT_MCLK_PIN`.
 
@@ -82,60 +96,54 @@ Without `USE_BUILTIN_SERIAL` the control port is a UART for a USB-to-serial adap
 
 ## Flash a release
 
-The [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases) contain ready files for both chips, built with the `config.h` of the repository. For other pins or switches you need a build of your own.
+The [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases) contain ready files for both chips. One file is enough. Its name says which:
 
-| Address (ESP32) | Address (ESP32-S3) | File |
+| File | Board | USB | Battery monitor | WiFi | TFT |
+|---|---|---|---|---|---|
+| `esp32s3_full` | ESP32-S3 N16R8 | yes | yes | yes | yes |
+| `esp32s3_serial` | ESP32-S3 N16R8 | yes | yes | | |
+| `esp32_full` | ESP32, 4 MB flash | yes | yes | yes | |
+| `esp32_serial` | ESP32, 4 MB flash | yes | yes | | |
+
+| Ending | Address | When |
 |---|---|---|
-| `0x1000` | `0x0000` | `bootloader_<chip>.bin` |
-| `0x8000` | `0x8000` | `partitions_<chip>.bin` |
-| `0xe000` | `0xe000` | `boot_app0_<chip>.bin` |
-| `0x10000` | `0x10000` | `firmware_<chip>.bin` |
+| `_install.bin` | `0x0` | the first time, and on an ESP32 that has v1.5 or older. WiFi and system settings go back to factory values. Presets stay, except on an ESP32 that had v1.5 or older |
+| `_update.bin` | `0x10000` | newer firmware on a device that has this one already. Everything stays |
 
-`<chip>` is `esp32` or `esp32s3`. Do not mix the files of the two chips: the board does not start then, and you have to flash it again.
+- The app connects over USB with all of them. In the `full` files WiFi is off at first: turn it on with `wifi on` in the CLI tab or in the TFT menu.
+- The battery monitor is an INA226: SDA 41 and SCL 42 on the ESP32-S3, SDA 21 and SCL 19 on the ESP32. The app shows the battery, a TFT is not needed.
+- **Set the number of cells first**: `set sys.batt_cells 3` in the CLI tab, also `sys.batt_mah` and `sys.batt_shunt`. A new device expects 5 cells. After a minute below 3.6 V per cell it shuts down.
+- The files also run without a TFT, encoder or INA226.
+- Do not mix up the two chips or the two addresses: the board does not start then, and you have to flash it again.
+- The pins and the other switches are those of the repository. For others you need a [build of your own](./firmware-development.md#build).
 
 ### With esptool
 
 ```bash
 pip install esptool
 
-# ESP32
-esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
-  write_flash --flash_mode dio --flash_freq 40m --flash_size detect \
-  0x1000  bootloader_esp32.bin \
-  0x8000  partitions_esp32.bin \
-  0xe000  boot_app0_esp32.bin \
-  0x10000 firmware_esp32.bin
+# first time
+esptool --chip esp32s3 --port COM3 --baud 460800 write-flash 0x0 esp32s3_full_install.bin
 
-# ESP32-S3
-esptool.py --chip esp32s3 --port /dev/ttyUSB0 --baud 460800 \
-  write_flash --flash_mode dio --flash_freq 80m --flash_size detect \
-  0x0000  bootloader_esp32s3.bin \
-  0x8000  partitions_esp32s3.bin \
-  0xe000  boot_app0_esp32s3.bin \
-  0x10000 firmware_esp32s3.bin
+# update
+esptool --chip esp32s3 --port COM3 --baud 460800 write-flash 0x10000 esp32s3_full_update.bin
 ```
 
-The port is `COM3` or similar on Windows (see Device Manager) and `/dev/cu.usbserial-xxxx` or `/dev/cu.usbmodem-xxxx` on macOS.
-
-On Linux, macOS and in Git Bash the file `flash_args_<chip>.txt` of the release saves the typing:
-
-```bash
-esptool.py --port /dev/ttyUSB0 $(cat flash_args_esp32s3.txt)
-```
+For the classic ESP32 write `--chip esp32` and take its file. The port is `COM3` or similar on Windows (see Device Manager), `/dev/ttyUSB0` or `/dev/ttyACM0` on Linux and `/dev/cu.usbserial-xxxx` or `/dev/cu.usbmodem-xxxx` on macOS.
 
 If the board does not go into flash mode by itself: hold **BOOT**, press **EN/RST**, release **BOOT**.
 
-To start clean, erase the flash first. This also deletes presets and settings:
+To start clean, erase the flash first. This also deletes the presets:
 
 ```bash
-esptool.py --chip esp32s3 --port /dev/ttyUSB0 erase_flash
+esptool --chip esp32s3 --port COM3 erase-flash
 ```
 
 ### In the browser
 
 1. Open [esptool-js](https://espressif.github.io/esptool-js/) in Chrome or Edge. Firefox has no WebSerial.
 2. Set the baud rate to `460800`, click **Connect** and choose the port.
-3. Add the four files with the addresses of the table above.
+3. Add the file with its address from the table above.
 4. Click **Program**. When it is done, press **EN/RST** on the board.
 
 ---
@@ -197,6 +205,20 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 - Nguồn phát tạo BCK và WS. ESP32 và DAC chỉ nhận.
 - Nối chung GND của tất cả các board.
 - PCM5102A: nối SCK xuống GND. Ngõ mute có thể nối vào XSMT.
+- **Rè ngay khi cấp điện:** gắn điện trở 10 kΩ giữa DIN của mỗi DAC và GND. Nguồn phát có thể tạo clock trước khi ESP32 điều khiển chân data, lúc đó DAC phát ra nhiễu mà chân thả nổi thu được. Nếu ngõ mute nối vào XSMT, điện trở 10 kΩ từ XSMT xuống GND giữ DAC im cho tới khi ESP32 chạy.
+
+<a name="mach-chot-nguon"></a>
+**Mạch chốt nguồn** (tuỳ chọn), để bật và tắt thiết bị bằng một nút:
+
+| Tín hiệu | ESP32-S3 | ESP32 |
+|---|---|---|
+| Ngõ ra giữ nguồn, mức cao = có nguồn (`POWER_PIN_OUT`) | 39 | 33 |
+| Nút nguồn, mức thấp = đang nhấn (`POWER_PIN_OFF`) | 38 | 27 |
+
+- Ngõ ra giữ nguồn điều khiển transistor giữ khoá nguồn, ví dụ 2N3904 qua một điện trở base.
+- **Gắn điện trở kéo xuống 4.7 kΩ giữa base và emitter của transistor đó.** Mỗi lần reset, GPIO 39 của ESP32-S3 có pull-up nội khoảng 45 kΩ. Thiếu điện trở này thì transistor dẫn lại trong lúc điện áp đang tụt, và thiết bị khởi động lại thay vì tắt hẳn.
+- Với 4.7 kΩ ở base, điện trở base từ 1 kΩ đến 2.2 kΩ vẫn mở transistor hoàn toàn từ 3.3 V.
+- Board không có mạch chốt nguồn sẽ ngủ sau 30 phút không có nhạc. Muốn bỏ thì gõ `set sys.auto_off_min 0`, hoặc đặt cả hai chân là -1 trong `pin_config.h`.
 
 **Nguồn không có clock**, ví dụ ADC PCM1808: khai báo `USE_MASTER_MODE` trong `config.h`. Khi đó ESP32 tạo clock, cố định ở 96 kHz (`DSP_SAMPLE_RATE_DEFAULT`). MCLK ra ở GPIO 0 với ESP32 thường. Với ESP32-S3 phải chọn chân bằng `I2S_IN_OUT_MCLK_PIN`.
 
@@ -234,17 +256,45 @@ Nếu bỏ `USE_BUILTIN_SERIAL` thì cổng điều khiển là UART dành cho m
 3. Trong tab Schematic, bấm vào EQ 1, thêm một band rồi bật khối đó lên. Phải nghe thấy thay đổi ngay.
 4. Bấm **SAVE**.
 
+<a name="nap-ban-release"></a>
+
 ### 6. Nạp bản release
 
-[Trang release](https://github.com/Ohminecraft/esp32-dsp-core/releases) có sẵn file cho cả hai chip, build theo `config.h` của repository. Muốn đổi chân hoặc tuỳ chọn thì phải tự build.
+[Trang release](https://github.com/Ohminecraft/esp32-dsp-core/releases) có sẵn file cho cả hai chip. Chỉ cần nạp một file, chọn theo tên:
 
-Địa chỉ của bốn file nằm trong [bảng ở phần tiếng Anh](#flash-a-release), các lệnh ở mục [With esptool](#with-esptool) dùng được nguyên như vậy. Lưu ý:
+| File | Board | USB | Đo pin | WiFi | TFT |
+|---|---|---|---|---|---|
+| `esp32s3_full` | ESP32-S3 N16R8 | có | có | có | có |
+| `esp32s3_serial` | ESP32-S3 N16R8 | có | có | | |
+| `esp32_full` | ESP32, flash 4 MB | có | có | có | |
+| `esp32_serial` | ESP32, flash 4 MB | có | có | | |
 
-- Không trộn file của hai chip. Nạp nhầm thì board không khởi động, phải nạp lại cho đúng.
-- Cổng trên Windows là `COM3` hoặc tương tự (xem Device Manager), trên macOS là `/dev/cu.usbserial-xxxx` hoặc `/dev/cu.usbmodem-xxxx`.
+| Đuôi | Địa chỉ | Khi nào |
+|---|---|---|
+| `_install.bin` | `0x0` | lần đầu, và cho ESP32 đang chạy v1.5 trở về trước. WiFi và cài đặt hệ thống về mặc định. Preset còn nguyên, trừ ESP32 đang chạy v1.5 trở về trước |
+| `_update.bin` | `0x10000` | cập nhật cho thiết bị đã có firmware này. Mọi thứ còn nguyên |
+
+```bash
+pip install esptool
+
+# lần đầu
+esptool --chip esp32s3 --port COM3 --baud 460800 write-flash 0x0 esp32s3_full_install.bin
+
+# cập nhật
+esptool --chip esp32s3 --port COM3 --baud 460800 write-flash 0x10000 esp32s3_full_update.bin
+```
+
+- Với ESP32 thường, đổi thành `--chip esp32` và lấy file của nó.
+- Bản nào cũng kết nối app qua USB được. Ở bản `full`, WiFi ban đầu tắt: bật bằng `wifi on` trong tab CLI hoặc trong menu TFT.
+- Đo pin dùng INA226: SDA 41, SCL 42 trên ESP32-S3; SDA 21, SCL 19 trên ESP32. App hiện mức pin, không cần TFT.
+- **Đặt số cell trước**: gõ `set sys.batt_cells 3` trong tab CLI, thêm `sys.batt_mah` và `sys.batt_shunt`. Thiết bị mới mặc định là 5 cell. Dưới 3.6 V mỗi cell trong một phút thì thiết bị tắt.
+- Các bản này vẫn chạy khi không gắn TFT, encoder hay INA226.
+- Không nhầm chip và không nhầm địa chỉ. Nhầm thì board không khởi động, phải nạp lại cho đúng.
+- Chân và các tuỳ chọn khác theo repository. Muốn đổi thì phải [tự build](./firmware-development.md#tiếng-việt).
+- Cổng trên Windows là `COM3` hoặc tương tự (xem Device Manager), trên Linux là `/dev/ttyUSB0` hoặc `/dev/ttyACM0`, trên macOS là `/dev/cu.usbserial-xxxx` hoặc `/dev/cu.usbmodem-xxxx`.
 - Board không tự vào chế độ nạp: giữ **BOOT**, nhấn **EN/RST**, thả **BOOT**.
-- `erase_flash` xoá sạch flash, kể cả preset và cài đặt.
-- Nạp bằng trình duyệt: mở [esptool-js](https://espressif.github.io/esptool-js/) bằng Chrome hoặc Edge, đặt baud `460800`, **Connect**, thêm bốn file với địa chỉ trong bảng, **Program**, xong thì nhấn **EN/RST**.
+- `esptool --chip esp32s3 --port COM3 erase-flash` xoá sạch flash, kể cả preset.
+- Nạp bằng trình duyệt: mở [esptool-js](https://espressif.github.io/esptool-js/) bằng Chrome hoặc Edge, đặt baud `460800`, **Connect**, thêm file với địa chỉ trong bảng, **Program**, xong thì nhấn **EN/RST**.
 
 ### 7. Xử lý sự cố
 

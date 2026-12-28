@@ -41,6 +41,8 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char* key, const void* d, size_t n)
 }
 esp_err_t nvs_get_u8(nvs_handle_t h, const char* key, uint8_t* out) { size_t n = 1; return nvs_get_blob(h, key, out, &n); }
 esp_err_t nvs_set_u8(nvs_handle_t h, const char* key, uint8_t v) { return nvs_set_blob(h, key, &v, 1); }
+esp_err_t nvs_get_u32(nvs_handle_t h, const char* key, uint32_t* out) { size_t n = 4; return nvs_get_blob(h, key, out, &n); }
+esp_err_t nvs_set_u32(nvs_handle_t h, const char* key, uint32_t v) { return nvs_set_blob(h, key, &v, 4); }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char* key) { NVS_ONE_AT_A_TIME; return !valid(h) ? ESP_ERR_NVS_INVALID_HANDLE : g_nvs[g_open[h - 1]].erase(key) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND; }
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void nvs_close(nvs_handle_t) {}

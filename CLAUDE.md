@@ -31,7 +31,8 @@ cd dsp-control-app && npm install && npm start
 - `default_envs` is empty: always pass `-e`.
 - `scripts/build_webui.py` runs before the build and bundles `dsp-control-app/` into `include/embedded_ui.h`. Edit the UI source, never the generated header.
 - Flash firmware and update the app together when the protocol changes.
-- A push to `dev` or `release` on GitHub builds both environments and publishes a pre-release or release named after `FIRMWARE_VERSION` (`.github/workflows/build.yml`), with the switches that `config.h` has in that commit.
+- A push to `dev` or `release` on GitHub publishes a pre-release or release named after `FIRMWARE_VERSION` (`.github/workflows/build.yml`), built from the environments `esp32s3_full`, `esp32s3_serial`, `esp32_full`, `esp32_serial`. These define `RELEASE_BUILD`: WiFi, TFT, battery monitor (in all four) and builtin serial then come from `platformio.ini`; all other switches still from `config.h`.
+- Each variant is published as `_install.bin` (all in one, for 0x0) and `_update.bin` (firmware only, for 0x10000). `-t merged` (`scripts/merge_firmware.py`) makes the first one for any environment; flashing it empties `nvs`, the presets in `nvs2` stay.
 
 Feature switches in `config.h` / `-D`:
 
@@ -59,7 +60,11 @@ Algorithm switches kept for A/B: `BQ_USE_TDF2`, `DRC_LR2_FIX`, `DYNEQ_WARM_MODE`
 - `DSP_FRAME_SIZE` is set in `config.h`. The reference config had 256 (classic) / 512 (S3), but the user's S3 board logs show 256: check before computing a budget. At 96 kHz, 256 frames = 2.67 ms and 512 = 5.33 ms. That is the CPU budget, not end-to-end latency.
 - 8 DMA descriptors.
 - As a slave the I2S clock is always set up for 96 kHz (`clockSetupRate()`), whatever the real rate: the module clock must be at least 8 x the real BCLK, and the source changes rate 1.5-2 s before `AudioSync` reports it. With the setup following the rate, 48 -> 96 kHz ran at 4 x and distorted, in that direction only (fixed; the user confirmed it on the board on 2026-12-26).
-- `pin_config.h`: power latch, power button and mute output are -1 (none) on the classic ESP32, where 38 and 39 are inputs only and 8 belongs to the flash. AT commands use GPIO 16/17 there.
+- `pin_config.h`: on the classic ESP32 the power latch is GPIO 33 and the power button 27, and there is no mute output (-1): 38 and 39 are inputs only there and 8 belongs to the flash. AT commands use GPIO 16/17 there.
+- Power latch (`soft_latch.*`, 2026-12-28): the level of the latch pin is held (`gpio_hold_en`) through restarts. Off = pin low, brownout reset off, light sleep until the button; a mark in RTC memory keeps it off when it is reset meanwhile. On the user's board every switching off ended in brownout restarts: GPIO 39 (MTCK) has an internal pull-up during reset (datasheet), which switches the 2N3904 on again, and `setup()` used to set the pin low for a second. Times (system settings 11 to 13; 14 and 15 are the levels of the sounds; record `power` in namespace `sys`): `sys.power_on_ms` 1000, `sys.power_off_ms` 5000 (`SHUTDOWN_COUNTDOWN_MS`), `sys.auto_off_min` 30 (`AUTO_SHUTDOWN_TIMER_MS`), which uses the level detector of the mute (`SystemControl::autoOff()`): no clock, or nothing above `mute_db`. The press that switched the device on does not count for switching off (`SoftLatch::buttonDown()`). After a full loss of power only a pull-down at the base (4.7 k) keeps it off. Not tried with a real latch yet: the user's circuit is broken.
+- The user's Bluetooth module is a QCC3095 now (2026-12-28); the QCC5125 board is broken. The QCC3095 gives a clock all the time, also without a connection: 48 kHz at the start (`sys.first_clock` 2608 ms), 96 kHz with LDAC. The QCC5125 stopped its clock without a connection. So "no clock" never happens with the QCC3095, and only the level tells that nothing plays.
+- Sounds for switching on and off (2026-12-28; the user stored one on the board and hears it at power-on, the one for switching off is not tried): partition `spiffs` without a file system, two slots of 1 MB at 64 KB boundaries, 16-bit PCM 48 kHz up to 5 s, header written last. Mixed into the input of the DSP (`g_sounds.mix()`), so crossover and Limiter hold for them. Erasing and writing stop both cores: `writing()` keeps the output silent and pauses `AudioSync`, `service()` does one step per loop of the control task. They need a clock. On the user's board the first upload stood still (2026-12-28): the USB port (HWCDC) drops what its receive buffer does not hold, 256 bytes by default, and the app sends 2.3 KB ahead; now `UartProtocol::init()` sets 4096. Should a module without a clock at the start come back: first ask whether its firmware can give one all the time; else the ESP32 would have to drive BCK/WS itself, only after a check with the internal pull-ups and pull-downs that nobody else does, with series resistors in both wires (not done, needs the user's go).
+- Noise on the user's board right at power-on (2026-12-28), before the sound for switching on: the QCC3095 gave its clock before 1.1 s, and the data line to the DAC floated until `AudioIO::init()`, after the wait of 1 s in `setup()`. Most likely that is the cause, not confirmed. `AudioIO::quietLines()` pulls the data lines low at the start of `setup()`; before that only 10 k from DIN to GND helps.
 - Do not change clock topology, I2S role, pins or PCM conversion as a side effect of effect work.
 
 ## Source map
@@ -68,6 +73,7 @@ Algorithm switches kept for A/B: `BQ_USE_TDF2`, `DRC_LR2_FIX`, `DYNEQ_WARM_MODE`
 src/main.cpp                        tasks, reinit, shutdown, PERF log
 src/audio/audio_io.*                I2S, PCM conversion, TX-miss / RX-overflow counters
 src/audio/audio_sync.*              clock detection
+src/audio/sound_player.*            sounds for switching on and off: storing, playing, their commands
 src/effects/dsp_module.h            base class of every effect
 src/effects/dsp_pipeline.*          main chain, sub chain, enable masks, order, guard
 src/effects/dsp_split.*, dsp_split_cfg.h   dual-core split
@@ -79,6 +85,7 @@ src/control/param/param_controller.*  command dispatch, GET_ALL_STATE
 src/control/param/preset_manager.*  presets in NVS
 src/control/param/preset_v20.*      reads the preset slots of older firmware
 src/control/param/settings_manager.*  other stored settings, incl. WiFi on/off
+src/control/soft_latch.*            power latch and button, what switched the device off
 src/control/system_control.*, sys_cmd.h   auto mute, dual core, guard, WiFi settings (g_system)
 src/control/graph_control.*, graph_cmd.h, chain_cmd.h   commands for the effect graph and the chain order
 src/control/bt_at.*, log_stream.*   AT passthrough, log + CPU profile
@@ -86,10 +93,10 @@ src/control/display/  src/control/wifi/
 src/utils/audio_cmd_queue.h         Core 0 -> audio task command queue
 src/utils/crc16.h                   checksum of stored data
 unused/                             old experiments, not built
-test/host/run.sh                    host tests: graph compiler, blocks, graph switching, presets, commands from several tasks, both filter forms, Compander, Bass Enhancer, DC Blocker, ISF, Limiter, Delay, Crossover, Loudness, oversampling of the Exciter, CLI, the TFT menu on a fake TFT, the logic of the Schematic tab and its files against the firmware code (need node), CPU profile, mute logic, I2S clock setup and output fades, button of the encoder, WebSocket connection of the app; pipeline, protocol and old preset slots identical with v20. ONLY="cli swap" runs some of them, REF=<commit> compares with another version
+test/host/run.sh                    host tests: graph compiler, blocks, graph switching, presets, commands from several tasks, both filter forms, Compander, Bass Enhancer, DC Blocker, ISF, Limiter, Delay, Crossover, Loudness, oversampling of the Exciter, CLI, the TFT menu on a fake TFT, the logic of the Schematic tab and its files against the firmware code (need node), CPU profile, mute logic, power latch, sounds, I2S clock setup and output fades, button of the encoder, WebSocket connection of the app; pipeline, protocol and old preset slots identical with v20. ONLY="cli swap" runs some of them, REF=<commit> compares with another version
 ```
 
-App (`dsp-control-app/js/`): `app.js` (connection, WiFi, battery, presets), `protocol.js` (frames, IDs), `store.js` (connection state), `out-tabs.js` (tab bar), `schematic.js` (Schematic tab), `schem-core.js` (its decisions without a page: drawing, warnings, draft), `block-panels.js` (settings panel by block type), `stretch.js` (bars that make the panel and its graphs larger), `download.js` (a text as a file for the user), `block-model.js` (what the device reported, by block ID; also used by the CLI), `graph-core.js` (effect graph: names, transfer format, edits), `block-settings.js` (settings of a block as one object, and the frames that change them), `schem-file.js` (a drawing with its settings as text), `graph-transfer.js` (sends both until the device has them), `cli-core.js` (CLI language, tables of all parameters), `debug-log.js` (CLI tab UI and log), `eq-graph.js`, `eq-designer.js`, `drc-graph.js`, `comp-graph.js` (curve of the Compander).
+App (`dsp-control-app/js/`): `app.js` (connection, WiFi, battery, presets), `protocol.js` (frames, IDs), `store.js` (connection state), `out-tabs.js` (tab bar), `schematic.js` (Schematic tab), `schem-core.js` (its decisions without a page: drawing, warnings, draft), `block-panels.js` (settings panel by block type), `sound-file.js` (audio file of the user as 48 kHz PCM), `stretch.js` (bars that make the panel and its graphs larger), `download.js` (a text as a file for the user), `block-model.js` (what the device reported, by block ID; also used by the CLI), `graph-core.js` (effect graph: names, transfer format, edits), `block-settings.js` (settings of a block as one object, and the frames that change them), `schem-file.js` (a drawing with its settings as text), `graph-transfer.js` (sends both until the device has them), `cli-core.js` (CLI language, tables of all parameters), `debug-log.js` (CLI tab UI and log), `eq-graph.js`, `eq-designer.js`, `drc-graph.js`, `comp-graph.js` (curve of the Compander).
 
 ## Tasks
 
@@ -191,6 +198,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 | 62 | meter of a Bass Enhancer: `[level dB f32][boost dB f32]` |
 | 63 | meter of a Limiter: `[true peak that comes in dB f32][gain dB f32]` |
 | 64 | meter of a Loudness block: `[momentary][short-term][integrated]` LUFS and `[boost at 20 Hz dB]`, f32 each, -96 = nothing yet |
+| 65-67 | sounds for switching on and off: order, data, report (`sound_player.h`) |
 | FE / FF | ACK / error |
 
 - Numbers are little-endian. Set-param is `[param u8][value f32]`.
@@ -212,6 +220,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 - Slots of older firmware (keys `blob`, `sub`, `order`, `suborder`, `graph`) are converted when they are loaded, and replaced when the user saves over them. If both kinds are in a slot, older firmware saved it last, and that counts.
 - Not part of a preset: MM Param Gain, the mute of Pre Gain and Post Gain, the ISF override.
 - System settings: namespace `sys`, key `cfg`; only values the user set override the defaults. `rate_mute_ms` uses two former padding bytes, so v20 still reads the record. Current slot: `settings`. Menu volume and tone: `main_menu_param`, laid over the preset only in builds with a TFT.
+- Battery monitor: namespace `bat_cfg`. Its cells, capacity and shunt are system settings 8 to 10 (`sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt`), only there with an INA226; `setConfig()` hands them to the task that runs `update()`. CRITICAL (shutdown) needs `LIION_LOW_MS` = 60 s below 3.6 V per cell. Factory: 5 cells, so another pack has to be set within that minute. Why it was switched off, why it started and when the first clock came are the read-only keys 0x86 to 0x88 (`sys` in the CLI); the first is stored in namespace `latch` until the next start.
 - Flash writes stall both cores; keep them away from the audio path.
 
 ## App rules
@@ -235,7 +244,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 
 ### CLI tab
 
-`help [group]`, `get [group|path]`, `set <path> <value>`, `set <group|band> k=v ...`, `enable|disable <module>`, `save|load 1-5`, `graph [connect|cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> | name <block> [<text>] | apply | revert | factory]`, `atcmd <AT command>`, `sys [defaults]`, `wifi on|off [force]`, `reboot`, `log on|off`, `prof on|off`, `clear`.
+`help [group]`, `get [group|path]`, `set <path> <value>`, `set <group|band> k=v ...`, `enable|disable <module>`, `save|load 1-5`, `graph [connect|cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> | name <block> [<text>] | apply | revert | factory]`, `atcmd <AT command>`, `sound [startup|shutdown load|play|remove]`, `sys [defaults]`, `wifi on|off [force]`, `reboot`, `log on|off`, `prof on|off`, `clear`.
 
 - Every effect parameter must have a `set` command: when you add a parameter, add it to `cli-core.js`. Built-in and added blocks of one type share its table (`GROUPS`, `TYPE_GROUPS`); `test_cli_graph.mjs` sets everything that `help <group>` lists. The same tables say what a file holds: a value that the firmware keeps in steps needs `grid` (steps per unit) there.
 - `graph` edits are a draft in the CLI until `graph apply`; the device alone decides whether a graph is allowed. A wire to a mixer goes to its next free input or to `mix1.in2`, and `add ... before mix1.in2` puts a block into that branch. Sub source: `graph connect <block> mono`, stereo sub: `graph remove mono`.
@@ -245,7 +254,7 @@ Enable-mask bits are tied to module ID, never to chain position. Use `getEnableM
 - `graph add eq` takes a built-in EQ that is not in the graph, else a new block with the next name: `eq3`, `comp2`, `isf3`, `lreq2`, `gain1`... It starts switched off (`gain` on) and has a group of its own: `get eq3`, `set eq3.b1 type=hp freq=40 on`, `enable eq3`. `graph` also lists what each running block needs of one core.
 - `atcmd AT+VER` sends the text as typed plus CR LF to the Bluetooth module (needs `USING_AT_COMMAND_FOR_BT`). Every line the module sends, also unasked, is shown as `AT: <line>`.
 - One bad value refuses the whole line. Results are echoed from values read back from the device.
-- System settings (applied and stored at once, not in presets): `mute_source` off/clock/level, `mute_db`, `mute_ms`, `rate_mute_ms` (100-60000), `dualcore`, `guard`, `wifi`. In master mode `clock` means `level`. Defaults: clock, -70 dBFS, 3000 ms, 3000 ms, dual core on. `mute_source off` also switches off the mute on a rate change.
+- System settings (applied and stored at once, not in presets): `mute_source` off/clock/level, `mute_db`, `mute_ms`, `rate_mute_ms` (100-60000), `dualcore`, `guard`, `wifi`, with a power latch also `power_on_ms`, `power_off_ms`, `auto_off_min`, and with room for sounds `startup_db`, `shutdown_db`. In master mode `clock` means `level`. Defaults: clock, -70 dBFS, 3000 ms, 3000 ms, dual core on. `mute_source off` also switches off the mute on a rate change.
 
 ## Adding an effect or parameter
 

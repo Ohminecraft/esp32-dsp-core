@@ -11,17 +11,19 @@ const check = (ok, name, out) => { console.log(`${ok ? 'PASS' : 'FAIL'}  CLI: ${
 
 let hook = null;                // collects what is printed instead of `out`, also after the command has ended
 // `slow`: the answers come in portions of 10 frames, one every few ms
-function connect({ filter = () => true, timeoutMs = 2000, slow = false } = {}) {
-    const dev = spawn(process.argv[2]);
+function connect({ filter = () => true, timeoutMs = 2000, slow = false, args = [], pickSound, lose = () => false, port = null } = {}) {
+    const dev = spawn(process.argv[2], args);
     const out = [];
     const hex = (b) => Buffer.from(b).toString('hex');
     const write = (cmd, module, data = []) => dev.stdin.write(hex([cmd, module, ...data]) + '\n');
     const cli = createCli({
         print: (t) => (hook ?? out).push(t), connected: () => true, transport: () => 'serial', clear() {}, log() {}, profile() {},
         requestSync: () => write(CMD.GET_ALL_STATE, MODULE.SYSTEM),
-        savePreset: (i) => write(CMD.SAVE_PRESET, MODULE.SYSTEM, [i]), loadPreset: (i) => write(CMD.LOAD_PRESET, MODULE.SYSTEM, [i]),
+        pickSound, savePreset: (i) => write(CMD.SAVE_PRESET, MODULE.SYSTEM, [i]), loadPreset: (i) => write(CMD.LOAD_PRESET, MODULE.SYSTEM, [i]),
         send: async (f) => {
+            if (port) return port.send(Array.from(f), (b) => write(b[2], b[3], b.slice(6, -1)));
             const b = Array.from(f);
+            if (lose(b)) return;
             if (b[2] === CMD.SET_GRAPH) write(CMD.SET_PARAM, MODULE.PRE_GAIN, [0, 0, 0, 0, 0]);     // a slider at the same moment
             write(b[2], b[3], b.slice(6, -1));
         }
@@ -245,6 +247,65 @@ const noAdv = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] >=
 o = await noAdv.run('get dynbass', 'get dynbass.adv', 'get dynbass.adv.rms', 'set dynbass.adv.rms 30', 'set dynbass.adv factory');
 check(has(o, 'dynbass.cutoff = ') && o.filter(l => l.includes('adv')).length === 4 && o.slice(-4).every(l => l.startsWith('this firmware has no dynbass.adv')), 'hidden: older firmware has none', o);
 noAdv.close();
+
+const batt = connect({ args: ['battery'] });
+o = await batt.run('sys'); check(has(o, 'sys.batt_cells = 5', 'sys.batt_mah = 3000 mAh', 'sys.batt_shunt = 100 mOhm'), 'battery monitor: settings are shown', o);
+o = await batt.run('set sys.batt_cells 3', 'set sys batt_mah=2600 batt_shunt=10', 'sys');
+check(has(o, 'ok  sys.batt_cells = 3', 'ok  sys.batt_mah = 2600 mAh', 'ok  sys.batt_shunt = 10 mOhm') && !has(o, 'refused'), 'battery monitor: set and read back', o);
+o = await batt.run('set sys.batt_cells 7', 'get sys.batt_cells'); check(has(o, 'sys.batt_cells = 3') && !has(o, 'ok  '), 'battery monitor: 7 cells are refused', o);
+batt.close();
+const noBatt = connect({ args: ['system'] });
+o = await noBatt.run('sys'); check(has(o, 'sys.last_reset = brownout', 'sys.last_off = power button', 'sys.first_clock = 1800 ms after the start'), 'why it started, what switched it off, first clock', o);
+check(has(o, 'sys.power_on_ms = 1000 ms', 'sys.power_off_ms = 5000 ms', 'sys.auto_off_min = 30 min'), 'power button and automatic off are shown', o);
+o = await noBatt.run('set sys power_on_ms=0 power_off_ms=3000', 'set sys.auto_off_min 0');
+check(has(o, 'ok  sys.power_on_ms = 0 ms', 'ok  sys.power_off_ms = 3000 ms', 'ok  sys.auto_off_min = 0 min'), 'power button and automatic off are set', o);
+o = await noBatt.run('set sys.power_off_ms 500', 'set sys.auto_off_min 1441'); check(!has(o, 'ok  '), 'power: values outside the range are refused', o);
+o = await noBatt.run('set sys.batt_cells 3'); check(has(o, 'no battery monitor') && !has(o, 'ok  '), 'no battery monitor: said so', o);
+noBatt.close();
+
+// ── Sounds for switching on and off ──
+const pcm = (n, seed) => Int16Array.from({ length: n }, (_, i) => Math.round(9000 * Math.sin(i * seed) + 300 * Math.sin(i * i)));
+let chosen = { name: 'hello.wav', channels: 2, pcm: pcm(2 * 36000, 0.01), cut: false }, lost = 0, pieces = 0;
+const snd = connect({ args: ['system'], pickSound: async () => { if (chosen instanceof Error) throw chosen; return chosen; }, lose: (b) => b[2] === CMD.SOUND_DATA && ++pieces % 701 === 0 && ++lost > 0 });
+o = await snd.run('sound'); check(has(o, 'startup: none', 'shutdown: none'), 'sound: none at first', o);
+o = await snd.run('sound startup load', 'sound'); check(has(o, 'hello.wav', 'ok  startup: 0.75 s, stereo', 'startup: 0.75 s, stereo, -10 dB', 'shutdown: none') && lost >= 3, `sound: sent and stored, ${lost} lost pieces are sent again`, o);
+chosen = { name: 'bye.mp3', channels: 1, pcm: pcm(24000, 0.02), cut: true };
+o = await snd.run('sound shutdown load'); check(has(o, 'only the first 5 s', 'ok  shutdown: 0.5 s, mono'), 'sound: the other one', o);
+o = await snd.run('sound shutdown play', 'sound startup play'); check(o.filter(l => l.includes('playing')).length === 2, 'sound: play', o);
+o = await snd.run('set sys.startup_db -20', 'set sys shutdown_db=3', 'sound'); check(has(o, 'ok  sys.startup_db = -20 dB', 'startup: 0.75 s, stereo, -20 dB', 'shutdown: 0.5 s, mono, -10 dB'), 'sound: level', o);
+chosen = null; o = await snd.run('sound startup load', 'sound'); check(has(o, 'nothing was chosen', 'startup: 0.75 s'), 'sound: no file chosen', o);
+chosen = new Error('no sound'); o = await snd.run('sound startup load'); check(has(o, 'no sound') && !has(o, 'internal'), 'sound: a file that is none', o);
+o = await snd.run('sound startup remove', 'sound', 'sound startup play'); check(has(o, 'ok  startup: none', 'startup: none', 'there is no startup sound', 'shutdown: 0.5 s'), 'sound: remove', o);
+o = await snd.run('sound bla', 'sound startup bla'); check(o.length === 2 && o.every(l => l.startsWith('usage: sound')), 'sound: wrong words', o);
+check(snd.cli.complete('sound s').join() === 'startup,shutdown' && snd.cli.complete('sound startup l').join() === 'load', 'sound: completion', [snd.cli.complete('sound s').join()]);
+snd.close();
+
+// The USB port of the ESP32-S3: what does not fit into its buffer is gone, and the control task takes one frame after another
+function usbPort(size) {
+    const queue = [], p = { lost: 0, most: 0, stop: () => clearInterval(timer) };
+    let forward = null, frame = [];
+    const timer = setInterval(() => {
+        for (let k = 0; k < 8 && queue.length; k++) {
+            while (queue.length) {
+                frame.push(queue.shift());
+                if (frame[0] !== 0xAA || (frame.length === 2 && frame[1] !== 0x55)) { frame = []; continue; }
+                if (frame.length < 6 || frame.length < 7 + frame[4]) continue;
+                const whole = frame; frame = [];
+                if (whole.slice(2, -1).reduce((c, x) => c ^ x, 0) === whole[whole.length - 1]) { forward(whole); break; }
+            }
+        }
+    }, 1);
+    p.send = async (bytes, write) => { forward = write; for (const b of bytes) if (queue.length < size) queue.push(b); else p.lost++; p.most = Math.max(p.most, queue.length); };
+    return p;
+}
+chosen = { name: 'usb.wav', channels: 2, pcm: pcm(2 * 24000, 0.01), cut: false };
+for (const size of [4096, 256]) {
+    const port = usbPort(size), dev = connect({ args: ['system'], pickSound: async () => chosen, port }), from = Date.now();
+    o = await Promise.race([dev.run('sound startup load'), new Promise(r => setTimeout(() => r(['still sending']), 8000))]);
+    check(size === 256 ? has(o, 'loses parts of the sound') : has(o, '10 %', '90 %', 'ok  startup: 0.5 s, stereo') && !port.lost, `sound: through a USB port with a buffer of ${size} bytes (${Date.now() - from} ms, ${port.lost} lost, ${port.most} at most)`, o);
+    port.stop(); dev.close();
+}
+const bare = connect(); o = await bare.run('sound'); bare.close(); check(has(o, 'cannot store sounds'), 'sound: a device without room for them', o);
 
 const old = connect({ filter: (f) => f.cmd !== CMD.REPORT_GRAPH });
 o = await old.run('graph', 'get eq1'); check(has(o, 'no effect graph', 'Parametric EQ 1'), 'older firmware: graph refused, the rest works', o);

@@ -11,6 +11,7 @@
  *   enable|disable <module>            save <1-5>   load <1-5>
  *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> |
  *          name <block> [<text>] | apply | revert | factory]
+ *   sound [startup|shutdown load|play|remove]
  *   atcmd <AT command>                 sys   wifi on|off   reboot   help [<group>|set]   log on|off   prof on|off   clear
  */
 
@@ -25,8 +26,11 @@ import { blockModel } from './block-model.js';
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
 const cliModule = (() => {
-const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, REBOOT: 0x70, DEFAULTS: 0x71,
-              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85 };
+const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, REBOOT: 0x70, DEFAULTS: 0x71,
+              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88 };
+const RESET_REASONS = ['unknown', 'power on', 'reset pin', 'restart by the firmware', 'crash', 'interrupt watchdog', 'task watchdog', 'watchdog', 'deep sleep', 'brownout', 'SDIO', 'USB', 'JTAG',
+                       'eFuse error', 'power glitch', 'CPU lockup'];
+const OFF_REASONS = ['not by the firmware', 'power button', 'no input clock', 'battery empty', 'no music'];
 
 const EQ_TYPE_NAMES = ['pk', 'ls', 'hs', 'lp', 'hp', 'bp', 'notch', 'lp1', 'hp1'];
 const NUM_BANDS = 10, NUM_PRESETS = 10;
@@ -160,7 +164,15 @@ const SYS_PARAMS = {
     rate_mute_ms: { ...int(100, 60000, 'ms'), key: SYS.RATE_MUTE_MS },
     dualcore:    { ...flag(), key: SYS.DUAL },
     guard:       { ...flag(), key: SYS.GUARD },
-    wifi:        { ...flag(), key: SYS.WIFI }
+    wifi:        { ...flag(), key: SYS.WIFI },
+    batt_cells:  { ...int(1, 6, ''), key: SYS.BATT_CELLS },          // only there with a battery monitor
+    batt_mah:    { ...int(100, 20000, 'mAh'), key: SYS.BATT_MAH },
+    batt_shunt:  { ...int(1, 1000, 'mOhm'), key: SYS.BATT_SHUNT },
+    power_on_ms:  { ...int(0, 10000, 'ms'), key: SYS.POWER_ON_MS },     // only there with a power latch
+    power_off_ms: { ...int(1000, 20000, 'ms'), key: SYS.POWER_OFF_MS },
+    auto_off_min: { ...int(0, 1440, 'min'), key: SYS.AUTO_OFF_MIN },
+    startup_db:   { ...int(-60, 0, 'dB'), key: SYS.STARTUP_DB },        // only there if the device can store sounds
+    shutdown_db:  { ...int(-60, 0, 'dB'), key: SYS.SHUTDOWN_DB }
 };
 
 // ─── Groups ──────────────────────────────────────────────────────────────────
@@ -317,6 +329,7 @@ const DUMP_FRAMES = new Set([CMD.SET_PARAM, CMD.SET_EQ_BAND, CMD.SET_DYNEQ_LOW_B
  * @param io.requestSync()          send GET_ALL_STATE
  * @param io.loadPreset(i) / savePreset(i)      0-based, keep the app's preset buttons in step
  * @param io.isfOverrides          { module ID: dB } of the ISFs that have one; the device does not report it
+ * @param io.pickSound()          the user chooses an audio file, see sound-file.js
  * @param io.log(on) / profile(on) / clear()
  */
 function createCli(io, opts = {}) {
@@ -327,6 +340,8 @@ function createCli(io, opts = {}) {
     let lastDump = 0;           // when the last frame of a state dump came
     let queue = Promise.resolve();
     let pendingOv = {};         // ISF override given on the line being planned, by module ID
+    let soundNews = null;       // a sound is being sent or stored: called with every SOUND_REPORT about that
+    let soundGot = 0;           // bytes of it that the device has
     const overrides = io.isfOverrides ?? {};
     let draft = null;           // edited graph that is not applied yet: { graph, base = the device's graph it started from }
 
@@ -336,6 +351,7 @@ function createCli(io, opts = {}) {
         blockModel.update(model, frame);
         if (DUMP_FRAMES.has(frame.cmd)) lastDump = Date.now();
         if (frame.cmd === CMD.BT_AT_RX && frame.data[0] === 0) onAtBytes(frame.data.slice(1));
+        if (frame.cmd === CMD.SOUND_REPORT) onSoundReport(frame.data);
         if (frame.cmd === CMD.REPORT_BT_AT) at.asked?.(frame.data[0] === 1);
         if (frame.cmd === CMD.REPORT_GRAPH && model.graph)
             for (const id in overrides) if (!model.graph.nodes.some(n => n.id === Number(id) && n.kind === TYPE.ISF)) delete overrides[id];
@@ -565,6 +581,10 @@ function createCli(io, opts = {}) {
         print(`sys.muted = ${s[SYS.MUTED] ? 'yes' : 'no'}`, 'cli-dim');
         print(`sys.input_level = ${level <= -139 ? 'silent / not measured yet' : fmtNum(level) + ' dBFS'}`, 'cli-dim');
         print(`sys.master_mode = ${s[SYS.MASTER] ? 'yes' : 'no'}`, 'cli-dim');
+        if (s[SYS.RESET_REASON] === undefined) return;      // older firmware
+        print(`sys.last_reset = ${RESET_REASONS[s[SYS.RESET_REASON]] || s[SYS.RESET_REASON]}`, 'cli-dim');
+        print(`sys.last_off = ${OFF_REASONS[s[SYS.LAST_OFF]] || s[SYS.LAST_OFF]}`, 'cli-dim');
+        print(`sys.first_clock = ${s[SYS.FIRST_CLOCK] < 0 ? 'none yet' : fmtNum(s[SYS.FIRST_CLOCK]) + ' ms after the start'}`, 'cli-dim');
     }
 
     /** Split "sub.eq.b3.freq" into the group and the rest. */
@@ -727,7 +747,7 @@ function createCli(io, opts = {}) {
                 sysAvailable();
                 const spec = SYS_PARAMS[rest[0]];
                 if (!spec || rest.length !== 1) fail(`unknown setting ${path} (${Object.keys(SYS_PARAMS).join(', ')})`);
-                if (model.sys[spec.key] === undefined) fail(`this firmware has no ${path} (update the firmware)`);
+                if (model.sys[spec.key] === undefined) fail(/^batt_/.test(rest[0]) ? `${path}: no battery monitor (INA226) found on this device` : /^(power|auto)_/.test(rest[0]) ? `this firmware has no ${path} (needs a power latch and new firmware)` : /^(startup|shutdown)_/.test(rest[0]) ? `${path}: this device cannot store sounds` : `this firmware has no ${path} (update the firmware)`);
                 const v = parseValue(spec, value, path);
                 if (spec.key === SYS.WIFI && !model.sys[SYS.WIFI_AVAIL]) fail('this firmware is ONLY_SERIAL: no WiFi');
                 if (spec.key === SYS.DUAL && !model.sys[SYS.DUAL_AVAIL]) fail('dual core is not available in this firmware');
@@ -1100,6 +1120,100 @@ function createCli(io, opts = {}) {
         if (!reply) print('no answer from the Bluetooth module', 'cli-dim');
     }
 
+    // ── Sounds for switching on and off ────────────────────────────────────
+
+    const SOUNDS = ['startup', 'shutdown'], SOUND_USAGE = 'usage: sound startup|shutdown load | play | remove';
+    const SOUND_PIECE = 60, SOUND_REPORT = 16 * SOUND_PIECE, SOUND_AHEAD = 2 * SOUND_REPORT;   // the device reports every 16 pieces
+    const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+    const soundFrame = (op, slot, rest = []) => buildFrame(CMD.SOUND, MODULE.SYSTEM, [op, slot, ...rest]);
+
+    function onSoundReport(d) {
+        const number = () => (d[d.length - 4] | d[d.length - 3] << 8 | d[d.length - 2] << 16 | d[d.length - 1] << 24) >>> 0;
+        if (d[0] === 0) (model.sounds ||= [])[d[1]] = { channels: d[2], frames: number() };
+        else if (d[0] === 1) { soundGot = number(); soundNews?.({}); }
+        else if (d[0] === 2) soundNews?.({ result: d[1] });
+    }
+
+    /** Resolves with the next report about a transfer, or when none comes. */
+    const nextSoundNews = (ms) => new Promise((resolve) => {
+        const t = setTimeout(() => { soundNews = null; resolve(); }, ms);
+        soundNews = () => { clearTimeout(t); soundNews = null; resolve(); };
+    });
+
+    const soundText = (s) => !s?.frames ? 'none' : `${fmtNum(s.frames / 48000)} s, ${s.channels === 2 ? 'stereo' : 'mono'}`;
+
+    function crc32(bytes) {
+        let crc = ~0;
+        for (const b of bytes) { crc ^= b; for (let k = 0; k < 8; k++) crc = crc >>> 1 ^ (crc & 1 ? 0xEDB88320 : 0); }
+        return ~crc >>> 0;
+    }
+
+    async function soundOrder(frame, refused) {
+        const r = await sendAndWait([frame]);
+        if (!r.length) fail('no answer from the device');
+        if (r[0].code !== 0) fail(refused);
+    }
+
+    /** Waits until the device has stored or removed something. */
+    async function soundStored(frame) {
+        let result = null;
+        const wait = new Promise((resolve) => {
+            const t = setTimeout(resolve, 30000);
+            soundNews = (n) => { if (n.result === undefined) return; result = n.result; clearTimeout(t); resolve(); };
+        });
+        try { await soundOrder(frame, 'the device refused that'); await wait; } finally { soundNews = null; }
+        if (result !== 0) fail(result === null ? 'the device did not finish it' : result === 1 ? 'the sound arrived damaged, try again' : 'the flash of the device could not be written');
+    }
+
+    async function sendSound(slot, sound) {
+        const { pcm, channels } = sound, bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), total = bytes.length;
+        await soundOrder(soundFrame(1, slot, [channels, ...u32(pcm.length / channels)]), 'the device has no memory for this sound');
+        let got = 0, pos = 0, losses = 0, told = 0;
+        soundGot = 0;
+        while (got < total) {
+            for (; pos < Math.min(total, got + SOUND_AHEAD); pos += SOUND_PIECE)
+                await io.send(buildFrame(CMD.SOUND_DATA, MODULE.SYSTEM, [...u32(pos), ...bytes.subarray(pos, pos + SOUND_PIECE)]));
+            if (soundGot <= got) await nextSoundNews(1000);
+            if (!io.connected()) fail('connection lost');
+            const lost = soundGot <= got || (soundGot % SOUND_REPORT && soundGot < total);   // silence, or the report of a gap
+            got = soundGot;
+            if (lost) {
+                if (++losses > 5 + got / 10000) fail('the device loses parts of the sound, does its firmware belong to this app?');
+                pos = got;                                              // again from there
+            }
+            if (got * 10 / total >= told + 1 && got < total) { told = Math.floor(got * 10 / total); print(`${told * 10} %`, 'cli-dim'); }
+        }
+        print('storing it, the music stops for a few seconds...', 'cli-dim');
+        await soundStored(soundFrame(2, slot, u32(crc32(bytes))));
+    }
+
+    async function soundCommand(args) {
+        const slot = SOUNDS.indexOf((args[0] || '').toLowerCase()), what = (args[1] || '').toLowerCase();
+        if (args.length && (slot < 0 || args.length !== 2 || !['load', 'play', 'remove'].includes(what))) fail(SOUND_USAGE);
+        await refreshed();
+        if (!model.sounds) fail('this device cannot store sounds (needs an ESP32-S3 with 16 MB and new firmware)');
+        const name = SOUNDS[slot];
+        if (!args.length) {
+            SOUNDS.forEach((n, i) => print(`${n}: ${soundText(model.sounds[i])}${model.sounds[i]?.frames ? `, ${fmtNum(model.sys[i ? SYS.SHUTDOWN_DB : SYS.STARTUP_DB])} dB` : ''}`));
+            return print(SOUND_USAGE.replace('usage: ', '') + '      set sys.startup_db <dB>', 'cli-dim');
+        }
+        if (what !== 'load' && !model.sounds[slot]?.frames) fail(`there is no ${name} sound`);
+        if (what === 'play') {
+            await soundOrder(soundFrame(3, slot), 'the device cannot play it now');
+            return print(`playing the ${name} sound (only heard while there is an input clock)`, 'cli-ok');
+        }
+        if (what === 'load') {
+            let sound;
+            try { sound = await io.pickSound(); } catch (e) { fail(e.message); }
+            if (!sound) return print('nothing was chosen', 'cli-dim');
+            if (!sound.pcm.length) fail(`${sound.name} is empty`);
+            print(`${sound.name}: ${Math.round(sound.pcm.length * 2 / 1024)} KB to send${sound.cut ? ', only the first 5 s' : ''}`);
+            await sendSound(slot, sound);
+        } else await soundStored(soundFrame(4, slot));
+        await refreshed();
+        print(`ok  ${name}: ${soundText(model.sounds?.[slot])}`, 'cli-ok');
+    }
+
     const HELP = [
         'get                               list the groups',
         'get <group|path>                  show values        e.g. get comp    get eq1.b3    get sys',
@@ -1116,6 +1230,7 @@ function createCli(io, opts = {}) {
         'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
         'wifi on|off      sys defaults      reboot',
+        'sound                             sounds for switching on and off    sound startup|shutdown load | play | remove    set sys.startup_db -10',
         'atcmd <AT command>                send it to the Bluetooth module; what comes back is shown as  AT: ...',
         'log on|off       prof on|off       clear',
         'help <group>                      parameters and ranges of a group'
@@ -1207,7 +1322,7 @@ function createCli(io, opts = {}) {
                 if (args[0] === 'defaults') {
                     await refreshed(); sysAvailable();
                     await commit([buildFrame(CMD.SYS_SET, MODULE.SYSTEM, [SYS.DEFAULTS, ...floatToLE(0)])]);
-                    print('mute, dual core and output guard are back to the config.h defaults', 'cli-ok');
+                    print('mute, dual core, output guard, power button, automatic off and the level of the sounds are back to the config.h defaults', 'cli-ok');
                     return showSys();
                 }
                 if (args.length) return setCommand([`sys.${args[0]}`, ...args.slice(1)]);
@@ -1234,6 +1349,8 @@ function createCli(io, opts = {}) {
             }
             case 'graph':
                 return graphCommand(args);
+            case 'sound':
+                return soundCommand(args);
             case 'atcmd':                                       // as it was typed: capitals and spaces count
                 return atCommand(line.trim().slice(word.length).trim());
             default:
@@ -1255,8 +1372,9 @@ function createCli(io, opts = {}) {
         const words = text.split(/\s+/);
         const last = words[words.length - 1].toLowerCase();
         let list;
-        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'graph', 'atcmd', 'sys', 'wifi', 'reboot', 'log', 'prof', 'help', 'clear'];
+        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'graph', 'atcmd', 'sys', 'sound', 'wifi', 'reboot', 'log', 'prof', 'help', 'clear'];
         else if (words[0].toLowerCase() === 'atcmd') list = [];
+        else if (words[0].toLowerCase() === 'sound') list = words.length === 2 ? SOUNDS : words.length === 3 ? ['load', 'play', 'remove'] : [];
         else if (words[0].toLowerCase() === 'graph') {
             const g = draft ? draft.graph : model.graph;
             if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'name', 'apply', 'revert', 'factory'];

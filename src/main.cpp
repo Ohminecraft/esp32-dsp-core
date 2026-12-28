@@ -20,12 +20,14 @@
 
 #include "audio/audio_io.h"
 #include "audio/audio_sync.h"
+#include "audio/sound_player.h"
 #include "effects/dsp_pipeline.h"
 #include "effects/dsp_split.h"
 #include "control/uart_protocol.h"
 #include "control/bt_at.h"
 #include "control/log_stream.h"
 #include "control/system_control.h"
+#include "control/soft_latch.h"
 #include "control/param/param_controller.h"
 #include "control/param/preset_manager.h"
 #include "control/param/settings_manager.h"
@@ -96,42 +98,15 @@ static volatile uint32_t g_maxFrameUs  = 0;
 volatile bool g_usingWifi = true;
 
 // Shutdown Mechanism
-#include "esp_timer.h"
-
-static esp_timer_handle_t   g_autoShutdownTimerHandle = NULL;
 volatile bool               g_shutdownButtonIsHolding = false;
 volatile uint32_t           g_shutdownCountdown = 0;
 volatile bool               g_softLatchPinIsAvailable = (POWER_PIN_OUT != -1 && POWER_PIN_OFF != -1);
 
 volatile bool     g_userShutdownRequest = false;
 volatile bool     g_timerShutdownTriggered = false;
-
-static void autoShutdownTimerCallback(void* arg) {
-    LOG_INFO("SYS", "Auto shutdown timer expired (no clock). Initiating shutdown...");
-    #ifndef USING_DISPLAY
-    g_userShutdownRequest = true;
-    #else
-    g_timerShutdownTriggered = true;
-    #endif
-}
-
-static void startAutoShutdownTimer() {
-    if (g_autoShutdownTimerHandle && !esp_timer_is_active(g_autoShutdownTimerHandle) && g_softLatchPinIsAvailable) {
-        esp_timer_start_once(g_autoShutdownTimerHandle, (uint64_t)AUTO_SHUTDOWN_TIMER_MS * 1000ULL);
-        LOG_INFO("SYS", "Auto shutdown timer started (%lu ms)", (unsigned long)AUTO_SHUTDOWN_TIMER_MS);
-    } else if (!g_softLatchPinIsAvailable) {
-        LOG_WARN("SYS", "Auto shutdown timer not started: soft latch pins not available");
-    }
-}
-
-static void stopAutoShutdownTimer() {
-    if (g_autoShutdownTimerHandle && esp_timer_is_active(g_autoShutdownTimerHandle) && g_softLatchPinIsAvailable) {
-        esp_timer_stop(g_autoShutdownTimerHandle);
-        LOG_INFO("SYS", "Auto shutdown timer stopped (clock restored)");
-    } else if (!g_softLatchPinIsAvailable) {
-        LOG_WARN("SYS", "Auto shutdown timer not stopped: soft latch pins not available");
-    }
-}
+static bool       g_startupSound = false;                   // switched on, and the sound for it was not played yet
+static constexpr uint32_t STARTUP_SOUND_MS = 10000;
+volatile uint8_t  g_offReason = SoftLatch::OFF_BUTTON;      // SoftLatch::OffReason
 
 // ============================================================================
 // Pipeline Reinit — called from AudioSync callback (sync task context, Core 0)
@@ -151,6 +126,7 @@ static void parkAudioTask() {
 static void reinitPipeline(uint32_t newRateHz) {
     while (g_inNvsSaving) vTaskDelay(1);    // a preset is being saved: wait, a new rate is reported only once
     parkAudioTask();                // fades out first, so the mute pin does not cut into the signal
+    g_sounds.abort();
     g_system.setClock(false);       // muted (if enabled) while the audio is stopped
     g_system.updateMute();
 
@@ -170,13 +146,14 @@ static void reinitPipeline(uint32_t newRateHz) {
     if (newRateHz > 0) {
         g_pipelineReady = true;
         g_isclockabsent = false;
-        stopAutoShutdownTimer();
         if (rateChanged) g_system.rateChanged();        // before setClock(): the pin must not open in between
         g_system.setClock(true);
+        // The first clock. If it comes late, with the first connection perhaps, nobody expects the sound any more
+        if (g_startupSound && millis() < STARTUP_SOUND_MS) g_sounds.play(SOUND_STARTUP);
+        g_startupSound = false;
         LOG_INFO("SYNC", "Pipeline reinit done: %lu Hz", (unsigned long)newRateHz);
     } else {
         g_isclockabsent = true;
-        startAutoShutdownTimer();
         // audioTask stays parked (g_pipelineReady == false)
         LOG_INFO("SYNC", "Pipeline stopped: clock absent");
     }
@@ -241,7 +218,7 @@ void IRAM_ATTR audioTask(void* param) {
         // lock, so the caller of parkAudioTask() may reconfigure.
         const bool ready = g_pipelineReady;
         const bool graphBusy = g_pipeline.graphBusy();   // another effect graph: switched while the output is silent
-        g_audioIO.setOutputOn(ready && !g_system.holding() && !graphBusy, graphBusy);
+        g_audioIO.setOutputOn(ready && !g_system.holding() && !graphBusy && !g_sounds.writing(), graphBusy);
         if (!ready && g_audioIO.outputDrained()) {
             g_audioIO.holdTx();                      // stopped on purpose: missed blocks are not counted
 #if DSP_DUAL_CORE
@@ -269,6 +246,7 @@ void IRAM_ATTR audioTask(void* param) {
             sampleReadSize = g_audioIO.readFrame(in, DSP_FRAME_SIZE);
             watchClockGap(sampleReadSize);
             if (sampleReadSize == 0) continue;
+            g_sounds.mix(in, sampleReadSize, g_currentSampleRate);
             g_system.feedLevel(in, sampleReadSize * DSP_NUM_CHANNELS);
 
             const DspSplit::Out out = g_split.process(sampleReadSize);
@@ -288,6 +266,7 @@ void IRAM_ATTR audioTask(void* param) {
         sampleReadSize = g_audioIO.readFrame(g_audioBuf, DSP_FRAME_SIZE);
         watchClockGap(sampleReadSize);
         if (sampleReadSize == 0) continue; // Read timeout or error — skip processing and try again
+        g_sounds.mix(g_audioBuf, sampleReadSize, g_currentSampleRate);
         g_system.feedLevel(g_audioBuf, sampleReadSize * DSP_NUM_CHANNELS);
 
         // 2. DSP pipeline
@@ -336,16 +315,27 @@ void IRAM_ATTR controlTask(void* param) {
             delay(200);
             ESP.restart();
         }
+        if (g_softLatchPinIsAvailable && !g_userShutdownRequest && !g_timerShutdownTriggered) {
+            if (const uint8_t why = g_system.autoOff()) {
+                LOG_INFO("SYS", "No %s for the time set. Initiating shutdown...", why == SoftLatch::OFF_NO_CLOCK ? "clock" : "music");
+                g_offReason = why;
+                #ifndef USING_DISPLAY
+                g_userShutdownRequest = true;
+                #else
+                g_timerShutdownTriggered = true;
+                #endif
+            }
+        }
         #ifndef USING_DISPLAY
-        // 1. Long press detection for hard shutdown (5s)
+        // 1. Long press detection for hard shutdown
         if (g_softLatchPinIsAvailable) {
-            bool btnIsPressed = (digitalRead(POWER_PIN_OFF) == LOW); // LOW = pressed
+            bool btnIsPressed = SoftLatch::buttonDown();
 
             if (btnIsPressed) {
                 if (!g_shutdownButtonIsHolding) {
                     g_shutdownButtonIsHolding = true;
                     g_shutdownCountdown = millis();
-                } else if (millis() - g_shutdownCountdown >= 5000) {
+                } else if (millis() - g_shutdownCountdown >= g_system.powerOffMs()) {
                     g_userShutdownRequest = true;
                 }
             } else {
@@ -443,6 +433,10 @@ void IRAM_ATTR controlTask(void* param) {
         #ifdef USING_AT_COMMAND_FOR_BT
         BtAt::poll(g_uart);           // BT module -> CLI of the app
         #endif
+        g_sounds.setLevel(SOUND_STARTUP, g_system.startupDb());
+        g_sounds.setLevel(SOUND_SHUTDOWN, g_system.shutdownDb());
+        g_audioSync.pause(g_sounds.writing());
+        g_sounds.service(!g_pipelineReady || g_audioIO.outputDrained(), g_uart);     // stores a new sound while the output is silent
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
         {   // blocks that were removed from the graph: delete them once the audio task has let go of them
             std::unique_lock<std::recursive_mutex> lock(g_pipeline.graphLock(), std::try_to_lock);
@@ -488,6 +482,11 @@ void IRAM_ATTR controlTask(void* param) {
         }
 
         if (g_userShutdownRequest) {
+            if (g_offReason != SoftLatch::OFF_BATTERY && g_pipelineReady && g_sounds.play(SOUND_SHUTDOWN, true)) {
+                const uint32_t from = millis();
+                while (g_sounds.playing() && g_pipelineReady && millis() - from < 7000) { g_system.updateMute(); vTaskDelay(1); }
+                delay(150);             // what is still in the effects and in the DMA buffers
+            }
             g_system.shutdownMute();
             LOG_INFO("SYS", "Initiating shutdown sequence...");
             parkAudioTask();   // never delete it while it holds an I2S driver semaphore
@@ -498,7 +497,7 @@ void IRAM_ATTR controlTask(void* param) {
             LOG_INFO("SYS", "Audio synchronization stopped.");
             //g_audioIO.deinit(); // Some bug sometimes cause can't deinit ifself -> frozen here -> can't shutdown
             //LOG_INFO("SYS", "Audio interfaces deinitialized.");
-            if (!g_usingWifi) {
+            if (g_usingWifi) {
                 WiFi.status() == WL_CONNECTED ? WiFi.disconnect(true) : WiFi.softAPdisconnect(true);
                 WiFi.mode(WIFI_OFF);
                 LOG_INFO("SYS", "WiFi Transceiver turned OFF.");
@@ -509,10 +508,7 @@ void IRAM_ATTR controlTask(void* param) {
             LOG_INFO("SYS", "Status LED turned off.");
             delay(300);
             LOG_INFO("SYS", "System halted.");
-            if (g_softLatchPinIsAvailable) {             
-                pinMode(POWER_PIN_OUT, OUTPUT);
-                digitalWrite(POWER_PIN_OUT, LOW); // Shutdown system
-            }
+            if (g_softLatchPinIsAvailable) SoftLatch::off((SoftLatch::OffReason)g_offReason);
             vTaskDelete(NULL); // Ensure task is deleted preventing auto restart
         }
 
@@ -640,22 +636,13 @@ void IRAM_ATTR displayTask(void* param) {
 
 void setup() {
     g_system.muteEarly();           // amplifier muted from the first moment
+    AudioIO::quietLines();          // before the waiting below: the source may give a clock already
+    SoftLatch::begin(g_system.readPowerOnMs());             // holds the power on, or goes back to sleep if the device was switched off
+    g_system.setStartInfo((uint8_t)esp_reset_reason(), SoftLatch::lastOff());
+    g_startupSound = esp_reset_reason() == ESP_RST_POWERON || SoftLatch::lastOff() != SoftLatch::OFF_NONE;      // not after a restart
     if (g_softLatchPinIsAvailable) {
-        pinMode(POWER_PIN_OUT, OUTPUT);
-        pinMode(POWER_PIN_OFF, INPUT_PULLUP);
         g_statusLED.off();
-
-        digitalWrite(POWER_PIN_OUT, LOW);
-        vTaskDelay(pdMS_TO_TICKS(1000)); // Allow time for power to stabilize before initializing components
-    }
-
-    esp_timer_create_args_t shutdown_timer_args = {
-        .callback = &autoShutdownTimerCallback,
-        .arg = NULL,
-        .name = "auto_shutdown"
-    };
-    if (g_softLatchPinIsAvailable) {
-        esp_timer_create(&shutdown_timer_args, &g_autoShutdownTimerHandle);
+        if (millis() < 1000) vTaskDelay(pdMS_TO_TICKS(1000 - millis())); // Allow time for power to stabilize before initializing components
     }
 
     DBG_INIT(115200);
@@ -692,6 +679,10 @@ void setup() {
     
     g_paramCtrl.init(&g_pipeline, &g_uart, &g_presetMgr, NULL);
     g_paramCtrl.setAudioQueue(&g_audioCmdQ);
+    if (g_sounds.begin()) {
+        g_paramCtrl.setSounds(&g_sounds);
+        g_system.setSoundsAvailable();
+    }
     g_presetMgr.setAudioQueue(&g_audioCmdQ);
 
     #ifdef ONLY_SERIAL
@@ -723,7 +714,7 @@ void setup() {
         g_battery.begin(BATT_SDA, BATT_SCL);
         g_paramCtrl.setBatteryMonitor(&g_battery);
         #ifndef USING_DISPLAY // display task will handle onCritical callback if USING_DISPLAY is defined
-        g_battery.onCritical([]{ g_userShutdownRequest = true; });
+        g_battery.onCritical([]{ g_offReason = SoftLatch::OFF_BATTERY; g_userShutdownRequest = true; });
         #endif
     #endif
 
@@ -808,9 +799,6 @@ void setup() {
         &g_controlTaskHandle,
         CONTROL_TASK_CORE
     );
-
-    // 9. Set POWER_PIN_OUT to high 
-    if (g_softLatchPinIsAvailable) digitalWrite(POWER_PIN_OUT, HIGH);
 
     LOG_INFO("INIT", "System Ready, CPU: %lu MHz, Free Heap: %lu bytes",
              (unsigned long)ESP.getCpuFreqMHz(), (unsigned long)ESP.getFreeHeap());

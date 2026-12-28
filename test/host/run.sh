@@ -81,6 +81,11 @@ wanted audio_io && job link new_sub audio_io_mono -DSUB_OUT_CHANNELS=1 $fake tes
 wanted swap     && job link new_sub swap_mono -DSUB_OUT_CHANNELS=1 test_swap.cpp "$fw/audio/audio_io.cpp" "$fw/effects/dsp_pipeline.cpp" $(effects new_sub | grep -v dsp_pipeline)
 wanted system   && job link new_sub system $fake test_system.cpp "$fw/control/system_control.cpp"
 wanted encoder  && job link new_sub encoder $fake test_encoder.cpp "$fw/control/display/encoder.cpp"
+# shellcheck disable=SC2046
+wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" $(effects new_sub)
+wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
+# shellcheck disable=SC2046
+wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
 for v in sub nosub; do
     n=new_$v
     # shellcheck disable=SC2046
@@ -101,7 +106,7 @@ for v in sub nosub; do
     }
 done
 # shellcheck disable=SC2046
-{ wanted cli || wanted schematic || wanted schem_file; } && job link new_sub device cli_device.cpp $(control new_sub) $(effects new_sub)
+{ wanted cli || wanted schematic || wanted schem_file; } && job link new_sub device -DREAL_SOUNDS cli_device.cpp "$fw/audio/sound_player.cpp" "$fw/control/display/battery_monitor.cpp" $(control new_sub) $(effects new_sub)
 wait
 [ -f "$B/failed" ] && { echo "FAIL  build"; exit 1; }
 
@@ -136,7 +141,7 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder battery latch sound; do wanted $t && start $t "$B/$t.exe"; done
 wanted loudness && for p in use 44100 48000 96000; do start loudness_$p "$B/loudness.exe" $p; done
 for t in audio_io swap; do wanted $t && start ${t}_mono "$B/${t}_mono.exe"; done      # sub output with one channel (classic ESP32)
 for v in sub nosub; do

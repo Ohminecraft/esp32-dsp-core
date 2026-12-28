@@ -1,0 +1,105 @@
+/**
+ * @file sound_player.h
+ * @brief The user's own sounds for switching on and off: stored in the partition "spiffs", played into the input of the DSP.
+ *
+ * They go through the effects like music, so a crossover and a Limiter hold for them as well.
+ *
+ * Stored: 16-bit PCM at 48 kHz, one or two channels, at most 5 s. The app converts the file. Each sound has a slot of 1 MB that starts
+ * at a 64 KB boundary of the flash; its header is written last, so a header that is there means that the sound is complete.
+ * A new sound is collected in PSRAM first. Erasing and writing stop both cores again and again: the output has to be silent then, see
+ * writing() and service(). Without that partition or without PSRAM there are no sounds (ESP32 with 4 MB).
+ *
+ * Commands, module SYSTEM:
+ *  app -> device  CMD_SOUND       [0]                                 list
+ *                                 [1][slot][channels][frames u32]     a new sound follows
+ *                                 [2][slot][CRC-32 u32]               all of it was sent: store it
+ *                                 [3][slot]                           play
+ *                                 [4][slot]                           remove
+ *                                 each: ACK 0 = accepted, 1 = refused
+ *  app -> device  CMD_SOUND_DATA  [offset u32][up to 60 bytes]        no ACK
+ *  device -> app  CMD_SOUND_REPORT  [0][slot][channels][frames u32]   for each slot, 0 frames = none; also in every GET_ALL_STATE dump
+ *                                   [1][bytes u32]                    what has arrived without a gap: every SOUND_ACK_BYTES, at the end,
+ *                                                                     and when something comes that does not follow it
+ *                                   [2][SoundResult]                  stored or removed
+ */
+#ifndef SOUND_PLAYER_H
+#define SOUND_PLAYER_H
+
+#include <atomic>
+#include <mutex>
+#include <stddef.h>
+#include <stdint.h>
+#include <esp_partition.h>
+
+class UartProtocol;
+struct UartCommand;
+
+#define CMD_SOUND        0x65
+#define CMD_SOUND_DATA   0x66
+#define CMD_SOUND_REPORT 0x67
+
+enum SoundSlot : uint8_t { SOUND_STARTUP = 0, SOUND_SHUTDOWN = 1, SOUND_SLOTS = 2 };
+enum SoundResult : uint8_t { SOUND_OK = 0, SOUND_BAD_CRC = 1, SOUND_BAD_FLASH = 2 };
+
+constexpr uint32_t SOUND_RATE       = 48000;
+constexpr uint32_t SOUND_MAX_FRAMES = 5 * SOUND_RATE;
+constexpr uint32_t SOUND_ACK_BYTES  = 960;          // 16 frames of data
+
+class SoundPlayer {
+public:
+    bool begin();                           // false: there is no room for sounds on this device
+    bool available() const { return _part != nullptr; }
+
+    // ── any task of core 0 ──
+    void command(const UartCommand& cmd, UartProtocol& uart);
+    void report(UartProtocol& uart);
+    bool play(uint8_t slot, bool stopMusic = false);     // stopMusic: the music fades out before it and does not come back. false: no such sound
+    bool playing() const { return _request >= 0 || _playing; }
+    void setLevel(uint8_t slot, float db);
+    void abort();                           // only while the audio task is parked
+
+    // ── control task ──
+    bool writing() const { return _state != IDLE; }      // the output has to be silent
+    void service(bool silent, UartProtocol& uart);       // one step of storing or removing
+
+    // ── audio task ──
+    void mix(float* io, size_t frames, uint32_t rate);   // interleaved stereo
+
+private:
+    enum State : uint8_t { IDLE, ERASE, WRITE, CHECK };
+    struct Header { uint32_t magic; uint16_t version, channels; uint32_t frames, crc; };
+    struct Sound { const int16_t* pcm = nullptr; uint32_t frames = 0; uint8_t channels = 0; esp_partition_mmap_handle_t map = 0; };
+
+    uint32_t slotAt(uint8_t slot) const;
+    void open(uint8_t slot);
+    void close(uint8_t slot);
+    void dropUpload();
+    void finish(SoundResult r, UartProtocol& uart);
+
+    const esp_partition_t* _part = nullptr;
+    Sound _sound[SOUND_SLOTS];
+    volatile float _level[SOUND_SLOTS] = { 1.0f, 1.0f };
+    float _levelDb[SOUND_SLOTS] = {};
+
+    // a new sound
+    std::mutex _uploadLock;                 // only for moments, never while the flash is written
+    uint8_t*   _buf = nullptr;
+    uint8_t    _slot = 0;
+    Header     _head = {};
+    uint32_t   _bytes = 0, _got = 0, _lastMs = 0, _done = 0, _eraseEnd = 0;
+    bool       _reported = false;           // a gap is reported once
+    volatile State _state = IDLE;
+
+    // playing
+    std::atomic<int>  _request{-1};         // slot, + 256 = without the music
+    std::atomic<bool> _playing{false};
+    int      _now = -1;                     // audio task from here on
+    uint32_t _lead = 0;                     // frames until it starts
+    uint64_t _pos = 0;                      // in frames of the sound, 32.32
+    bool     _duck = false;
+    float    _music = 1.0f;
+};
+
+extern SoundPlayer g_sounds;
+
+#endif // SOUND_PLAYER_H

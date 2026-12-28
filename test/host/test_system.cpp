@@ -19,18 +19,22 @@ static void check(bool ok, const char* name) { printf("%s  system: %s\n", ok ? "
 // ── Fakes ───────────────────────────────────────────────────────────────────
 uint32_t g_ms = 0;
 static int g_pin = -1;
-static std::vector<uint8_t> g_blob;                 // NVS "sys"/"cfg"
+static std::vector<uint8_t> g_blob, g_power;        // NVS "sys"/"cfg" and "sys"/"power"
+static std::vector<uint8_t>& stored(const char* key) { return strcmp(key, "cfg") ? g_power : g_blob; }
 static std::map<int, float> g_report;
 HardwareSerial Serial, Serial0;
 void pinMode(uint8_t, uint8_t) {}
 void digitalWrite(uint8_t pin, uint8_t level) { if (pin == MUTE_PIN) g_pin = level; }
 void logPrintf(Print*, const char*, ...) {}
-esp_err_t nvs_open(const char*, nvs_open_mode_t mode, nvs_handle_t* h) { *h = 1; return mode == NVS_READONLY && g_blob.empty() ? ESP_ERR_NVS_NOT_FOUND : ESP_OK; }
-esp_err_t nvs_get_blob(nvs_handle_t, const char*, void* out, size_t* len) {
-    if (*len < g_blob.size()) return ESP_ERR_NVS_INVALID_LENGTH;            // what an older firmware gets from a longer blob
-    memcpy(out, g_blob.data(), g_blob.size()); *len = g_blob.size(); return ESP_OK;
+esp_err_t nvs_open(const char*, nvs_open_mode_t mode, nvs_handle_t* h) { *h = 1; return mode == NVS_READONLY && g_blob.empty() && g_power.empty() ? ESP_ERR_NVS_NOT_FOUND : ESP_OK; }
+esp_err_t nvs_get_blob(nvs_handle_t, const char* key, void* out, size_t* len) {
+    const std::vector<uint8_t>& b = stored(key);
+    if (b.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    if (*len < b.size()) return ESP_ERR_NVS_INVALID_LENGTH;                 // what an older firmware gets from a longer blob
+    memcpy(out, b.data(), b.size()); *len = b.size(); return ESP_OK;
 }
-esp_err_t nvs_set_blob(nvs_handle_t, const char*, const void* d, size_t n) { g_blob.assign((const uint8_t*)d, (const uint8_t*)d + n); return ESP_OK; }
+esp_err_t nvs_set_blob(nvs_handle_t, const char* key, const void* d, size_t n) { stored(key).assign((const uint8_t*)d, (const uint8_t*)d + n); return ESP_OK; }
+esp_err_t nvs_erase_key(nvs_handle_t, const char* key) { stored(key).clear(); return ESP_OK; }
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void nvs_close(nvs_handle_t) {}
 void UartProtocol::sendFrame(uint8_t, uint8_t, const uint8_t* d, uint16_t) { float v; memcpy(&v, d + 1, 4); g_report[d[0]] = v; }
@@ -48,7 +52,7 @@ static uint32_t mutedFor(SystemControl& s, uint32_t limitMs = 70000) {
 }
 static void run(SystemControl& s, uint32_t ms) { while (ms--) { g_ms++; s.updateMute(); } }
 struct Playing : SystemControl {                    // audio running and the pin released
-    explicit Playing(uint32_t now = 100000) { g_ms = now; muteEarly(); begin(nullptr, nullptr); setClock(true); updateMute(); }
+    explicit Playing(uint32_t now = 100000) { g_ms = now; muteEarly(); begin(nullptr, nullptr); setClock(true); updateMute(); autoOff(); }
 };
 // What main.cpp does around a restart of the pipeline
 static void restart(SystemControl& s, bool newRate) {
@@ -57,7 +61,50 @@ static void restart(SystemControl& s, bool newRate) {
     s.setClock(true);
 }
 
+/** Minutes until the device is to be switched off, called as the control task does; the input gets blocks of this peak. -1 = not within a day. */
+static int offAfter(SystemControl& s, float peak, uint8_t* why, bool fed = true) {
+    const float block[2] = { peak, -peak };
+    for (int sec = 0; sec < 25 * 3600; sec++) {
+        for (int i = 0; fed && i < 40; i++) s.feedLevel(block, 2);
+        s.updateMute();
+        if ((*why = s.autoOff())) return (sec + 30) / 60;
+        g_ms += 1000;
+    }
+    return -1;
+}
+static void minutes(SystemControl& s, int n, float peak) { const float b[2] = { peak, peak }; for (int i = 0; i < n * 60; i++) { for (int k = 0; k < 40; k++) s.feedLevel(b, 2); s.updateMute(); s.autoOff(); g_ms += 1000; } }
+
+static void autoOff() {
+    uint8_t why = 0;
+    { Playing s; check(offAfter(s, 0.0f, &why) == 30 && why == 4, "power: no music for 30 minutes switches off"); }
+    { Playing s; check(offAfter(s, 0.0002f, &why) == 30, "power: noise below the mute level is no music"); }
+    { Playing s; check(offAfter(s, 0.01f, &why) == -1, "power: music keeps it on"); }
+    { Playing s; s.setClock(false); check(offAfter(s, 0.0f, &why, false) == 30 && why == 2, "power: no clock for 30 minutes switches off"); }
+    { SystemControl s; g_ms = 0; s.muteEarly(); s.begin(nullptr, nullptr); check(offAfter(s, 0.0f, &why, false) == 30 && why == 2, "power: no clock since the start"); }
+    { Playing s; minutes(s, 20, 0.0f); minutes(s, 1, 0.1f); check(offAfter(s, 0.0f, &why) == 30, "power: music starts the time again"); }
+    { Playing s; s.setClock(false); minutes(s, 29, 0.0f); s.setClock(true); check(offAfter(s, 0.0f, &why) == 30 && why == 4, "power: a clock that comes back starts the time again"); }
+    { Playing s((uint32_t)-600000); minutes(s, 1, 0.1f); check(offAfter(s, 0.0f, &why) == 30, "power: works across the wrap of millis()"); }
+    for (float source : { 0.0f, 2.0f }) { Playing s; s.set(SYS_KEY_MUTE_SOURCE, source); check(offAfter(s, 0.01f, &why) == -1 && offAfter(s, 0.0f, &why) == 30, "power: works with every mute source"); g_blob.clear(); }
+    { Playing s; minutes(s, 20, 0.0f); check(s.set(SYS_KEY_AUTO_OFF_MIN, 5) && s.autoOff() == 0 && offAfter(s, 0.0f, &why) == 5, "power: another time counts from when it is set"); }
+    { Playing s; check(reported(s, SYS_KEY_AUTO_OFF_MIN) == 5 && offAfter(s, 0.0f, &why) == 5, "power: the time is stored"); }
+    { Playing s; s.set(SYS_KEY_AUTO_OFF_MIN, 0); check(offAfter(s, 0.0f, &why) == -1, "power: 0 = never"); g_power.clear(); }
+
+    { Playing s; check(reported(s, SYS_KEY_POWER_ON_MS) == 1000 && reported(s, SYS_KEY_POWER_OFF_MS) == 5000 && s.powerOffMs() == 5000, "power button: 1 s on, 5 s off");
+      check(!s.set(SYS_KEY_POWER_ON_MS, 10001) && !s.set(SYS_KEY_POWER_ON_MS, -1) && !s.set(SYS_KEY_POWER_OFF_MS, 999) && !s.set(SYS_KEY_POWER_OFF_MS, 20001)
+            && !s.set(SYS_KEY_AUTO_OFF_MIN, 1441) && !s.set(SYS_KEY_AUTO_OFF_MIN, -1), "power: values outside the range are refused");
+      check(s.set(SYS_KEY_POWER_ON_MS, 0) && s.set(SYS_KEY_POWER_OFF_MS, 2000), "power button: times are accepted"); }
+    { Playing s; s.report(uart); check(!g_report.count(SYS_KEY_STARTUP_DB) && !s.set(SYS_KEY_STARTUP_DB, -20), "sounds: no level where there is no room for them");
+      s.setSoundsAvailable(); check(reported(s, SYS_KEY_STARTUP_DB) == -10 && reported(s, SYS_KEY_SHUTDOWN_DB) == -10, "sounds: -10 dB");
+      check(!s.set(SYS_KEY_STARTUP_DB, 1) && !s.set(SYS_KEY_SHUTDOWN_DB, -61) && s.set(SYS_KEY_STARTUP_DB, -20) && s.set(SYS_KEY_SHUTDOWN_DB, 0), "sounds: -60 to 0 dB"); }
+    { Playing s; check(s.startupDb() == -20 && s.shutdownDb() == 0 && s.powerOffMs() == 2000, "sounds: levels are stored"); }
+    { const std::vector<uint8_t> all = g_power; g_power.resize(10); g_power[2] &= 7; Playing s; check(s.powerOffMs() == 2000 && s.startupDb() == -10, "power: the shorter record of the version before still counts"); g_power = all; }
+    { SystemControl s; check(s.readPowerOnMs() == 0 && s.powerOffMs() == 2000 && g_blob.empty(), "power button: read before anything else has started, in a record of its own");
+      Playing p; p.set(SYS_KEY_DEFAULTS, 0); check(p.powerOffMs() == 5000, "sys defaults: button and time too"); }
+    { SystemControl s; check(s.readPowerOnMs() == 1000, "sys defaults: stored"); g_power.clear(); g_blob.clear(); }
+}
+
 int main() {
+    autoOff();
     { Playing s; check(!muted(), "first clock after boot releases the pin at once"); }
     { Playing s; restart(s, false); check(mutedFor(s) == 0, "same sample rate again: released at once"); }
     { Playing s; restart(s, true); check(mutedFor(s) == 3000, "new sample rate: muted for 3000 ms by default"); }
@@ -93,5 +140,11 @@ int main() {
         const uint8_t v20[16] = { 0x59, 0x53, 5, 0, 2, 1, 0, 0, 0x44, 0xFD, 0, 0, 0x58, 0x1B, 0, 0 };
         g_blob.assign(v20, v20 + 16); Playing s;
         check(reported(s, SYS_KEY_RATE_MUTE_MS) == 3000 && reported(s, SYS_KEY_MUTE_MS) == 7000 && reported(s, SYS_KEY_MUTE_SOURCE) == 2, "settings stored by v20 still load"); }
+
+    {   SystemControl s; g_ms = 900; s.setStartInfo(9, 1);
+        const float none = reported(s, SYS_KEY_FIRST_CLOCK); const bool there = g_report.count(SYS_KEY_FIRST_CLOCK);
+        check(reported(s, SYS_KEY_RESET_REASON) == 9 && reported(s, SYS_KEY_LAST_OFF) == 1, "says why it started and what switched it off before");
+        g_ms = 1800; s.setClock(true); g_ms = 5000; s.setClock(false); s.setClock(true);
+        check(there && none == -1 && reported(s, SYS_KEY_FIRST_CLOCK) == 1800, "says when the first clock came"); }
     return fails ? 1 : 0;
 }

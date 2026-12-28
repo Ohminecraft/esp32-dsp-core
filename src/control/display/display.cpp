@@ -605,12 +605,11 @@ ScreenID  Display::currentScreen() const { return _navStack[_navTop].screen; }
 
 void Display::update(EncoderEvent enc) {
     if (syncModuleList(_pipeline)) onModuleListChanged();
-    if (g_timerShutdownTriggered) {
+    if (g_timerShutdownTriggered && !_powerOffScreenActive) {
         _powerOffUserRequest = true;
         _powerOffScreenActive = true;
         _powerOffStartMs = millis();
         _dirty = true;
-        return; 
     }
 
     // Hold power-off screen for 5s then set shutdown flag
@@ -673,6 +672,7 @@ void Display::update(EncoderEvent enc) {
         const BatteryStatus& bat = _battery->getStatus();
 
         if (bat.state == BatteryState::CRITICAL && !_powerOffScreenActive) {
+            g_offReason = SoftLatch::OFF_BATTERY;
             _powerOffScreenActive = true;
             _powerOffStartMs = millis();
             _dirty = true;
@@ -687,13 +687,13 @@ void Display::update(EncoderEvent enc) {
 
     // ── Dedicated power-button poll (runs every tick, independent of encoder) ──
     // POWER_PIN_OFF is a separate physical pin from the rotary encoder switch.
-    // Polling it here — unconditionally, every update() call — means the 5 s
+    // Polling it here — unconditionally, every update() call — means the
     // hold is timed correctly even if the user never touches the encoder.
     // (Previously this lived inside handleEncoder(), which update() only
     // calls when enc != EncoderEvent::NONE, so a plain power-button hold with
     // no encoder activity never advanced the countdown.)
     if (g_softLatchPinIsAvailable) {
-        bool btnIsPressed = (digitalRead(POWER_PIN_OFF) == LOW); // LOW = pressed
+        bool btnIsPressed = SoftLatch::buttonDown();
         if (btnIsPressed) {
             if (!g_shutdownButtonIsHolding) {
                 g_shutdownButtonIsHolding = true;
@@ -707,7 +707,7 @@ void Display::update(EncoderEvent enc) {
             // g_shutdownButtonIsHolding is this poll's own, independent
             // "armed" signal; drawMainMenu() reads both separately.
             _dirty = true; // keep redrawing every tick so the bar animates
-            if (!_powerOffScreenActive && millis() - g_shutdownCountdown >= 5000) {
+            if (!_powerOffScreenActive && millis() - g_shutdownCountdown >= g_system.powerOffMs()) {
                 _powerOffUserRequest = true;
                 _powerOffScreenActive = true;
                 _powerOffStartMs = millis();
@@ -1970,10 +1970,10 @@ void Display::drawMainMenu() {
     if (selectHeld || powerPinHeld) {
         uint32_t startMs = powerPinHeld ? g_shutdownCountdown : _globalHoldStartMs;
         uint32_t elapsed = millis() - startMs;
-        float frac = constrain((float)elapsed / 5000.0f, 0.0f, 1.0f);
+        float frac = constrain((float)elapsed / (powerPinHeld ? (float)g_system.powerOffMs() : 5000.0f), 0.0f, 1.0f);
         // Power pin hold is always blue — green/red phase colouring is reserved
         // for the encoder SELECT switch (green = 3s Settings zone, red = 5s
-        // Shutdown zone). The power pin only has one action at 5s, so it gets
+        // Shutdown zone). The power pin only has one action, so it gets
         // its own colour instead of borrowing the SELECT button's phases.
         uint16_t color = powerPinHeld
                             ? Color::BLUE

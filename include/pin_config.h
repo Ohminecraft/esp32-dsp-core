@@ -128,8 +128,8 @@
 #define MUTE_PIN 8
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 // -1 = not connected. 38, 39 and 8 cannot be used here: inputs only and SPI flash
-#define POWER_PIN_OUT -1
-#define POWER_PIN_OFF -1
+#define POWER_PIN_OUT 33
+#define POWER_PIN_OFF 27
 
 #define MUTE_PIN -1
 #endif
@@ -165,8 +165,13 @@
 
 #define BATT_CHARGING -1
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define BATT_SCL 42
 #define BATT_SDA 41
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+#define BATT_SCL 19     // 41 and 42 do not exist here, 22 is the data of the DAC
+#define BATT_SDA 21
+#endif
 
 // ============================================================================
 // AT Command UART Pin

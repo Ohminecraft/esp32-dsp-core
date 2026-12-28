@@ -51,7 +51,8 @@ The project is experimental.
 - **Follows the source**: the ESP32 is an I2S slave by default. It measures the clock of the source and restarts at 44.1, 48 or 96 kHz, muted meanwhile.
 - **Control over USB or WiFi**: the same app runs in Electron and in the browser, where the device serves it itself. A CLI tab reaches every parameter.
 - **5 presets** in the device, each with its own graph. A graph with all its settings can also be exported to a file and imported again.
-- **Optional hardware** (ESP32-S3): ST7789 display with rotary encoder, INA226 battery monitor, mute output, soft power button, AT commands to the Bluetooth module.
+- **Sounds for switching on and off** (ESP32-S3): your own audio files, stored in the device.
+- **Optional hardware**: INA226 battery monitor, a soft power button and AT commands to the Bluetooth module. On the ESP32-S3 also an ST7789 display with rotary encoder and a mute output.
 
 ### Specifications
 
@@ -124,7 +125,8 @@ Dự án đang ở giai đoạn thử nghiệm.
 - **Chạy theo nguồn phát**: mặc định ESP32 là I2S slave. Nó đo clock của nguồn, tự khởi động lại ở 44.1, 48 hoặc 96 kHz và mute trong lúc đó.
 - **Điều khiển qua USB hoặc WiFi**: cùng một app chạy trong Electron và trong trình duyệt (do chính thiết bị phục vụ). Tab CLI chỉnh được mọi tham số.
 - **5 preset** lưu trong thiết bị, mỗi preset có sơ đồ riêng. Sơ đồ kèm mọi thông số cũng có thể xuất ra file rồi nạp lại.
-- **Phần cứng tuỳ chọn** (ESP32-S3): màn hình ST7789 và núm xoay, đo pin INA226, chân mute, nút nguồn mềm, gửi lệnh AT cho module Bluetooth.
+- **Âm bật và âm tắt** (ESP32-S3): dùng file âm thanh của bạn, lưu trong thiết bị.
+- **Phần cứng tuỳ chọn**: đo pin INA226, nút nguồn mềm, gửi lệnh AT cho module Bluetooth. Trên ESP32-S3 có thêm màn hình ST7789 và núm xoay, chân mute.
 
 ### Thông số
 

@@ -92,6 +92,10 @@ export const CMD = {
     REPORT_BLOCKS: 0x5F,       // device -> app: [index][count] and up to 12 x [ID][type][flags: 1 = on, 2 = running][load u16, 0.1 % of one core]
     GET_CORE_LOAD:    0x60,    // app -> device: no payload
     REPORT_CORE_LOAD: 0x61,    // device -> app: [core 0 u16][core 1 u16], 0.1 % of the time for one audio block; 0xFFFF = does no audio
+    // Sounds for switching on and off, MODULE.SYSTEM. See audio/sound_player.h
+    SOUND:        0x65,        // app -> device: [0 list | 1 new | 2 store | 3 play | 4 remove][slot]...; ACK 0 = accepted
+    SOUND_DATA:   0x66,        // app -> device: [offset u32][up to 60 bytes]
+    SOUND_REPORT: 0x67,        // device -> app: [0][slot][channels][frames u32] | [1][bytes received u32] | [2][result]
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };

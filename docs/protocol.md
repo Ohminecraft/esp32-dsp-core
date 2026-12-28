@@ -109,6 +109,9 @@ Added blocks have no bit. Their state is in the list of blocks (`5F`).
 | `5C` / `5D` | GET / REPORT_GRAPH | the graph in parts like those of `5B` |
 | `5E` / `5F` | GET / REPORT_BLOCKS | `[index][number of parts]` and up to 12 x `[block ID][type][flags][load u16]`. Flags: bit 0 = switched on, bit 1 = running. Load in 0.1 % of one core |
 | `60` / `61` | GET / REPORT_CORE_LOAD | `[core 0 u16][core 1 u16]`, time for one block in 0.1 % of the time there is. `FFFF` = this core does no audio |
+| `65` | SOUND | `[0]` list, `[1][slot][channels][frames u32]` a new sound follows, `[2][slot][CRC-32 u32]` store it, `[3][slot]` play, `[4][slot]` remove. Slot 0 = switching on, 1 = off. ACK 0 or 1 |
+| `66` | SOUND_DATA | `[offset u32][up to 60 bytes]`, no ACK. At most 1920 bytes ahead of the last report: the receive buffer of the device holds 4096 bytes, and USB drops the rest. 16-bit PCM, 48 kHz, 1 or 2 channels, at most 240000 frames |
+| `67` | SOUND_REPORT | `[0][slot][channels][frames u32]` what is stored, 0 frames = nothing, also in a state dump. `[1][bytes u32]` received without a gap, every 960 bytes and at a gap. `[2][result]` stored or removed: 0 done, 1 wrong checksum, 2 flash error |
 
 After a graph was accepted, the device reports it, the parameters of the blocks that are new in it and the list of blocks.
 
@@ -203,9 +206,16 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | 5 | output guard | 0 / 1 |
 | 6 | WiFi | 0 / 1 |
 | 7 | mute after a rate change | 100 to 60000 ms |
+| 8 / 9 / 10 | battery: cells in series, capacity, shunt | 1 to 6, 100 to 20000 mAh, 1 to 1000 mOhm. Only reported when there is an INA226, refused without one |
+| 11 / 12 | hold the power button to switch on, to switch off | 0 to 10000 ms, 1000 to 20000 ms. Only reported when the board has a power latch, like 13 |
+| 13 | switch off without music or clock | 0 to 1440 minutes, 0 = never |
+| 14 / 15 | level of the sound for switching on, off | -60 to 0 dB. Only reported when the device can store sounds |
 | `70` | restart | value ignored |
-| `71` | forget the stored settings, except WiFi | value ignored |
+| `71` | forget the stored settings, except WiFi and battery | value ignored |
 | `80`-`85` | read only | muted now, input level dBFS, GPIO of the mute output (-1 = none), two cores available, master mode, WiFi available |
+| `86` | read only | why the chip started, the number of `esp_reset_reason()`: 1 power on, 3 restart by the firmware, 4 crash, 9 brownout |
+| `87` | read only | what switched the device off before: 0 not the firmware, 1 power button, 2 no input clock, 3 battery empty, 4 no music |
+| `88` | read only | ms from the start to the first input clock, -1 = none yet |
 
 Keys from `70` on are hexadecimal.
 
