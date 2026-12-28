@@ -11,7 +11,7 @@ Trạng thái: **đã duyệt**. Bản đầu duyệt ngày 26/12/2026; cùng ng
 | 3c. Xuất/nạp file | Xong, firmware không đổi. Host test, Electron, UI nhúng và cỡ màn hình điện thoại đều đạt; build cả hai chip đạt. Người dùng báo đã chạy được trên board ngày 27/12 (tôi không xem log) |
 | 3d. Việc làm thêm trước giai đoạn 4 | Code và test trên máy tính xong, xem [mục 10](#viec-lam-them). Người dùng báo app đã ổn, và CPU trên board ngày 27/12 (tôi không xem log): Compander gần như cũ, SVF tốn hơn biquad khoảng 2-4 %, Bass Enhancer ngang hoặc thấp hơn Dynamic Bass một chút. Sau đó sửa Bass Enhancer không nâng khi mở rất nhỏ, và thêm thông số ẩn trong CLI (`<khối>.adv`); hai việc này chưa chạy trên board. Nguồn thứ hai đang chờ chốt |
 | 4. Nhánh song song | Code và test trên máy tính xong ngày 27/12, xem [mục 4.5](#bu-tre). Chưa chạy trên board |
-| 5. Hoàn thiện | Chưa |
+| 5. Hoàn thiện | Code và test trên máy tính xong ngày 28/12: cảnh báo (mục 3), TFT theo sơ đồ (mục 5), docs. Chưa chạy trên board |
 
 ## 1. Mục tiêu
 
@@ -67,7 +67,7 @@ Tab **Schematic** thay Main, Left Right và Sub Out. Bỏ hẳn phần kéo th�
 - **Export** ghi hình vẽ kèm tham số của mọi block ra file. **Import** mở file thành bản nháp: block có nhãn `from file` và chưa chỉnh được, Undo trả lại hình cũ, bấm Apply mới có hiệu lực.
 - % CPU hiện trên từng block và cho cả hai lõi. Số của lõi đổi màu khi quá 75 % và 90 %.
 - Thiết bị từ chối thì báo lý do và tô đỏ đúng block gây lỗi. Mất kết nối rồi có lại thì bản nháp vẫn còn, nếu sơ đồ trên thiết bị không đổi.
-- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ có low-pass hoặc Crossover nào, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono; Mixer cộng tín hiệu đã qua filter với tín hiệu chưa qua.
+- Cảnh báo (không chặn): DRC không phải block cuối trước đầu ra; đường sub không đi qua EQ có low-pass hoặc Crossover nào, tức là loa sub có thể nhận full-range; main lấy tín hiệu sau Mono nên thành mono; Mixer cộng tín hiệu đã qua filter với tín hiệu chưa qua; gain cuối trên 0 dB đứng sau Limiter; một lõi có tải trên 90 % (hết cảnh báo khi xuống 85 %).
 - Dây vẽ bằng SVG, block là phần tử HTML nằm trên, kéo thả bằng pointer events. Không thêm thư viện, để chạy được cả trong UI nhúng.
 
 ## 4. Firmware
@@ -138,7 +138,7 @@ Dùng chung code, giới hạn nhỏ hơn (22 module trong sơ đồ, 2 buffer).
 - Giá trị ngoài phạm vi bị giới hạn lại, app liệt kê những gì đã đổi. File hỏng, file của bản app mới hơn, file có sub cho thiết bị không có sub (và ngược lại) thì bị từ chối.
 - Tham số không có trong file thì giữ như trên thiết bị; band không có trong file là band chưa dùng.
 
-**TFT**: chỉ sửa các block có sẵn, không sửa block thêm vào.
+**TFT**: chỉ sửa các block có sẵn, không sửa block thêm vào. Danh sách effect chỉ có những block đang nằm trong sơ đồ, theo thứ tự chạy: đường main trước, phần chỉ sub dùng ở cuối. Đang mở trang của một block mà block đó bị bỏ khỏi sơ đồ thì trang đóng lại. Mọi chỉnh sửa đi qua hàng đợi của audio task như lệnh từ app.
 
 ## 6. Chi phí
 
@@ -181,7 +181,7 @@ Mỗi bước build cả `esp32s3` lẫn `esp32`, rồi dừng lại chờ chạ
 
 Không đụng `config.h`, `pin_config.h`, I2S hay clock. Ngoại lệ: ngõ ra sub hai kênh ở 3d.
 
-**Để sau**: block Crossover/Delay riêng, tách L và R thành hai dây.
+**Để sau**: tách L và R thành hai dây.
 
 ## 9. Đã quyết
 

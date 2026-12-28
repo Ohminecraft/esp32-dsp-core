@@ -121,6 +121,11 @@ check(warn(factory) === '', 'no warning for the factory graph', warn(factory));
 check(/DRC/.test(warn(edited(factory, g => graphCore.move(g, 'drc', 'comp')))), 'warning: DRC is not the last effect');
 check(/sub/i.test(warn(edited(factory, g => graphCore.move(g, 'sub.drc', 'sub.dynbass')))), 'warning: the same for the sub');
 check(warn(edited(factory, g => graphCore.remove(g, 'drc'))) === '', 'no DRC at all is no mistake');
+{
+    const over = (cores, before) => schemCore.overload(cores, before).join();
+    check(over(null) === '' && over([null, 40]) === '' && over([90, 90]) === '' && over([10, 91]) === '1' && over([95, 120]) === '0,1' && over([null, 99]) === '1', 'overload: a core above 90 %');
+    check(over([10, 87], [1]) === '1' && over([87, 87], [1]) === '1' && over([10, 85], [1]) === '' && over([10, null], [1]) === '', 'overload: ends at 85 %, so that it does not come and go');
+}
 const limited = (g, before = 'out') => edited(g, h => graphCore.add(h, 'limiter', before)), drcFirst = edited(factory, g => graphCore.move(g, 'drc', 'comp'));
 check(warn(limited(factory)) === '' && warn(limited(drcFirst)) === '', 'a limiter behind Post Gain protects against all that is before it', [warn(limited(factory)), warn(limited(drcFirst))]);
 {

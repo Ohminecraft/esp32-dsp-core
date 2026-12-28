@@ -32,7 +32,10 @@ void digitalWrite(uint8_t pin, uint8_t level);
 int digitalRead(uint8_t pin);
 #define digitalPinToInterrupt(pin) (pin)
 inline void attachInterrupt(uint8_t, void (*)(), int) {}
-struct Print { size_t write(const uint8_t*, size_t n) { return n; } };
+struct Print {
+    size_t write(const uint8_t*, size_t n) { return n; }
+    size_t write(const char* s) { return strlen(s); }
+};
 struct String : std::string {
     String(const std::string& s) : std::string(s) {}
     explicit String(int v) : std::string(std::to_string(v)) {}
@@ -44,8 +47,17 @@ struct String : std::string {
 };
 using std::min;
 using std::max;
+#ifndef PI
+#define PI 3.14159265358979f
+#endif
+#ifndef TWO_PI
+#define TWO_PI 6.28318530717959f
+#endif
+template <class T, class A, class B> auto constrain(T x, A lo, B hi) { return x < lo ? (T)lo : x > hi ? (T)hi : x; }
+inline bool ledcAttach(int, int, int) { return true; }
+inline bool ledcWrite(int, uint32_t) { return true; }
 struct HardwareSerial : Print {};
-extern HardwareSerial Serial, Serial0;
+extern HardwareSerial Serial, Serial0, Serial2;
 struct EspStub { uint32_t getCpuFreqMHz() const { return 240; } };
 static EspStub ESP;
 inline void vTaskDelay(uint32_t) {}

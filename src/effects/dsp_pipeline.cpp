@@ -308,26 +308,8 @@ void DspPipeline::swapGraph() {
     planDelays(next, d);
     _settle = d.total + 2 * DSP_FRAME_SIZE;
 
-    // The display and the CPU profile list the modules in this order
-    auto place = [&](DspModule* m) {
-        size_t i = 0;
-        while (i < next.nSteps && next.step[i].m != m) i++;
-        return i;
-    };
-    auto sort = [&](DspModule** chain, size_t n) {
-        for (size_t i = 1; i < n; i++)
-            for (size_t k = i; k > 0 && place(chain[k]) < place(chain[k - 1]); k--) {
-                DspModule* t = chain[k]; chain[k] = chain[k - 1]; chain[k - 1] = t;
-            }
-    };
-    _orderVer = _orderVer + 1;                      // odd: reorder in progress
-    sort(_chain, CHAIN_LENGTH);
-#ifdef USING_SUB_OUT
-    sort(_subChain, SUB_CHAIN_LENGTH);
-#endif
-    _orderVer = _orderVer + 1;                      // even: stable
-
     _active = _next;
+    _orderVer = _orderVer + 1;
 }
 
 bool DspPipeline::runs(const DspModule& m) const {
@@ -726,11 +708,6 @@ void DspPipeline::applyEnableMask(uint16_t mask) {
 }
 
 // ── Chain order ─────────────────────────────────────────────────────────────
-
-int DspPipeline::getChainPos(uint8_t moduleId) const {
-    for (size_t i = 0; i < CHAIN_LENGTH; i++) if (_chain[i]->getModuleId() == moduleId) return (int)i;
-    return -1;
-}
 
 DspModule* DspPipeline::getModuleById(uint8_t moduleId) const {
     // The lists of built-in blocks never change after init(): safe on every task

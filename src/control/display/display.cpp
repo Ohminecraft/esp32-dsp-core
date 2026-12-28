@@ -42,30 +42,32 @@ struct ModuleEntry {
     bool            isIsf;
 };
 
-#define MODULE_LIST_ROWS \
-    { DisplayModuleID::PRE_GAIN,          "Pre Gain",          false, false, false, false }, \
-    { DisplayModuleID::COMPANDER,         "Compander",         false, false, false, false }, \
-    { DisplayModuleID::EXCITER,           "Exciter",           false, false, false, false }, \
-    { DisplayModuleID::DYNAMIC_BASS,      "Dynamic Bass",      false, false, false, false }, \
-    { DisplayModuleID::DYNAMIC_EQ_THRESH, "DynEQ Thresholds",  false, false, false, false }, \
-    { DisplayModuleID::DYNAMIC_EQ_LOW,    "DynEQ - Low",       true,  true,  false, false }, \
-    { DisplayModuleID::DYNAMIC_EQ_HIGH,   "DynEQ - High",      true,  true,  false, false }, \
-    { DisplayModuleID::EQ1,               "EQ 1",              true,  true,  false, false }, \
-    { DisplayModuleID::EQ2,               "EQ 2",              true,  true,  false, false }, \
-    { DisplayModuleID::LEFT_EQ,           "Left EQ",           true,  true,  false, false }, \
-    { DisplayModuleID::RIGHT_EQ,          "Right EQ",          true,  true,  false, false }, \
-    { DisplayModuleID::ISF1,              "ISF EQ 1",          true,  true,  false, true  }, \
-    { DisplayModuleID::ISF2,              "ISF EQ 2",          true,  true,  false, true  }, \
-    { DisplayModuleID::DRC,               "DRC",               true,  false, true,  false }, \
+static const ModuleEntry MODULE_ROWS[] = {
+    { DisplayModuleID::PRE_GAIN,          "Pre Gain",          false, false, false, false },
+    { DisplayModuleID::COMPANDER,         "Compander",         false, false, false, false },
+    { DisplayModuleID::EXCITER,           "Exciter",           false, false, false, false },
+    { DisplayModuleID::DYNAMIC_BASS,      "Dynamic Bass",      false, false, false, false },
+    { DisplayModuleID::DYNAMIC_EQ_THRESH, "DynEQ Thresholds",  false, false, false, false },
+    { DisplayModuleID::DYNAMIC_EQ_LOW,    "DynEQ - Low",       true,  true,  false, false },
+    { DisplayModuleID::DYNAMIC_EQ_HIGH,   "DynEQ - High",      true,  true,  false, false },
+    { DisplayModuleID::EQ1,               "EQ 1",              true,  true,  false, false },
+    { DisplayModuleID::EQ2,               "EQ 2",              true,  true,  false, false },
+    { DisplayModuleID::LEFT_EQ,           "Left EQ",           true,  true,  false, false },
+    { DisplayModuleID::RIGHT_EQ,          "Right EQ",          true,  true,  false, false },
+    { DisplayModuleID::ISF1,              "ISF EQ 1",          true,  true,  false, true  },
+    { DisplayModuleID::ISF2,              "ISF EQ 2",          true,  true,  false, true  },
+    { DisplayModuleID::DRC,               "DRC",               true,  false, true,  false },
     { DisplayModuleID::POST_GAIN,         "Post Gain",         false, false, false, false },
-static const ModuleEntry MODULE_LIST_DEFAULT[] = { MODULE_LIST_ROWS };
-static constexpr uint8_t MODULE_COUNT = sizeof(MODULE_LIST_DEFAULT) / sizeof(MODULE_LIST_DEFAULT[0]);
-// The list the DSP menu shows. It follows the order of the effects chain set from the app (the display cannot change it):
-// rebuilt by syncModuleOrder() whenever DspPipeline::getChainOrderVersion() changes.
-static ModuleEntry MODULE_LIST[] = { MODULE_LIST_ROWS };
-static uint32_t s_moduleOrderVer = 0xFFFFFFFFu;
+};
+static constexpr uint8_t MODULE_ROW_COUNT = sizeof(MODULE_ROWS) / sizeof(MODULE_ROWS[0]);
 
-static uint8_t chainIdOf(DisplayModuleID id) {
+// The list the DSP menu shows: the effects of the graph in the order they run, what only the sub needs last. Blocks that were
+// added in the app are not in it. Only the display task uses it.
+static ModuleEntry MODULE_LIST[MODULE_ROW_COUNT];
+static uint8_t     s_moduleCount = 0;
+static uint32_t    s_moduleListVer = 0xFFFFFFFFu;
+
+static uint8_t moduleIdOf(DisplayModuleID id) {
     switch (id) {
     case DisplayModuleID::PRE_GAIN:          return MODULE_ID_PRE_GAIN;
     case DisplayModuleID::COMPANDER:         return MODULE_ID_COMPANDER;
@@ -86,31 +88,32 @@ static uint8_t chainIdOf(DisplayModuleID id) {
     }
 }
 
-// Sort the menu rows by the position of their module in the chain (stable). A row whose module is not in the main chain
-// (ISF 2 when it runs in the sub chain) stays right after the row before it.
-static void syncModuleOrder(DspPipeline* pl) {
-    if (!pl) return;
+// Makes the list again when another graph has taken over. false: nothing new, or not possible right now (then on the next tick).
+static bool syncModuleList(DspPipeline* pl) {
+    if (!pl) return false;
     const uint32_t v = pl->getChainOrderVersion();
-    if ((v & 1u) || v == s_moduleOrderVer) return;          // reorder in progress / nothing new
-    int key[MODULE_COUNT];
-    int prev = -1;
-    for (uint8_t i = 0; i < MODULE_COUNT; i++) {
-        int p = pl->getChainPos(chainIdOf(MODULE_LIST_DEFAULT[i].id));
-        if (p < 0) p = prev;
-        key[i] = prev = p;
+    if (v == s_moduleListVer) return false;
+    std::unique_lock<std::recursive_mutex> lock(pl->graphLock(), std::try_to_lock);
+    if (!lock) return false;
+    ModuleEntry list[MODULE_ROW_COUNT];
+    uint8_t count = 0;
+    for (const bool sub : { false, true }) {
+        DspModule* lane[GRAPH_MAX_MODULES];
+        const size_t n = pl->getLane(sub, lane);
+        for (size_t i = 0; i < n; i++)
+            for (const ModuleEntry& row : MODULE_ROWS)
+                if (moduleIdOf(row.id) == lane[i]->getModuleId() && count < MODULE_ROW_COUNT) list[count++] = row;
     }
-    ModuleEntry out[MODULE_COUNT];
-    bool used[MODULE_COUNT] = {};
-    for (uint8_t k = 0; k < MODULE_COUNT; k++) {            // selection of the smallest key, ties keep the default order
-        int best = -1;
-        for (uint8_t i = 0; i < MODULE_COUNT; i++) if (!used[i] && (best < 0 || key[i] < key[best])) best = i;
-        used[best] = true;
-        out[k] = MODULE_LIST_DEFAULT[best];
-    }
-    if (pl->getChainOrderVersion() != v) return;            // changed while sorting: try again on the next tick
-    memcpy(MODULE_LIST, out, sizeof(out));
-    s_moduleOrderVer = v;
+    if (pl->getChainOrderVersion() != v) return false;      // changed meanwhile
+    memcpy(MODULE_LIST, list, sizeof(list));
+    s_moduleCount   = count;
+    s_moduleListVer = v;
+    return true;
 }
+
+// Only the audio task changes effects that are running: it does the edit, this task waits for it.
+template <class F> static void onAudioTask(F edit) { g_audioCmdQ.runSync(edit); }
+
 static constexpr uint8_t DSP_LIST_PRESET_SAVE_IDX = MAX_PRESET_SLOTS;
 static constexpr uint8_t DSP_LIST_MODULE_START_IDX = MAX_PRESET_SLOTS + 1;
 
@@ -126,13 +129,6 @@ static uint8_t countEnabledEqBands(ParametricEQ* eq) {
     for (uint8_t i = 0; i < MAX_EQ_BANDS; i++)
         if (eq->getBandParams(i).enabled) n++;
     return n;
-}
-
-static void toggleEqBandSlot(ParametricEQ* eq, uint8_t bandIdx) {
-    if (!eq || bandIdx >= MAX_EQ_BANDS) return;
-    EQFilterParams p = eq->getBandParams(bandIdx);
-    p.enabled = p.enabled ? 0 : 1;
-    eq->setBand(bandIdx, p);
 }
 
 DspModule* Display::getModulePtr(DisplayModuleID id) {
@@ -334,8 +330,7 @@ float Display::getParamValue(NavEntry nav, uint8_t idx) {
 // UI edits must not touch live DSP state from the display task: run them on the audio task.
 void Display::setParamValue(NavEntry nav, uint8_t idx, float val, UiParam* param) {
     if (!_pipeline) return;
-    auto job = [&]() { setParamValueImpl(nav, idx, val, param); };
-    g_audioCmdQ.runSync(job);
+    onAudioTask([&] { setParamValueImpl(nav, idx, val, param); });
 }
 
 void Display::setParamValueImpl(NavEntry nav, uint8_t idx, float val, UiParam* param) {
@@ -512,7 +507,6 @@ void Display::init() {
 
 void Display::setPipeline(DspPipeline* pipeline, PresetManager* presetMgr) {
     _pipeline  = pipeline;
-    syncModuleOrder(_pipeline);
     _presetMgr = presetMgr;
     if (_presetMgr && _presetMgr->hasMainMenuParam()) {
         _presetMgr->loadMainMenuParam(&_mmparam);
@@ -590,11 +584,27 @@ void Display::popScreen() {
     _focusIdx = 1; _mainMenuTab = 0; _mainMenuActiveParam = 0; _editMode = false; _paramScroll = 0; _holdTracking = false; _dirty = true;
 }
 
+// Another graph runs: the page of an effect that is not in it closes, and the focus stays inside the list
+void Display::onModuleListChanged() {
+    auto listed = [](DisplayModuleID id) {
+        for (uint8_t i = 0; i < s_moduleCount; i++) if (MODULE_LIST[i].id == id) return true;
+        return false;
+    };
+    for (uint8_t i = 1; i <= _navTop; i++) {
+        if (_navStack[i].module == DisplayModuleID::NONE || listed(_navStack[i].module)) continue;
+        _navTop = i;
+        popScreen();
+    }
+    if (currentScreen() == ScreenID::DSP_LIST) _focusIdx = min<uint8_t>(_focusIdx, getItemCount() - 1);
+    _anim.modSweepActive = false;
+    _dirty = true;
+}
+
 NavEntry& Display::currentNav() { return _navStack[_navTop]; }
 ScreenID  Display::currentScreen() const { return _navStack[_navTop].screen; }
 
 void Display::update(EncoderEvent enc) {
-    syncModuleOrder(_pipeline);    // the DSP menu follows the chain order set from the app
+    if (syncModuleList(_pipeline)) onModuleListChanged();
     if (g_timerShutdownTriggered) {
         _powerOffUserRequest = true;
         _powerOffScreenActive = true;
@@ -627,28 +637,32 @@ void Display::update(EncoderEvent enc) {
     // ── Live meter polling (25 Hz for main menu and DSP list) ──
     if ((currentScreen() == ScreenID::MAIN_MENU || currentScreen() == ScreenID::DSP_LIST) && _pipeline) {
         uint32_t now = millis();
-        if (now - _lastMeterUpdate >= METER_UPDATE_INTERVAL_MS) {
+        std::unique_lock<std::recursive_mutex> lock(_pipeline->graphLock(), std::defer_lock);
+        if (now - _lastMeterUpdate >= METER_UPDATE_INTERVAL_MS && lock.try_lock()) {       // busy: on the next tick
             _lastMeterUpdate = now;
             Compander& comp = _pipeline->getCompander();
-            _companderEnv = comp.isEnabled() ? comp.getEnvLinear() : 0.0f;
-            _companderGainDb = comp.isEnabled() ? comp.getGainDb() : 0.0f;
+            _compRuns = _pipeline->runs(comp);
+            _companderEnv = _compRuns ? comp.getEnvLinear() : 0.0f;
+            _companderGainDb = _compRuns ? comp.getGainDb() : 0.0f;
             DRC& drc = _pipeline->getDrc();
-            for (uint8_t i = 0; i < 4; i++) _drcGainDb[i] = drc.isEnabled() ? drc.getBandGainDb(i) : 0.0f;
+            _drcRuns = _pipeline->runs(drc);
+            for (uint8_t i = 0; i < 4; i++) _drcGainDb[i] = _drcRuns ? drc.getBandGainDb(i) : 0.0f;
             DynamicBass& dynBass = _pipeline->getDynamicBass();
-            _dynBassAlpha = dynBass.isEnabled() ? dynBass.getAlpha() : 0.0f;
-            _dynBassEnergyDb = dynBass.isEnabled() ? dynBass.getEnergyDb() : -96.0f;
+            _dynBassRuns = _pipeline->runs(dynBass);
+            _dynBassAlpha = _dynBassRuns ? dynBass.getAlpha() : 0.0f;
+            _dynBassEnergyDb = _dynBassRuns ? dynBass.getEnergyDb() : -96.0f;
             DynamicEQ& dynEq = _pipeline->getDynamicEq();
-            _dynEqAlphaLow = dynEq.isEnabled() ? dynEq.getAlphaLow() : 0.0f;
-            _dynEqAlphaHigh = dynEq.isEnabled() ? dynEq.getAlphaHigh() : 0.0f;
-            _dynEqEnergyDb = dynEq.isEnabled() ? dynEq.getEnergyDb() : -96.0f;
-            IndexSelectableFilter& isf1 = _pipeline->getIsf1();
-            _isfLevelDb[0] = isf1.isEnabled() ? isf1.getCurrentLevelDb() : -96.0f;
-            _isfActiveA[0] = isf1.isEnabled() ? isf1.getActiveA() : 0;
-            _isfActiveB[0] = isf1.isEnabled() ? isf1.getActiveB() : 0;
-            IndexSelectableFilter& isf2 = _pipeline->getIsf2();
-            _isfLevelDb[1] = isf2.isEnabled() ? isf2.getCurrentLevelDb() : -96.0f;
-            _isfActiveA[1] = isf2.isEnabled() ? isf2.getActiveA() : 0;
-            _isfActiveB[1] = isf2.isEnabled() ? isf2.getActiveB() : 0;
+            _dynEqRuns = _pipeline->runs(dynEq);
+            _dynEqAlphaLow = _dynEqRuns ? dynEq.getAlphaLow() : 0.0f;
+            _dynEqAlphaHigh = _dynEqRuns ? dynEq.getAlphaHigh() : 0.0f;
+            _dynEqEnergyDb = _dynEqRuns ? dynEq.getEnergyDb() : -96.0f;
+            for (uint8_t i = 0; i < 2; i++) {
+                IndexSelectableFilter& isf = i ? _pipeline->getIsf2() : _pipeline->getIsf1();
+                _isfRuns[i] = _pipeline->runs(isf);
+                _isfLevelDb[i] = _isfRuns[i] ? isf.getCurrentLevelDb() : -96.0f;
+                _isfActiveA[i] = _isfRuns[i] ? isf.getActiveA() : 0;
+                _isfActiveB[i] = _isfRuns[i] ? isf.getActiveB() : 0;
+            }
             _dirty = true;
         }
     }
@@ -762,7 +776,23 @@ void Display::update(EncoderEvent enc) {
 bool Display::usesDoubleClick() const {
     const ScreenID s = currentScreen();
     return s == ScreenID::MAIN_MENU ||
-           (s == ScreenID::DSP_LIST && (uint8_t)(_focusIdx - DSP_LIST_MODULE_START_IDX) < MODULE_COUNT);
+           (s == ScreenID::DSP_LIST && (uint8_t)(_focusIdx - DSP_LIST_MODULE_START_IDX) < s_moduleCount);
+}
+
+/** The preset whose band is open: the page of the band itself keeps the number of the band. */
+uint8_t Display::editedIsfPreset() const {
+    for (int8_t i = _navTop - 1; i >= 0; i--)
+        if (_navStack[i].screen == ScreenID::EFFECT_EQ_COMMON) return _navStack[i].subContext;
+    return 0;
+}
+
+/** Sets a band of an EQ, or of a preset of an ISF. */
+void Display::setBand(DisplayModuleID id, uint8_t isfPreset, uint8_t band, const EQFilterParams& p) {
+    if (IndexSelectableFilter* isf = getIsfPtr(id)) {
+        ISFPreset one;                                  // setPreset() takes only this band out of it
+        one.filters.setBand(band, p);
+        onAudioTask([&] { isf->setPreset(isfPreset, one, ISF_SET_BAND, band); });
+    } else if (ParametricEQ* eq = getEqPtr(id)) onAudioTask([&] { eq->setBand(band, p); });
 }
 
 void Display::handleEncoder(EncoderEvent enc) {
@@ -920,7 +950,7 @@ void Display::handleEncoder(EncoderEvent enc) {
         }
         case ScreenID::DSP_LIST: {
             uint8_t moduleIdx = _focusIdx - DSP_LIST_MODULE_START_IDX;
-            if (moduleIdx < MODULE_COUNT) {
+            if (moduleIdx < s_moduleCount) {
                 const ModuleEntry& m = MODULE_LIST[moduleIdx];
                 if (m.isIsf) pushScreen(ScreenID::EFFECT_ISF_COMMON, m.id);
                 else if (m.isDrc) pushScreen(ScreenID::DRC_CONFIG, m.id);
@@ -1065,11 +1095,11 @@ void Display::handleEncoder(EncoderEvent enc) {
             }
             if (_focusIdx >= DSP_LIST_MODULE_START_IDX) {
                 uint8_t moduleIdx = _focusIdx - DSP_LIST_MODULE_START_IDX;
-                if (moduleIdx < MODULE_COUNT) {
+                if (moduleIdx < s_moduleCount) {
                     DspModule* mod = getModulePtr(MODULE_LIST[moduleIdx].id);
                     if (mod && mod->getModuleId() != MODULE_ID_PRE_GAIN && mod->getModuleId() != MODULE_ID_POST_GAIN) {
                         bool wasOn = mod->isEnabled();
-                        { auto job = [&]() { mod->setEnabled(!wasOn); }; g_audioCmdQ.runSync(job); }
+                        onAudioTask([&] { mod->setEnabled(!wasOn); });
                         // Module toggle sweep
                         _anim.modSweepActive = true;
                         _anim.modSweepExit = wasOn;  // if was on→off = exit sweep
@@ -1103,22 +1133,12 @@ void Display::handleEncoder(EncoderEvent enc) {
             } else if (_focusIdx >= itemOffset + 1 && _focusIdx <= itemOffset + MAX_EQ_BANDS) {
                 // Toggle band enable/disable
                 uint8_t bandIdx = _focusIdx - itemOffset - 1;
-                if (isIsfContext && isf) {
-                    // Toggle band for ISF preset
-                    uint8_t presetIdx = nav.subContext;
-                    const ISFPreset& preset = isf->getPreset(presetIdx);
-                    EQFilterParams bp = preset.filters.getBandParams(bandIdx);
+                if (isf || eq) {
+                    EQFilterParams bp = isf ? isf->getPreset(nav.subContext).filters.getBandParams(bandIdx) : eq->getBandParams(bandIdx);
                     bp.enabled = bp.enabled ? 0 : 1;
-                    ISFPreset newPreset;
-                    newPreset.thresholdDb = preset.thresholdDb;
-                    newPreset.valid = true;
-                    newPreset.filters.setPregain(preset.filters.getPregain());
-                    newPreset.filters.setBand(bandIdx, bp);
-                    isf->setPreset(presetIdx, newPreset, ISF_SET_BAND, bandIdx);
-                } else if (eq) {
-                    toggleEqBandSlot(eq, bandIdx);
-                    _eqBandCount = countEnabledEqBands(eq);
+                    setBand(nav.module, nav.subContext, bandIdx, bp);
                 }
+                if (eq) _eqBandCount = countEnabledEqBands(eq);
                 _editMode = false;
             } else onConfirm();
             _dirty = true; return;
@@ -1216,12 +1236,12 @@ void Display::onConfirm() {
         else if (_focusIdx == 3) {
             if (_pipeline) {
                 auto& isf = (nav.module == DisplayModuleID::ISF1) ? _pipeline->getIsf1() : _pipeline->getIsf2();
-                if (isf.getNumPresets() < ISF_MAX_PRESETS) isf.setNumPresets(isf.getNumPresets() + 1);
+                if (isf.getNumPresets() < ISF_MAX_PRESETS) onAudioTask([&] { isf.setNumPresets(isf.getNumPresets() + 1); });
             }
         } else if (_focusIdx == 4) {
             if (_pipeline) {
                 auto& isf = (nav.module == DisplayModuleID::ISF1) ? _pipeline->getIsf1() : _pipeline->getIsf2();
-                if (isf.getNumPresets() > 1) isf.setNumPresets(isf.getNumPresets() - 1);
+                if (isf.getNumPresets() > 1) onAudioTask([&] { isf.setNumPresets(isf.getNumPresets() - 1); });
             }
         } else if (_focusIdx >= firstPresetIdx) {
             uint8_t presetIdx = _focusIdx - firstPresetIdx;
@@ -1321,11 +1341,13 @@ void Display::onConfirm() {
                 if (_kb.target) *_kb.target = val;
                 if (_kb.returnScreen == ScreenID::EFFECT_ISF_COMMON) setParamValue(_kbContext, _kbParamIdx, val, nullptr);
                 else if (_kb.returnScreen == ScreenID::DRC_CONFIG && _pipeline) {
-                    DRC& drc = _pipeline->getDrc();
-                    if (_kbParamIdx == 0) drc.setCrossoverFreq(0, (int32_t)val);
-                    else if (_kbParamIdx == 1) drc.setCrossoverQ(0, FLOAT_TO_Q_Q610(val));
-                    else if (_kbParamIdx == 2) drc.setCrossoverFreq(1, (int32_t)val);
-                    else if (_kbParamIdx == 3) drc.setCrossoverQ(1, FLOAT_TO_Q_Q610(val));
+                    onAudioTask([&] {
+                        DRC& drc = _pipeline->getDrc();
+                        if (_kbParamIdx == 0) drc.setCrossoverFreq(0, (int32_t)val);
+                        else if (_kbParamIdx == 1) drc.setCrossoverQ(0, FLOAT_TO_Q_Q610(val));
+                        else if (_kbParamIdx == 2) drc.setCrossoverFreq(1, (int32_t)val);
+                        else if (_kbParamIdx == 3) drc.setCrossoverQ(1, FLOAT_TO_Q_Q610(val));
+                    });
                 }
                 popScreen();
             }
@@ -1352,28 +1374,28 @@ void Display::editDelta(int8_t dir) {
             _mmparam.vol = constrain(_mmparam.vol + dir, 0, 32);
             newValue = (float)_mmparam.vol;
             float db = -64.0f + _mmparam.vol * 64.0f / 32.0f;
-            pre.setGainDb(FLOAT_TO_DB_Q8(db)); pre.setMute(_mmparam.vol <= 0);
+            onAudioTask([&] { pre.setGainDb(FLOAT_TO_DB_Q8(db)); pre.setMute(_mmparam.vol <= 0); });
         } else if (p == 1) {
             ParametricEQ& pre = _pipeline->getPreEq();
             float old = ((float)_mmparam.bass / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
             _mmparam.bass = constrain(_mmparam.bass + dir, 0, 100);
             float nxt = ((float)_mmparam.bass / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
             oldValue = old; newValue = nxt;
-            EQFilterParams fp = pre.getBandParams(0); fp.gain = FLOAT_TO_DB_Q8(nxt); pre.setBand(0, fp);
+            EQFilterParams fp = pre.getBandParams(0); fp.gain = FLOAT_TO_DB_Q8(nxt); onAudioTask([&] { pre.setBand(0, fp); });
         } else if (p == 2) {
             ParametricEQ& pre = _pipeline->getPreEq();
             float old = ((float)_mmparam.mid / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
             _mmparam.mid = constrain(_mmparam.mid + dir, 0, 100);
             float nxt = ((float)_mmparam.mid / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
             oldValue = old; newValue = nxt;
-            EQFilterParams fp = pre.getBandParams(1); fp.gain = FLOAT_TO_DB_Q8(nxt); pre.setBand(1, fp);
+            EQFilterParams fp = pre.getBandParams(1); fp.gain = FLOAT_TO_DB_Q8(nxt); onAudioTask([&] { pre.setBand(1, fp); });
         } else if (p == 3) {
             ParametricEQ& pre = _pipeline->getPreEq();
             float old = ((float)_mmparam.treble / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
             _mmparam.treble = constrain(_mmparam.treble + dir, 0, 100);
             float nxt = ((float)_mmparam.treble / 100.0f) * (_maxRangeParam * 2.0f) - _maxRangeParam;
             oldValue = old; newValue = nxt;
-            EQFilterParams fp = pre.getBandParams(2); fp.gain = FLOAT_TO_DB_Q8(nxt); pre.setBand(2, fp);
+            EQFilterParams fp = pre.getBandParams(2); fp.gain = FLOAT_TO_DB_Q8(nxt); onAudioTask([&] { pre.setBand(2, fp); });
         }
         startValueAnimation(oldValue, newValue);
         _mainMenuLastEditMs = millis(); _mainMenuAutosaveArmed = true;
@@ -1381,6 +1403,7 @@ void Display::editDelta(int8_t dir) {
     }
     if (s == ScreenID::EQ_BAND_EDIT && _focusIdx == 0) {
         ParametricEQ* eq = getEqPtr(nav.module);
+        IndexSelectableFilter* isf = getIsfPtr(nav.module);
         uint8_t bandIdx = nav.subContext;
         EQFilterType oldType = _bandEditType;
         int8_t t = (int8_t)_bandEditType + dir;
@@ -1394,9 +1417,11 @@ void Display::editDelta(int8_t dir) {
         else if (!oldGain && newGain && _focusIdx > 0) _focusIdx++;
         _itemCount = getItemCount();
         if (_focusIdx >= _itemCount) _focusIdx = _itemCount - 1;
-        if (eq && bandIdx < MAX_EQ_BANDS) {
-            EQFilterParams p = eq->getBandParams(bandIdx);
-            p.type = (int16_t)_bandEditType; eq->setBand(bandIdx, p); 
+        if ((isf || eq) && bandIdx < MAX_EQ_BANDS) {
+            const uint8_t presetIdx = editedIsfPreset();
+            EQFilterParams p = isf ? isf->getPreset(presetIdx).filters.getBandParams(bandIdx) : eq->getBandParams(bandIdx);
+            p.type = (int16_t)_bandEditType;
+            setBand(nav.module, presetIdx, bandIdx, p);
         }
         _dirty = true; return;
     }
@@ -1416,17 +1441,9 @@ void Display::editDelta(int8_t dir) {
         
         // Get current band params
         EQFilterParams p;
-        uint8_t presetIdx = 0;
+        const uint8_t presetIdx = editedIsfPreset();
         
         if (isIsfContext && isf) {
-            // Find parent ISF preset context from nav stack
-            for (int8_t i = _navTop - 1; i >= 0; i--) {
-                if (_navStack[i].screen == ScreenID::EFFECT_EQ_COMMON && 
-                    (_navStack[i].module == DisplayModuleID::ISF1 || _navStack[i].module == DisplayModuleID::ISF2)) {
-                    presetIdx = _navStack[i].subContext;
-                    break;
-                }
-            }
             const ISFPreset& preset = isf->getPreset(presetIdx);
             p = preset.filters.getBandParams(bandIdx);
         } else if (eq) {
@@ -1459,18 +1476,7 @@ void Display::editDelta(int8_t dir) {
         }
         
         if (changed) {
-            if (isIsfContext && isf) {
-                // Update ISF preset band
-                const ISFPreset& preset = isf->getPreset(presetIdx);
-                ISFPreset newPreset;
-                newPreset.thresholdDb = preset.thresholdDb;
-                newPreset.valid = true;
-                newPreset.filters.setPregain(preset.filters.getPregain());
-                newPreset.filters.setBand(bandIdx, p);
-                isf->setPreset(presetIdx, newPreset, ISF_SET_BAND, bandIdx);
-            } else if (eq) {
-                eq->setBand(bandIdx, p);
-            }
+            setBand(nav.module, presetIdx, bandIdx, p);
             _dirty = true;
         }
         return;
@@ -1493,7 +1499,7 @@ void Display::editDelta(int8_t dir) {
                 newPreset.thresholdDb = (int16_t)(nxtThresh * 256.0f);
                 newPreset.valid = true;
                 newPreset.filters.setPregain(preset.filters.getPregain());
-                isf->setPreset(presetIdx, newPreset, ISF_SET_COMMON);
+                onAudioTask([&] { isf->setPreset(presetIdx, newPreset, ISF_SET_COMMON); });
                 _dirty = true;
             } else if (_focusIdx == itemOffset) {
                 // Edit Pregain for ISF preset - use ISFPreset with only pregain set
@@ -1504,14 +1510,14 @@ void Display::editDelta(int8_t dir) {
                 newPreset.thresholdDb = preset.thresholdDb;
                 newPreset.valid = true;
                 newPreset.filters.setPregain((int16_t)FLOAT_TO_DB_Q8(nxtGain));
-                isf->setPreset(presetIdx, newPreset, ISF_SET_COMMON);
+                onAudioTask([&] { isf->setPreset(presetIdx, newPreset, ISF_SET_COMMON); });
                 _dirty = true;
             }
         } else if (eq) {
             if (_focusIdx == 0) {
                 float cur = DB_Q8_TO_FLOAT((int16_t)(eq->getPregain()));
                 float nxt = constrain(cur + dir * 1.0f, -24.0f, 24.0f);
-                eq->setPregain((int16_t)FLOAT_TO_DB_Q8(nxt)); _dirty = true;
+                onAudioTask([&] { eq->setPregain((int16_t)FLOAT_TO_DB_Q8(nxt)); }); _dirty = true;
             }
         }
         return;
@@ -1523,13 +1529,13 @@ void Display::editDelta(int8_t dir) {
             int8_t m = (int8_t)drc._mode + dir;
             if (m < 0) m = 2;  // Wrap to 3-Band
             if (m > 2) m = 0;  // Wrap to Fullband
-            drc.setMode((DRCMode)m); _dirty = true; return;
+            onAudioTask([&] { drc.setMode((DRCMode)m); }); _dirty = true; return;
         } else if (_focusIdx == 1) {
             // CF Type: 0=Butter1, 1=LR2, 2=LR4, 3=Q-Ctrl
             int8_t t = (int8_t)drc._cfType + dir;
             if (t < 0) t = 3;  // Wrap to Q-Ctrl
             if (t > 3) t = 0;  // Wrap to Butter1
-            drc.setCrossoverType((DRCCrossoverType)t); _dirty = true; return;
+            onAudioTask([&] { drc.setCrossoverType((DRCCrossoverType)t); }); _dirty = true; return;
         }
     }
     if (s == ScreenID::EFFECT_COMMON || s == ScreenID::DRC_BAND_PARAMS) {
@@ -1557,12 +1563,14 @@ void Display::editDelta(int8_t dir) {
             else if (pi == 4) cur = (float)drc._bands[band].releaseMs;
             else if (pi == 5) cur = drc._bands[band].lookaheadMs;
             float nxt = constrain(cur + dir * drcParams[pi].step, drcParams[pi].minVal, drcParams[pi].maxVal);
-            if (pi == 0) { drc.setPregain(band, nxt); }
-            else if (pi == 1) drc.setThreshold(band, nxt);
-            else if (pi == 2) drc.setRatio(band,(int32_t)(nxt*100));
-            else if (pi == 3) drc.setAttackTime(band,(int32_t)nxt);
-            else if (pi == 4) drc.setReleaseTime(band,(int32_t)nxt);
-            else if (pi == 5) drc.setLookahead(band,nxt);
+            onAudioTask([&] {
+                if (pi == 0) drc.setPregain(band, nxt);
+                else if (pi == 1) drc.setThreshold(band, nxt);
+                else if (pi == 2) drc.setRatio(band,(int32_t)(nxt*100));
+                else if (pi == 3) drc.setAttackTime(band,(int32_t)nxt);
+                else if (pi == 4) drc.setReleaseTime(band,(int32_t)nxt);
+                else if (pi == 5) drc.setLookahead(band,nxt);
+            });
             _dirty = true;
         }
         return;
@@ -1630,7 +1638,7 @@ uint8_t Display::getItemCount() const {
         return n + 1; // +1 for BACK
     }
     case ScreenID::WIFI_INFO: return 1; // only BACK is focusable — everything else is read-only info
-    case ScreenID::DSP_LIST:  return MAX_PRESET_SLOTS + 1 + MODULE_COUNT + 1;
+    case ScreenID::DSP_LIST:  return MAX_PRESET_SLOTS + 1 + s_moduleCount + 1;
     case ScreenID::EFFECT_COMMON: { 
         NavEntry nav = _navStack[_navTop];
         uint8_t n = const_cast<Display*>(this)->getScreenParams(nav, nullptr); 
@@ -2085,24 +2093,21 @@ void Display::drawMainMenu() {
                 rowY += ROW_HM;
             };
 
-            Compander& comp = _pipeline->getCompander();
-            if (comp.isEnabled()) {
+            if (_compRuns) {
                 float gr = max(0.0f, min(100.0f, (-_companderGainDb) / 24.0f * 100.0f));
                 hBar("Comp", gr / 100.0f, Color::RED);
             }
-            DynamicBass& db = _pipeline->getDynamicBass();
-            if (db.isEnabled()) {
+            if (_dynBassRuns) {
                 float pct = max(0.0f, min(100.0f, (_dynBassEnergyDb + 60.0f) / 60.0f * 100.0f));
                 hBar("DBass", pct / 100.0f, _dynBassAlpha > 0.05f ? Color::GREEN : abs(_dynBassAlpha) <= 0.05f ? Color::YELLOW : _dynBassAlpha < -0.05f ? Color::RED : Color::ACCENT);
             }
-            DynamicEQ& deq = _pipeline->getDynamicEq();
-            if (deq.isEnabled()) {
+            if (_dynEqRuns) {
                 float pct = max(0.0f, min(100.0f, (_dynEqEnergyDb + 60.0f) / 60.0f * 100.0f));
                 float alphaFlat = max(0.0f, 1.0f - _dynEqAlphaLow - _dynEqAlphaHigh);
                 hBar("DEQ", pct / 100.0f, _dynEqAlphaLow > 0.02f ? Color::GREEN : alphaFlat > 0.5f ? Color::YELLOW : _dynEqAlphaHigh > 0.02f ? Color::RED : Color::ACCENT);
             }
             DRC& drcomp = _pipeline->getDrc();
-            if (drcomp.isEnabled()) {
+            if (_drcRuns) {
                 // Collapse to ONE row: chỉ hiện band đang bị nén nhiều nhất (worst-case GR).
                 // Băng nào "sống" phụ vào _mode — bands[] cố định 0=Full,1=Low,2=Mid,3=High,
                 // Fullband chỉ dùng slot 3, 2-Band bỏ qua Mid(1), 3-Band dùng đủ 0/1/2.
@@ -2122,8 +2127,8 @@ void Display::drawMainMenu() {
 
             // ISF1 / ISF2 — level meter theo RMS, đổi màu ACCENT khi đang crossfade
             // giữa 2 preset (activeA != activeB), tức lúc chuyển preset mượt qua slew time.
-            auto isfBar = [&](const char* lbl, IndexSelectableFilter& isf, uint8_t i) {
-                if (!isf.isEnabled()) return;
+            auto isfBar = [&](const char* lbl, uint8_t i) {
+                if (!_isfRuns[i]) return;
                 float lvl = constrain((_isfLevelDb[i] + 60.0f) / 60.0f, 0.0f, 1.0f);
                 bool blending = _isfActiveA[i] != _isfActiveB[i];
                 uint16_t col = blending ? Color::ACCENT
@@ -2132,8 +2137,8 @@ void Display::drawMainMenu() {
                                                         : Color::GREEN;
                 hBar(lbl, lvl, col);
             };
-            isfBar("ISF1", _pipeline->getIsf1(), 0);
-            isfBar("ISF2", _pipeline->getIsf2(), 1);
+            isfBar("ISF1", 0);
+            isfBar("ISF2", 1);
         }
 
     } else {
@@ -2572,7 +2577,7 @@ void Display::drawDspList() {
         if (mi >= visibleModuleRows - 1) firstModule = mi - (visibleModuleRows - 2);
     }
 
-    for (uint8_t i = 0; i < visibleModuleRows && (firstModule + i) < MODULE_COUNT; i++) {
+    for (uint8_t i = 0; i < visibleModuleRows && (firstModule + i) < s_moduleCount; i++) {
         uint8_t mi = firstModule + i;
         uint8_t itemIdx = DSP_LIST_MODULE_START_IDX + mi;
         bool focused = (_focusIdx == itemIdx);
@@ -2654,11 +2659,11 @@ void Display::drawDspList() {
                   holdFrac);
 
     // Scrollbar
-    if (MODULE_COUNT > visibleModuleRows) {
+    if (s_moduleCount > visibleModuleRows) {
         int16_t maY = HEADER_H + 4 + presetBoxH + 6 + saveH + 8;
         int16_t trackH = backY - maY - 4;
-        int16_t thumbH = trackH * visibleModuleRows / MODULE_COUNT;
-        int16_t thumbY = maY + trackH * firstModule / MODULE_COUNT;
+        int16_t thumbH = trackH * visibleModuleRows / s_moduleCount;
+        int16_t thumbY = maY + trackH * firstModule / s_moduleCount;
 
         d.fillRect(DISP_W - 4, maY, 3, trackH, Color::BORDER);
         d.fillRect(DISP_W - 4, thumbY, 3, thumbH, Color::ACCENT);
@@ -2670,7 +2675,7 @@ void Display::drawEffectCommon() {
     NavEntry& nav = currentNav();
 
     const char* modName = "Effect";
-    for (uint8_t i = 0; i < MODULE_COUNT; i++) {
+    for (uint8_t i = 0; i < s_moduleCount; i++) {
         if (MODULE_LIST[i].id == nav.module) {
             modName = MODULE_LIST[i].name;
             break;
@@ -2727,7 +2732,7 @@ void Display::drawEffectEqCommon() {
     NavEntry& nav = currentNav();
 
     const char* modName = "EQ";
-    for (uint8_t i = 0; i < MODULE_COUNT; i++) {
+    for (uint8_t i = 0; i < s_moduleCount; i++) {
         if (MODULE_LIST[i].id == nav.module) {
             modName = MODULE_LIST[i].name;
             break;
@@ -2973,17 +2978,7 @@ void Display::drawEqBandEdit() {
     IndexSelectableFilter* isf = getIsfPtr(nav.module);
     
     if (isIsfContext && isf && nav.subContext < MAX_EQ_BANDS) {
-        // ISF context: get band from ISF preset stored in parent nav
-        // Find parent ISF preset context from nav stack
-        uint8_t presetIdx = 0;
-        for (int8_t i = _navTop - 1; i >= 0; i--) {
-            if (_navStack[i].screen == ScreenID::EFFECT_EQ_COMMON && 
-                (_navStack[i].module == DisplayModuleID::ISF1 || _navStack[i].module == DisplayModuleID::ISF2)) {
-                presetIdx = _navStack[i].subContext;
-                break;
-            }
-        }
-        const ISFPreset& preset = isf->getPreset(presetIdx);
+        const ISFPreset& preset = isf->getPreset(editedIsfPreset());
         const EQFilterParams& bp = preset.filters.getBandParams(bandIdx);
         curFreq = (float)bp.f0;
         curGain = DB_Q8_TO_FLOAT(bp.gain);

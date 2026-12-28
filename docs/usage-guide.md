@@ -55,6 +55,17 @@ The sub output has two channels. The factory drawing has a **Mono** block on the
 
 The numbers beside the zoom buttons are the load of the two cores. The load of a single block is shown on the block.
 
+**Warnings** appear above the drawing. They stop nothing, **Apply** works all the same.
+
+| Warning about | What it means |
+|---|---|
+| a DRC or Limiter that is not the last effect | effects after it can raise the level again |
+| Post Gain or Sub Gain behind a Limiter | a gain above 0 dB raises what was limited. Put the Limiter behind it |
+| no low-pass on the way to the sub | the sub gets the full range |
+| a main output that is mono | its signal comes from a Mono block |
+| a Mixer | it adds a signal with filters to one without, and parts of the range can cancel out |
+| a core with almost no time left | its load is above 90 %, the sound can drop out |
+
 ### 3. EQ graph
 
 ![Panel of an EQ](./images/eq-panel.png)
@@ -175,7 +186,7 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 | turning red | load above 85 % |
 | flashing red | almost no memory left |
 
-**Display and encoder** (ESP32-S3, `USING_DISPLAY`): volume, bass, mid and treble, buttons for the Bluetooth module, brightness and WiFi, presets and the switches of the built-in blocks. The order of the blocks can only be changed in the app.
+**Display and encoder** (ESP32-S3, `USING_DISPLAY`): volume, bass, mid and treble, buttons for the Bluetooth module, brightness and WiFi, presets and a menu of effects. That menu shows the built-in blocks of the drawing in the order they run, with their switches and settings. Blocks you added are not in it, and the drawing itself can only be changed in the app.
 
 ### 8. If something is wrong
 
@@ -241,6 +252,17 @@ Ngõ ra sub có hai kênh. Sơ đồ xuất xưởng có khối **Mono** trên �
 **Tên khối** thuộc về hình vẽ: nằm trong bản nháp, preset và file. Trong CLI khối vẫn dùng tên ngắn, `eq3`.
 
 Hai con số cạnh nút zoom là tải của hai nhân. Tải của từng khối hiện trên khối đó.
+
+**Cảnh báo** hiện phía trên hình vẽ. Cảnh báo không chặn gì, vẫn bấm **Apply** được.
+
+| Cảnh báo về | Nghĩa là |
+|---|---|
+| DRC hoặc Limiter không đứng cuối | hiệu ứng phía sau có thể đẩy mức lên lại |
+| Post Gain hoặc Sub Gain đứng sau Limiter | gain trên 0 dB nâng lại phần vừa được chặn. Nên đặt Limiter sau nó |
+| đường ra sub không có low-pass | sub nhận cả dải tần |
+| ngõ ra chính là mono | tín hiệu của nó lấy từ một khối Mono |
+| Mixer | cộng tín hiệu đã qua filter với tín hiệu chưa qua, một phần dải tần có thể triệt nhau |
+| một nhân gần hết thời gian xử lý | tải trên 90 %, tiếng có thể bị ngắt |
 
 ### 3. Đồ thị EQ
 
@@ -348,7 +370,7 @@ Tuỳ board, xem [pin_config.h](../include/pin_config.h).
 | ngả sang đỏ | tải trên 85 % |
 | nháy đỏ | gần hết bộ nhớ |
 
-**Màn hình và núm xoay** (ESP32-S3, `USING_DISPLAY`): âm lượng, bass, mid, treble, các nút cho module Bluetooth, độ sáng và WiFi, preset và công tắc của các khối có sẵn. Thứ tự các khối chỉ đổi được trong app.
+**Màn hình và núm xoay** (ESP32-S3, `USING_DISPLAY`): âm lượng, bass, mid, treble, các nút cho module Bluetooth, độ sáng và WiFi, preset và danh sách hiệu ứng. Danh sách này gồm các khối có sẵn đang nằm trong hình vẽ, theo thứ tự chạy, kèm công tắc và thông số. Khối bạn thêm vào không có ở đây, và hình vẽ chỉ sửa được trong app.
 
 ### 8. Khi có vấn đề
 

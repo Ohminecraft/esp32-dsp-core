@@ -76,6 +76,19 @@ template <class P> static void useNow(P& p, typename P::GraphUpdate& u) {
     p.useGraph(u);
 }
 static const size_t V20_TAP = 2;                 // the sub leaves the main chain after Pre EQ
+// The effects in the order they run
+template <class P> static std::vector<DspModule*> inOrder(P& p, bool sub) {
+    if constexpr (requires { p.getLane(sub, nullptr); }) {
+        std::vector<DspModule*> m(64);
+        m.resize(p.getLane(sub, m.data()));
+        return m;
+    } else {
+#ifdef USING_SUB_OUT
+        if (sub) return { p.getSubChain(), p.getSubChain() + p.getSubChainLength() };
+#endif
+        return { p.getChain(), p.getChain() + p.getChainLength() };
+    }
+}
 template <class P> static void service(P& p) { if constexpr (requires { p.serviceGraph(true); }) p.serviceGraph(true); }
 // `ids` has room for one more
 template <class P> static void setOrder(P& p, uint8_t* ids, size_t n, bool sub) {
@@ -276,10 +289,10 @@ int main(int argc, char** argv) {
             service(*p);
             setMask(*p, cfg.next());
             const auto load = [&](DspModule& m) { m.loadCyc = isVirtualBass(m.getModuleId()) ? 0 : cfg.pick(170000); };
-            for (size_t m = 0; m < p->getChainLength(); m++) load(*p->getChain()[m]);
+            for (DspModule* m : inOrder(*p, false)) load(*m);
 #ifdef USING_SUB_OUT
             setSubMask(*p, cfg.next());
-            for (size_t m = 0; m < p->getSubChainLength(); m++) load(*p->getSubChain()[m]);
+            for (DspModule* m : inOrder(*p, true)) load(*m);
 #endif
             p->rebalance(N);
             printf("seed %d split %d: %d main %d sub\n", seed, i, (int)without(*p, p->getSplit(), mains), (int)without(*p, p->getSubSplit(), subs));

@@ -59,6 +59,7 @@ let drag = null;                                        // see onDown()
 let applying = null;                                    // { graph, settings }: on its way to the device; settings: those of a file
 let exporting = false;
 let refused = null;                                     // { text, block }
+let overloaded = [];                                    // cores with almost no time left
 let synced = false;                                     // a complete state dump has come in
 let zoom = 1, zoomByHand = false;
 let pad = { x: 0, y: 0 };                               // free space around the drawing, in pixels
@@ -488,6 +489,10 @@ function showCores() {
         const e = el(dom.cores, 'span', `sc-core${v > 90 ? ' sc-over' : v > 75 ? ' sc-high' : ''}`, `Core ${i} `);
         el(e, 'b', '', `${v.toFixed(0)} %`);
     });
+    const now = schemCore.overload(c, overloaded);
+    if (now.join() === overloaded.join()) return;
+    overloaded = now;
+    showNotes();
 }
 
 function showSelection() {
@@ -529,6 +534,7 @@ function showNotes() {
     if (refused) note('sc-error', refused.text);
     if (draft.file?.notes.length) note('sc-warning sc-list', draft.file.notes.join('\n'));
     if (!graph()) return;
+    overloaded.forEach(i => note('sc-warning', `Core ${i} has almost no time left, the sound can drop out. Switch off effects or take them out of the graph.`));
     const settings = blockSettings.ofGraph(device.model, graph(), draft.file?.settings);
     schemCore.warnings(graph(), (id) => blockSettings.hasLowPass(settings[id]), (id) => blockSettings.shiftsPhase(nodeOf(id), settings[id]),
         (id) => settings[id]?.gain > 0).forEach(t => note('sc-warning', t));

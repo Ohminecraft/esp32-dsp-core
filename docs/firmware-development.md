@@ -115,9 +115,10 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
 | `cli`, `schematic`, `schem_file`, `ws` | the logic of the app against the firmware code, `schem_file` for Export and Import |
 | `pipeline` | output equal to that of firmware `REF`, bit by bit |
+| `display` | the TFT menu against the effect graph: its list of effects, every value, and that every edit goes through the audio task |
 | `audio_io`, `system`, `prof`, `encoder` | I2S setup and fades, mute, CPU profile, button of the encoder |
 
-They do not cover I2S, timing, WiFi, the display and the sound itself. Those need a board.
+They do not cover I2S, timing, WiFi, what the display looks like and the sound itself. Those need a board.
 
 ### Control app
 
@@ -190,7 +191,7 @@ ONLY="graph blocks" bash test/host/run.sh    # một số
 REF=<commit> bash test/host/run.sh           # so với phiên bản khác
 ```
 
-Từng test kiểm tra gì: [bảng ở phần tiếng Anh](#host-tests). Host test không kiểm tra được I2S, thời gian chạy, WiFi, màn hình và âm thanh thật, những thứ đó phải thử trên board.
+Từng test kiểm tra gì: [bảng ở phần tiếng Anh](#host-tests). Host test không kiểm tra được I2S, thời gian chạy, WiFi, hình ảnh trên màn hình và âm thanh thật, những thứ đó phải thử trên board.
 
 ### App điều khiển
 

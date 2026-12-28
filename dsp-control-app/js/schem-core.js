@@ -168,6 +168,9 @@ function warnings(g, hasLowPass, shiftsPhase = () => false, raises = () => false
     return out;
 }
 
+/** The cores with almost no time left, above 90 %. `before`: those of the last time, they have to come down to 85 %. */
+const overload = (cores, before = []) => (cores ?? []).flatMap((load, i) => load !== null && load > (before.includes(i) ? 85 : 90) ? [i] : []);
+
 // ─── Geometry ────────────────────────────────────────────────────────────────
 
 const ACROSS = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
@@ -384,5 +387,5 @@ function createDraft(steps = 100) {
     return draft;
 }
 
-return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, sides, turn, rect, settle, spread, shift, pinAt, route, routes, distance, createDraft };
+return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, overload, sides, turn, rect, settle, spread, shift, pinAt, route, routes, distance, createDraft };
 })();

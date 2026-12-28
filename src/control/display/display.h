@@ -391,6 +391,7 @@ private:
     bool     _clockAbsent = true;
 
     // ── Live meter data (for DSP list screen) ─────────────────────────────────
+    bool     _compRuns = false, _drcRuns = false, _dynBassRuns = false, _dynEqRuns = false, _isfRuns[2] = {};  // on, in the graph
     float    _companderEnv    = 0.0f;  // envelope 0..1
     float    _companderGainDb = 0.0f;  // gain reduction dB (negative)
     float    _drcGainDb[4]    = {0.0f, 0.0f, 0.0f, 0.0f}; // per-band gain reduction
@@ -412,6 +413,7 @@ private:
     void pushScreen(ScreenID s, DisplayModuleID mod = DisplayModuleID::NONE,
                     uint8_t subCtx = 0);
     void popScreen();
+    void onModuleListChanged();
     NavEntry& currentNav();
     ScreenID  currentScreen() const;
 
@@ -592,6 +594,8 @@ private:
     ParametricEQ* getEqPtr(DisplayModuleID id);
     IndexSelectableFilter* getIsfPtr(DisplayModuleID id);
     DspModule* getModulePtr(DisplayModuleID id);
+    uint8_t editedIsfPreset() const;
+    void setBand(DisplayModuleID id, uint8_t isfPreset, uint8_t band, const EQFilterParams& p);
 
     // ── Utility ───────────────────────────────────────────────────────────────
     static void formatFloat(char* buf, uint8_t bufLen,

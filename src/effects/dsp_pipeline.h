@@ -251,9 +251,7 @@ public:
     /** false (graph untouched) when `ids` is not a permutation of the movable modules. */
     bool     setOrder(DspGraph& g, bool sub, const uint8_t* ids, size_t n) const;
 
-    /** Position of a module in _chain[] or -1 (e.g. ISF 2 when it runs in the sub chain). */
-    int      getChainPos(uint8_t moduleId) const;
-    /** Even = stable. Odd while a reorder is in progress; changes with every reorder (display polls it). */
+    /** Another number whenever another graph has taken over. The display polls it. */
     uint32_t getChainOrderVersion() const { return _orderVer; }
 
     /** Enable bits in the stable (legacy-compatible) layout described above. */
@@ -304,7 +302,7 @@ private:
     DRC                     _drc;           // [12]
     VolumeControl           _postGain;      // [13]
 
-    DspModule* _chain[CHAIN_LENGTH];        // sorted by their place in the graph; blocks that are not in it at the end
+    DspModule* _chain[CHAIN_LENGTH];        // built-in blocks, whatever the graph
     DspModule* _defaultChain[CHAIN_LENGTH]; // factory order
     volatile uint32_t _orderVer = 0;
     DspGraph*    _graph = nullptr;          // allocated by init(): static RAM is nearly full on the classic ESP32

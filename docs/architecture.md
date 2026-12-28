@@ -66,7 +66,7 @@ In a build without `USING_SUB_OUT` there is no sub path, and ISF 2 sits after IS
 
 ### 4. Commands
 
-USB and WebSocket carry the same frames, see [Protocol](./protocol.md). Commands arrive on core 0. Whatever changes an effect goes through a queue to the audio task, which applies at most 8 commands or 1.5 ms of work per block and reports the result back. So only the audio task changes effects that are running; a few editors of the TFT menu still bypass this.
+USB and WebSocket carry the same frames, see [Protocol](./protocol.md). Commands arrive on core 0. Whatever changes an effect goes through a queue to the audio task, which applies at most 8 commands or 1.5 ms of work per block and reports the result back. So only the audio task changes effects that are running. The TFT menu uses the same queue.
 
 `GET_ALL_STATE` answers with everything the app needs: parameters, graph, list of blocks and system settings. Over WebSocket the frames are packed into messages of up to 2 KB.
 
@@ -136,7 +136,7 @@ Thứ tự các khối lúc xuất xưởng nằm trong [bảng ở phần tiế
 
 ### 4. Lệnh điều khiển
 
-USB và WebSocket mang cùng một loại frame, xem [Giao thức](./protocol.md#tiếng-việt). Lệnh đến core 0. Mọi thay đổi lên hiệu ứng đi qua một hàng đợi đến task Audio, mỗi block xử lý nhiều nhất 8 lệnh hoặc 1.5 ms, rồi báo kết quả lại. Nhờ vậy chỉ task Audio thay đổi hiệu ứng đang chạy; riêng vài màn hình chỉnh trong menu TFT vẫn chưa theo cách này.
+USB và WebSocket mang cùng một loại frame, xem [Giao thức](./protocol.md#tiếng-việt). Lệnh đến core 0. Mọi thay đổi lên hiệu ứng đi qua một hàng đợi đến task Audio, mỗi block xử lý nhiều nhất 8 lệnh hoặc 1.5 ms, rồi báo kết quả lại. Nhờ vậy chỉ task Audio thay đổi hiệu ứng đang chạy. Menu TFT cũng dùng hàng đợi này.
 
 `GET_ALL_STATE` trả về mọi thứ app cần: tham số, sơ đồ, danh sách khối và cài đặt hệ thống. Qua WebSocket các frame được gộp thành gói tối đa 2 KB.
 

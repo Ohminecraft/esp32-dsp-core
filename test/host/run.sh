@@ -38,7 +38,7 @@ compile() {   # <dir> <source> [more flags]
 objects() {   # <dir>
     local d="$1" t f; t=$(tree "$d")
     if [ -f "$B/$d/stamp" ] && [ -z "$(find "$t/include" "$t/src" stub -newer "$B/$d/stamp" ! -name embedded_ui.h -type f 2>/dev/null | head -1)" ]; then return; fi
-    rm -rf "${B:?}/$d" && mkdir -p "$B/$d/inc" && cp "$t"/include/*.h "$B/$d/inc/"
+    rm -rf "${B:?}/$d" && mkdir -p "$B/$d/inc" && cp -r "$t"/include/*.h "$t/include/assets" "$B/$d/inc/"
     if [ "${d#*_}" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$B/$d/inc/config.h"; fi
     for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp; do
         [ -f "$f" ] && job compile "$d" "$f"
@@ -92,6 +92,7 @@ for v in sub nosub; do
         wanted graph_cmd   && job link $n graph_cmd_$v test_graph_cmd.cpp $(control $n) $(effects $n)
         wanted control     && job link $n control_$v test_control.cpp $(control $n) $(effects $n)
         wanted control_tft && job link $n control_tft_$v -DUSING_DISPLAY test_control.cpp "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" $(effects $n)
+        wanted display     && job link $n display_$v -DUSING_DISPLAY $fake test_display.cpp "$fw/control/display/display.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" $(effects $n)
         for w in ref new; do
             wanted pipeline && job link ${w}_$v pipeline_${w}_$v test_pipeline.cpp $(effects ${w}_$v)
             wanted protocol && job link ${w}_$v protocol_${w}_$v test_protocol.cpp $(control ${w}_$v) $(effects ${w}_$v)
@@ -139,7 +140,7 @@ for t in graph filter compander bassenh dcblock limiter delay xover exciter isf 
 wanted loudness && for p in use 44100 48000 96000; do start loudness_$p "$B/loudness.exe" $p; done
 for t in audio_io swap; do wanted $t && start ${t}_mono "$B/${t}_mono.exe"; done      # sub output with one channel (classic ESP32)
 for v in sub nosub; do
-    for t in blocks prof swap control control_tft; do wanted $t && start ${t}_$v "$B/${t}_$v.exe"; done
+    for t in blocks prof swap control control_tft display; do wanted $t && start ${t}_$v "$B/${t}_$v.exe"; done
     if wanted graph_cmd; then for p in commands websocket control rate; do start graph_cmd_${v}_$p "$B/graph_cmd_$v.exe" $p; done; fi
     wanted preset && start preset_$v "$B/preset_$v.exe" "$B/slots_$v.txt"
 done
