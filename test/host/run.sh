@@ -40,7 +40,7 @@ objects() {   # <dir>
     if [ -f "$B/$d/stamp" ] && [ -z "$(find "$t/include" "$t/src" stub -newer "$B/$d/stamp" ! -name embedded_ui.h -type f 2>/dev/null | head -1)" ]; then return; fi
     rm -rf "${B:?}/$d" && mkdir -p "$B/$d/inc" && cp -r "$t"/include/*.h "$t/include/assets" "$B/$d/inc/"
     if [ "${d#*_}" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$B/$d/inc/config.h"; fi
-    for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp; do
+    for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp "$t"/src/control/bt_link.cpp; do
         [ -f "$f" ] && job compile "$d" "$f"
     done
     stamps+=("$B/$d/stamp")
@@ -61,8 +61,8 @@ link() {      # <dir> <exe> <sources, objects and flags>
     # shellcheck disable=SC2086
     g++ $FLAGS -I"$B/$d/inc" -I"$(tree "$d")/src" -o "$B/$exe.exe" "$@" $LIBS || touch "$B/failed"
 }
-effects() { ls "$B/$1"/*.o | grep -v -e param_controller -e preset_ -e graph_control; }
-control() { ls "$B/$1"/*.o | grep -e param_controller -e preset_ -e graph_control; }
+effects() { ls "$B/$1"/*.o | grep -v -e param_controller -e preset_ -e graph_control -e bt_link; }
+control() { ls "$B/$1"/*.o | grep -e param_controller -e preset_ -e graph_control -e bt_link; }
 fw="$ROOT/src"
 fake="-DHOST_FAKE_TIME"
 wanted graph    && job link new_sub graph test_graph.cpp "$fw/effects/dsp_graph.cpp"
@@ -82,10 +82,12 @@ wanted swap     && job link new_sub swap_mono -DSUB_OUT_CHANNELS=1 test_swap.cpp
 wanted system   && job link new_sub system $fake test_system.cpp "$fw/control/system_control.cpp"
 wanted encoder  && job link new_sub encoder $fake test_encoder.cpp "$fw/control/display/encoder.cpp"
 # shellcheck disable=SC2046
-wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" $(effects new_sub)
+wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" $(effects new_sub)
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
 # shellcheck disable=SC2046
 wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
+# shellcheck disable=SC2046
+wanted bt       && job link new_sub bt $fake -DREAL_SOUNDS -DREAL_BT -DUSING_AT_COMMAND_FOR_BT test_bt.cpp "$fw/audio/sound_player.cpp" "$fw/control/bt_at.cpp" "$fw/control/bt_link.cpp" $(control new_sub | grep -v bt_link) $(effects new_sub)
 for v in sub nosub; do
     n=new_$v
     # shellcheck disable=SC2046
@@ -96,8 +98,8 @@ for v in sub nosub; do
         wanted preset      && job link $n preset_$v test_preset.cpp $(control $n) $(effects $n)
         wanted graph_cmd   && job link $n graph_cmd_$v test_graph_cmd.cpp $(control $n) $(effects $n)
         wanted control     && job link $n control_$v test_control.cpp $(control $n) $(effects $n)
-        wanted control_tft && job link $n control_tft_$v -DUSING_DISPLAY test_control.cpp "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" $(effects $n)
-        wanted display     && job link $n display_$v -DUSING_DISPLAY $fake test_display.cpp "$fw/control/display/display.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" $(effects $n)
+        wanted control_tft && job link $n control_tft_$v -DUSING_DISPLAY test_control.cpp "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" $(effects $n)
+        wanted display     && job link $n display_$v -DUSING_DISPLAY $fake test_display.cpp "$fw/control/display/display.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" $(effects $n)
         for w in ref new; do
             wanted pipeline && job link ${w}_$v pipeline_${w}_$v test_pipeline.cpp $(effects ${w}_$v)
             wanted protocol && job link ${w}_$v protocol_${w}_$v test_protocol.cpp $(control ${w}_$v) $(effects ${w}_$v)
@@ -141,7 +143,7 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder battery latch sound; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io encoder battery latch sound bt; do wanted $t && start $t "$B/$t.exe"; done
 wanted loudness && for p in use 44100 48000 96000; do start loudness_$p "$B/loudness.exe" $p; done
 for t in audio_io swap; do wanted $t && start ${t}_mono "$B/${t}_mono.exe"; done      # sub output with one channel (classic ESP32)
 for v in sub nosub; do

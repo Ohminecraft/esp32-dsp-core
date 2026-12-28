@@ -84,6 +84,8 @@ export const CMD = {
     SYS_SET:     0x58,         // app -> device: [key][value f32]; ACK 0 = accepted
     SYS_GET:     0x59,         // app -> device: no payload
     SYS_REPORT:  0x5A,         // device -> app: [key][value f32]
+    SYS_TEXT_SET:    0x68,     // app -> device: [key][text, 48 bytes at most]; ACK 0 = accepted
+    SYS_TEXT_REPORT: 0x69,     // device -> app: [key][text]
     // Effect graph, MODULE.SYSTEM — see control/graph_cmd.h and graph-core.js. Frame: [index][count][up to 60 bytes]
     SET_GRAPH:    0x5B,        // app -> device: one frame, empty = factory graph; ACK 0 = accepted, [1][error][block] = refused
     GET_GRAPH:    0x5C,        // app -> device: no payload

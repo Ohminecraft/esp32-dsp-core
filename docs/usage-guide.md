@@ -144,7 +144,7 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `set eq1.filter svf` | how the filters of a block are calculated: `biquad` or `svf` |
 | `get bassenh1.adv`, `set bassenh1.adv.gate -100` | [hidden parameters](./parameter-tuning.md#hidden-parameters) of an effect, which no panel shows. `set bassenh1.adv factory` puts them back |
 | `sys` | show the system settings |
-| `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off |
+| `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off and for Bluetooth |
 | `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
 | `log on`, `prof on` | show the log and the CPU profile of the device |
 
@@ -161,7 +161,8 @@ System settings are applied and stored at once:
 | `sys.power_on_ms` | how long to hold the power button to switch on, 0 to 10000. 0 = at once |
 | `sys.power_off_ms` | how long to hold it to switch off, 1000 to 20000 |
 | `sys.auto_off_min` | switch off after so many minutes without a clock or with an input quieter than `sys.mute_db`, up to 1440. 0 = never |
-| `sys.startup_db`, `sys.shutdown_db` | level of the [sounds](#sounds) for switching on and off, -60 to 0 dB |
+| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db` | level of the [sounds](#sounds), -60 to 0 dB |
+| `sys.bt_query`, `sys.bt_connected` | how the Bluetooth module is asked for the connected device, see [Sounds for Bluetooth](#bluetooth-sounds) |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | battery: cells in series, capacity, shunt of the INA226. Only there when the device has one |
 
 `sys defaults` sets them back, except WiFi and battery. `reboot` restarts the device.
@@ -199,6 +200,26 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 - They need the clock of the source. If none comes within 10 seconds after switching on, or if there is none when the device switches off, there is no sound.
 - The first one is only played after switching on, not after `reboot`. A new sample rate, for example when a phone connects, ends it.
 - When switching off, the music fades out first. If the battery is empty the device switches off without a sound.
+
+<a name="bluetooth-sounds"></a>
+**Sounds for Bluetooth** (ESP32-S3 with 16 MB flash, and a module that takes AT commands): one for a device that connects, one for a device that disconnects.
+
+| Command | Does |
+|---|---|
+| `sound connect load`, `sound disconnect load` | store the first 3 seconds of a file. `play` and `remove` as above |
+| `set sys.connect_db -20`, `set sys.disconnect_db -20` | level, -10 dB at first |
+| `set sys.bt_query AT+GRBN` | the command that asks for the connected device |
+| `set sys.bt_connected +REMOTE_NAME` | the text that its answer has when a device is connected |
+| `sys` | `sys.bt_device` shows what the module answered last |
+
+The module does not say by itself that a device came or went, so the ESP32 asks it. Each firmware of a module has commands of its own: try yours with `atcmd <command>`, once with a device and once without, and take a text that only comes with a device. Both texts can have up to 48 characters.
+
+- It asks once per second while no device is connected. While one is, it asks only when the input has been quieter than `sys.mute_db` for a second, so never during music. Nothing is asked while neither of the two sounds is stored.
+- A device that goes away is noticed after two answers without it. No answer at all changes nothing.
+- A second device that connects while the first one is still there has no sound.
+- If connecting changes the sample rate, the sound that was cut off is played again from its start.
+- A device that is connected already after `reboot` has no sound, after switching on it has one.
+- For 3 seconds after an `atcmd` the device does not ask, so that you see the whole answer.
 
 **Status light** (ESP32-S3):
 
@@ -352,7 +373,7 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 - `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng.
-- `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat).
+- `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat), `sound connect load` nạp [âm Bluetooth](#am-bluetooth).
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
 - `log on` hiện log của thiết bị, `prof on` hiện thêm số đo CPU.
 
@@ -369,7 +390,8 @@ Các cài đặt hệ thống có tác dụng và được lưu ngay:
 | `sys.power_on_ms` | giữ nút nguồn bao lâu để bật, 0 đến 10000. 0 = bật ngay |
 | `sys.power_off_ms` | giữ nút nguồn bao lâu để tắt, 1000 đến 20000 |
 | `sys.auto_off_min` | tự tắt sau bao nhiêu phút mất clock hoặc tín hiệu nhỏ hơn `sys.mute_db`, tối đa 1440. 0 = không tự tắt |
-| `sys.startup_db`, `sys.shutdown_db` | âm lượng của [âm bật và âm tắt](#am-bat-tat), -60 đến 0 dB |
+| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db` | âm lượng của [âm bật, âm tắt](#am-bat-tat) và [âm Bluetooth](#am-bluetooth), -60 đến 0 dB |
+| `sys.bt_query`, `sys.bt_connected` | cách hỏi module Bluetooth xem có thiết bị nào đang kết nối, xem [Âm Bluetooth](#am-bluetooth) |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | pin: số cell nối tiếp, dung lượng, điện trở shunt của INA226. Chỉ có khi thiết bị gắn INA226 |
 
 `sys defaults` đưa về mặc định, trừ WiFi và pin. `reboot` khởi động lại thiết bị.
@@ -407,6 +429,26 @@ Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_res
 - Cần có clock của nguồn phát. Nếu trong 10 giây sau khi bật không có clock, hoặc lúc tắt không có clock, thì không có âm.
 - Âm bật chỉ phát khi bật máy, không phát sau `reboot`. Đổi tần số lấy mẫu, ví dụ lúc điện thoại kết nối, sẽ ngắt âm này.
 - Khi tắt, nhạc nhỏ dần rồi mới tới âm tắt. Hết pin thì tắt ngay, không có âm.
+
+<a name="am-bluetooth"></a>
+**Âm Bluetooth** (ESP32-S3 có flash 16 MB, và module nhận lệnh AT): một âm khi có thiết bị kết nối, một âm khi thiết bị ngắt kết nối.
+
+| Lệnh | Tác dụng |
+|---|---|
+| `sound connect load`, `sound disconnect load` | lưu 3 giây đầu của file. `play` và `remove` như trên |
+| `set sys.connect_db -20`, `set sys.disconnect_db -20` | âm lượng, ban đầu là -10 dB |
+| `set sys.bt_query AT+GRBN` | lệnh dùng để hỏi thiết bị đang kết nối |
+| `set sys.bt_connected +REMOTE_NAME` | đoạn chữ có trong câu trả lời khi có thiết bị kết nối |
+| `sys` | `sys.bt_device` cho biết module trả lời gì lần gần nhất |
+
+Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 phải hỏi. Mỗi firmware của module có lệnh riêng: thử lệnh của bạn bằng `atcmd <lệnh>`, một lần khi có thiết bị và một lần khi không có, rồi lấy đoạn chữ chỉ xuất hiện khi có thiết bị. Mỗi đoạn dài tối đa 48 ký tự.
+
+- Khi chưa có thiết bị nào, mỗi giây hỏi một lần. Khi đã có, chỉ hỏi lúc tín hiệu nhỏ hơn `sys.mute_db` được một giây, nên không bao giờ hỏi trong lúc phát nhạc. Nếu chưa nạp âm nào trong hai âm này thì không hỏi.
+- Thiết bị được coi là đã ngắt sau hai lần trả lời liên tiếp không có thiết bị. Không trả lời thì không thay đổi gì.
+- Thiết bị thứ hai kết nối trong lúc thiết bị thứ nhất vẫn còn thì không có âm.
+- Nếu lúc kết nối bị đổi tần số lấy mẫu, âm bị ngắt giữa chừng sẽ được phát lại từ đầu.
+- Thiết bị đã kết nối sẵn thì không có âm sau `reboot`, nhưng có âm sau khi bật máy.
+- Trong 3 giây sau một lệnh `atcmd` thì không hỏi, để bạn thấy trọn câu trả lời.
 
 **Đèn trạng thái** (ESP32-S3):
 

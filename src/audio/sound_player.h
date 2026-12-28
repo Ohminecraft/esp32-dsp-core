@@ -1,11 +1,12 @@
 /**
  * @file sound_player.h
- * @brief The user's own sounds for switching on and off: stored in the partition "spiffs", played into the input of the DSP.
+ * @brief The user's own sounds for switching on and off, and for a Bluetooth device that connects or disconnects: stored in the
+ *        partition "spiffs", played into the input of the DSP.
  *
  * They go through the effects like music, so a crossover and a Limiter hold for them as well.
  *
- * Stored: 16-bit PCM at 48 kHz, one or two channels, at most 5 s. The app converts the file. Each sound has a slot of 1 MB that starts
- * at a 64 KB boundary of the flash; its header is written last, so a header that is there means that the sound is complete.
+ * Stored: 16-bit PCM at 48 kHz, one or two channels, at most 5 s for switching on and off (slots of 1 MB), 3 s for Bluetooth (640 KB,
+ * what is left of the partition). The app converts the file. A slot starts at a 64 KB boundary of the flash; its header is written last, so a header that is there means that the sound is complete.
  * A new sound is collected in PSRAM first. Erasing and writing stop both cores again and again: the output has to be silent then, see
  * writing() and service(). Without that partition or without PSRAM there are no sounds (ESP32 with 4 MB).
  *
@@ -38,17 +39,18 @@ struct UartCommand;
 #define CMD_SOUND_DATA   0x66
 #define CMD_SOUND_REPORT 0x67
 
-enum SoundSlot : uint8_t { SOUND_STARTUP = 0, SOUND_SHUTDOWN = 1, SOUND_SLOTS = 2 };
+enum SoundSlot : uint8_t { SOUND_STARTUP = 0, SOUND_SHUTDOWN = 1, SOUND_CONNECT = 2, SOUND_DISCONNECT = 3, SOUND_SLOTS = 4 };
 enum SoundResult : uint8_t { SOUND_OK = 0, SOUND_BAD_CRC = 1, SOUND_BAD_FLASH = 2 };
 
-constexpr uint32_t SOUND_RATE       = 48000;
-constexpr uint32_t SOUND_MAX_FRAMES = 5 * SOUND_RATE;
-constexpr uint32_t SOUND_ACK_BYTES  = 960;          // 16 frames of data
+constexpr uint32_t SOUND_RATE      = 48000;
+constexpr uint32_t SOUND_ACK_BYTES = 960;           // 16 frames of data
+constexpr uint32_t soundMaxFrames(uint8_t slot) { return (slot < SOUND_CONNECT ? 5 : 3) * SOUND_RATE; }
 
 class SoundPlayer {
 public:
     bool begin();                           // false: there is no room for sounds on this device
     bool available() const { return _part != nullptr; }
+    bool has(uint8_t slot) const { return slot < SOUND_SLOTS && _sound[slot].pcm; }
 
     // ── any task of core 0 ──
     void command(const UartCommand& cmd, UartProtocol& uart);
@@ -78,7 +80,7 @@ private:
 
     const esp_partition_t* _part = nullptr;
     Sound _sound[SOUND_SLOTS];
-    volatile float _level[SOUND_SLOTS] = { 1.0f, 1.0f };
+    volatile float _level[SOUND_SLOTS] = { 1.0f, 1.0f, 1.0f, 1.0f };
     float _levelDb[SOUND_SLOTS] = {};
 
     // a new sound
@@ -101,5 +103,18 @@ private:
 };
 
 extern SoundPlayer g_sounds;
+
+/** Plays a sound for something that happened. A phone that connects may change the sample rate: what the mute and the restart cut off
+ *  is played again, from its start, when the output is back. Control task. */
+class SoundCue {
+public:
+    void set(uint8_t slot);                         // replaces one that is still waiting
+    void service(SoundPlayer& sounds, bool running);        // running: the output is not muted and the audio not being restarted
+
+private:
+    int      _slot = -1;
+    bool     _started = false, _again = false;
+    uint32_t _setMs = 0, _runsMs = 0;
+};
 
 #endif // SOUND_PLAYER_H

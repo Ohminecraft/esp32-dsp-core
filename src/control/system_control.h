@@ -50,10 +50,11 @@ public:
     uint8_t autoOff();                  // SoftLatch::OffReason once there was no music or no clock for auto_off_min, else 0; call often
     uint32_t powerOffMs() const { return _powerOffMs; }     // how long to hold the button to switch off
 
-    // ── sounds for switching on and off ────────────────────────────────────
+    // ── sounds ─────────────────────────────────────────────────────────────
     void  setSoundsAvailable() { _sounds = true; }
-    float startupDb() const  { return _startupDb; }
-    float shutdownDb() const { return _shutdownDb; }
+    float soundDb(uint8_t slot) const { return _soundDb[slot]; }        // SoundSlot
+    void  needLevel(bool on) { _levelNeeded = on; }         // musicPlaying() is used
+    bool  musicPlaying() const;         // the input was above mute_db within the last second
 
     // ── CLI ────────────────────────────────────────────────────────────────
     bool set(uint8_t key, float value);                     // false: unknown key or value not usable
@@ -90,7 +91,8 @@ private:
     uint16_t _powerOnMs = 1000, _powerOffMs = 5000;
     volatile uint16_t _autoOffMin = 0;
     bool     _sounds = false;
-    volatile int8_t _startupDb = -10, _shutdownDb = -10;
+    volatile int8_t _soundDb[4] = { -10, -10, -10, -10 };
+    volatile bool   _levelNeeded = false;
     volatile uint32_t _idleSinceMs = 0;                     // music or a new clock was last seen then
     bool     _idleClock = false;
     uint8_t  _skipped = 0;                                  // audio task

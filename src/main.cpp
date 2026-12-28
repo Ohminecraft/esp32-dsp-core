@@ -25,6 +25,7 @@
 #include "effects/dsp_split.h"
 #include "control/uart_protocol.h"
 #include "control/bt_at.h"
+#include "control/bt_link.h"
 #include "control/log_stream.h"
 #include "control/system_control.h"
 #include "control/soft_latch.h"
@@ -432,9 +433,9 @@ void IRAM_ATTR controlTask(void* param) {
         }
         #ifdef USING_AT_COMMAND_FOR_BT
         BtAt::poll(g_uart);           // BT module -> CLI of the app
+        BtAt::watch(g_sounds, g_pipelineReady && !g_system.holding());      // sounds for a device that connects or disconnects
         #endif
-        g_sounds.setLevel(SOUND_STARTUP, g_system.startupDb());
-        g_sounds.setLevel(SOUND_SHUTDOWN, g_system.shutdownDb());
+        for (uint8_t s = 0; s < SOUND_SLOTS; s++) g_sounds.setLevel(s, g_system.soundDb(s));
         g_audioSync.pause(g_sounds.writing());
         g_sounds.service(!g_pipelineReady || g_audioIO.outputDrained(), g_uart);     // stores a new sound while the output is silent
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
@@ -683,6 +684,7 @@ void setup() {
         g_paramCtrl.setSounds(&g_sounds);
         g_system.setSoundsAvailable();
     }
+    g_btLink.begin(g_startupSound);
     g_presetMgr.setAudioQueue(&g_audioCmdQ);
 
     #ifdef ONLY_SERIAL

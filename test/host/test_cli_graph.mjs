@@ -266,8 +266,9 @@ noBatt.close();
 // ── Sounds for switching on and off ──
 const pcm = (n, seed) => Int16Array.from({ length: n }, (_, i) => Math.round(9000 * Math.sin(i * seed) + 300 * Math.sin(i * i)));
 let chosen = { name: 'hello.wav', channels: 2, pcm: pcm(2 * 36000, 0.01), cut: false }, lost = 0, pieces = 0;
-const snd = connect({ args: ['system'], pickSound: async () => { if (chosen instanceof Error) throw chosen; return chosen; }, lose: (b) => b[2] === CMD.SOUND_DATA && ++pieces % 701 === 0 && ++lost > 0 });
-o = await snd.run('sound'); check(has(o, 'startup: none', 'shutdown: none'), 'sound: none at first', o);
+let seconds = 0;
+const snd = connect({ args: ['system'], pickSound: async (s) => { seconds = s; if (chosen instanceof Error) throw chosen; return chosen; }, lose: (b) => b[2] === CMD.SOUND_DATA && ++pieces % 701 === 0 && ++lost > 0 });
+o = await snd.run('sound'); check(has(o, 'startup: none', 'shutdown: none', 'connect: none', 'disconnect: none'), 'sound: none at first', o);
 o = await snd.run('sound startup load', 'sound'); check(has(o, 'hello.wav', 'ok  startup: 0.75 s, stereo', 'startup: 0.75 s, stereo, -10 dB', 'shutdown: none') && lost >= 3, `sound: sent and stored, ${lost} lost pieces are sent again`, o);
 chosen = { name: 'bye.mp3', channels: 1, pcm: pcm(24000, 0.02), cut: true };
 o = await snd.run('sound shutdown load'); check(has(o, 'only the first 5 s', 'ok  shutdown: 0.5 s, mono'), 'sound: the other one', o);
@@ -277,8 +278,24 @@ chosen = null; o = await snd.run('sound startup load', 'sound'); check(has(o, 'n
 chosen = new Error('no sound'); o = await snd.run('sound startup load'); check(has(o, 'no sound') && !has(o, 'internal'), 'sound: a file that is none', o);
 o = await snd.run('sound startup remove', 'sound', 'sound startup play'); check(has(o, 'ok  startup: none', 'startup: none', 'there is no startup sound', 'shutdown: 0.5 s'), 'sound: remove', o);
 o = await snd.run('sound bla', 'sound startup bla'); check(o.length === 2 && o.every(l => l.startsWith('usage: sound')), 'sound: wrong words', o);
-check(snd.cli.complete('sound s').join() === 'startup,shutdown' && snd.cli.complete('sound startup l').join() === 'load', 'sound: completion', [snd.cli.complete('sound s').join()]);
+check(snd.cli.complete('sound s').join() === 'startup,shutdown' && snd.cli.complete('sound c').join() === 'connect' && snd.cli.complete('sound startup l').join() === 'load', 'sound: completion', [snd.cli.complete('sound s').join()]);
+
+// ── Sounds for a Bluetooth device, and how the module is asked for it ──
+chosen = { name: 'ding.wav', channels: 1, pcm: pcm(12000, 0.03), cut: true };
+o = await snd.run('sound connect load', 'sound disconnect load', 'sound'); check(seconds === 3 && has(o, 'only the first 3 s', 'ok  connect: 0.25 s, mono', 'ok  disconnect: 0.25 s', 'connect: 0.25 s, mono, -10 dB'), 'Bluetooth sounds: sent and stored', o);
+o = await snd.run('set sys.connect_db -4', 'set sys disconnect_db=-5', 'sound'); check(has(o, 'ok  sys.connect_db = -4 dB', 'connect: 0.25 s, mono, -4 dB', 'disconnect: 0.25 s, mono, -5 dB'), 'Bluetooth sounds: level', o);
+o = await snd.run('sys'); check(has(o, 'sys.bt_query = AT+GRBN', 'sys.bt_connected = +REMOTE_NAME', 'sys.bt_device = '), 'Bluetooth: command, text and state are shown', o);
+o = await snd.run('set sys.bt_query AT+Stat=? 1', 'get sys.bt_query'); check(has(o, 'ok  sys.bt_query = AT+Stat=? 1') && o.includes('sys.bt_query = AT+Stat=? 1'), 'Bluetooth: a command with capitals, = and a space', o);
+o = await snd.run('set sys bt_connected=+STAT:3', 'sys bt_query AT+X', 'get sys'); check(has(o, 'ok  sys.bt_connected = +STAT:3', 'ok  sys.bt_query = AT+X') && o.includes('sys.bt_query = AT+X'), 'Bluetooth: the other ways to write it', o);
+o = await snd.run(`set sys.bt_query ${'a'.repeat(49)}`, 'set sys.bt_query', 'set sys.bt_device 1', 'get sys.bt_query'); check(!has(o, 'ok  ') && has(o, '48', 'sys.bt_query = AT+X'), 'Bluetooth: too long, nothing or read only: refused', o);
+o = await snd.run('sys defaults', 'get sys.bt_query sys.bt_connected'); check(has(o, 'sys.bt_query = AT+GRBN', 'sys.bt_connected = +REMOTE_NAME'), 'Bluetooth: sys defaults', o);
+check(snd.cli.complete('set sys.bt_').join() === 'sys.bt_query,sys.bt_connected', 'Bluetooth: completion', [snd.cli.complete('set sys.bt_').join()]);
+o = await snd.run('help sys', 'help'); check(has(o, 'sys.bt_query', 'sys.connect_db', 'connect|disconnect'), 'Bluetooth: help', o);
 snd.close();
+const two = connect({ args: ['system'], filter: (f) => f.cmd !== CMD.SYS_TEXT_REPORT && !(f.cmd === CMD.SOUND_REPORT && f.data[0] === 0 && f.data[1] > 1) && !(f.cmd === CMD.SYS_REPORT && (f.data[0] === 16 || f.data[0] === 17 || f.data[0] === 0x89)) });
+o = await two.run('sound', 'sys', 'sound connect load', 'set sys.connect_db -3', 'set sys.bt_query AT', 'get sys.bt_query');
+check(has(o, 'startup: none', 'mute_source') && !has(o, 'connect: none') && !o.some(l => l.startsWith('sys.bt_')) && !has(o, 'ok  ') && o.filter(l => l.includes('update the firmware')).length === 4, 'Bluetooth: firmware without it', o);
+two.close();
 
 // The USB port of the ESP32-S3: what does not fit into its buffer is gone, and the control task takes one frame after another
 function usbPort(size) {

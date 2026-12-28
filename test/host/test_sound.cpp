@@ -64,10 +64,11 @@ int main() {
     check(upload(1, b, 1) == 0 && frames(1) == 28800 && frames(0) == 48000, "the other one too, in mono", frames(1));
     { Restarted again; again.begin(); check(again.play(0) && again.play(1), "both are there after a restart"); }
     int dumped = 0; for (const Frame& f : send(CMD_GET_ALL_STATE)) dumped += f.cmd == CMD_SOUND_REPORT;
-    check(dumped == 2, "part of a state dump", dumped);
+    check(dumped == 4, "part of a state dump", dumped);
 
     // ── refused ──
-    check(!begin(2, 2, 1000) && !begin(0, 3, 1000) && !begin(0, 2, 0) && !begin(0, 2, 240001) && begin(0, 2, 240000), "wrong slot, channels or length are refused");
+    check(!begin(4, 2, 1000) && !begin(0, 3, 1000) && !begin(0, 2, 0) && !begin(0, 2, 240001) && begin(0, 2, 240000), "wrong slot, channels or length are refused");
+    check(!begin(2, 2, 144001) && begin(2, 2, 144000) && !begin(3, 1, 144001) && begin(3, 1, 144000), "Bluetooth sounds: 3 s at most");
     check(!cmd(9) && !cmd(1) && !cmd(3, 7) && !cmd(4, 7), "wrong commands are refused");
     const uint8_t some[60] = { 1, 2, 3 };
     begin(0, 2, 1000);
@@ -96,6 +97,14 @@ int main() {
     check(upload(1, b, 1) == 0, "and stored again");
     { const size_t bytes = g_heap.bytes; begin(1, 2, 200000); const bool held = g_heap.bytes > bytes; g_ms += 31000; g_sounds.service(true, uart);
       check(held && g_heap.bytes == bytes, "memory of a transfer that stopped is given back"); }
+
+    {   // as long as they may be, all four of them: none reaches into the next, and the first two are where they were with two slots
+        std::vector<std::vector<int16_t>> full;
+        for (int s = 0; s < 4; s++) { full.emplace_back(soundMaxFrames(s) * 2, (int16_t)(1000 + s)); check(upload(s, full[s], 2) == 0, "longest sound stored", s); }
+        Restarted again; again.begin(); bool same = true;
+        for (int s = 0; s < 4; s++) same = same && again.has(s) && g_flash.data[0x5000 + (s < 2 ? s * 0x100000 : 0x200000 + (s - 2) * 0xA0000) + 256] == (uint8_t)(1000 + s);
+        check(same, "all four are there after a restart"); }
+    check(cmd(4, 2) && service() == 0 && cmd(4, 3) && service() == 0 && upload(0, a, 2) == 0 && upload(1, b, 1) == 0, "two of them again");
 
     // ── playing ──
     { const std::vector<float> x = run(48000, 0.1, 0.3f); check(std::all_of(x.begin(), x.end(), [](float v) { return v == 0.3f; }), "without a sound the music passes unchanged"); }

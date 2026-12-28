@@ -5,6 +5,8 @@
  *  app -> device  CMD_SYS_SET     [key u8][value f32]   ACK 0 = accepted, 1 = refused; followed by the reports
  *  app -> device  CMD_SYS_GET     no payload            one CMD_SYS_REPORT per key
  *  device -> app  CMD_SYS_REPORT  [key u8][value f32]   also sent inside every GET_ALL_STATE dump
+ *  app -> device  CMD_SYS_TEXT_SET     [SysText u8][1..48 bytes UTF-8]   ACK and reports as for CMD_SYS_SET
+ *  device -> app  CMD_SYS_TEXT_REPORT  [SysText u8][text]                with the others, if the device has the setting
  */
 #ifndef SYS_CMD_H
 #define SYS_CMD_H
@@ -20,6 +22,13 @@
 #ifndef CMD_SYS_REPORT
 #define CMD_SYS_REPORT  0x5A
 #endif
+#define CMD_SYS_TEXT_SET     0x68
+#define CMD_SYS_TEXT_REPORT  0x69
+
+enum SysText : uint8_t {
+    SYS_TEXT_BT_QUERY     = 1,      // AT command that asks the Bluetooth module for the connected device (bt_link.h)
+    SYS_TEXT_BT_CONNECTED = 2,      // text in its answer when there is one
+};
 
 enum SysKey : uint8_t {
     // settings (stored in NVS)
@@ -41,6 +50,8 @@ enum SysKey : uint8_t {
     // sounds for switching on and off (audio/sound_player.h): only reported when there is room for them
     SYS_KEY_STARTUP_DB   = 14,      // level, -60..0 dB
     SYS_KEY_SHUTDOWN_DB  = 15,
+    SYS_KEY_CONNECT_DB   = 16,      // a Bluetooth device connected
+    SYS_KEY_DISCONNECT_DB = 17,
     // actions (value ignored)
     SYS_KEY_REBOOT       = 0x70,
     SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard/power settings (WiFi and battery are left as they are)
@@ -54,6 +65,7 @@ enum SysKey : uint8_t {
     SYS_KEY_RESET_REASON = 0x86,    // why the chip started: esp_reset_reason()
     SYS_KEY_LAST_OFF     = 0x87,    // what switched it off before: SoftLatch::OffReason, 0 = not the firmware
     SYS_KEY_FIRST_CLOCK  = 0x88,    // ms after the start when the first I2S clock was reported, -1 = none yet
+    SYS_KEY_BT_DEVICE    = 0x89,    // BtLink::Shown: 0 not asked, 1 no device, 2 connected, 3 the module does not answer
 };
 
 #endif

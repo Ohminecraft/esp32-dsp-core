@@ -14,7 +14,10 @@
  *                                                             [0]                 passthrough absent
  *                   also sent inside every GET_ALL_STATE dump.
  *
- * Everything runs on the control task (Core 0). Nothing here touches the audio path.
+ * It also asks the module whether a device is connected (watch(), see bt_link.h). Those questions and answers do not reach the app,
+ * and a command of the app waits until the answer is there.
+ *
+ * Everything but write() runs on the control task (Core 0). Nothing here touches the audio path.
  * The pin / baud macros (AT_CMD_BAUD, AT_RX_PIN, AT_TX_PIN) come from the project's config.
  */
 #pragma once
@@ -25,6 +28,8 @@
 #include "config.h"
 #include "pin_config.h"
 #include "uart_protocol.h"
+
+class SoundPlayer;
 
 #ifndef CMD_BT_AT_SEND
 #define CMD_BT_AT_SEND    0x50
@@ -43,11 +48,15 @@ public:
     /** Open Serial2 (idempotent: the display and main may both call it). */
     static void begin();
 
-    /** Write raw bytes to the BT module. Returns the number of bytes written. */
+    /** Raw bytes of the app for the BT module. Any task. */
     static size_t write(const uint8_t* data, size_t len);
 
     /** Forward whatever the BT module sent to the app (bounded work per call). Control task only. */
     static void poll(UartProtocol& uart);
+
+    /** Asks for the connected device and plays the sounds for it. Control task, after poll().
+     *  running: the output is not muted and the audio not being restarted. */
+    static void watch(SoundPlayer& sounds, bool running);
 
     /** Tell the app the passthrough exists (and at which baud rate). */
     static void reportCapability(UartProtocol& uart);

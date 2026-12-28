@@ -12,6 +12,7 @@
 
 #include "param_controller.h"
 #include "../bt_at.h"
+#include "../bt_link.h"
 #include "../log_stream.h"
 #include "../sys_cmd.h"
 #include "../system_control.h"
@@ -218,11 +219,16 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             const float   v   = cmd.dataLen >= 5 ? extractFloat(&cmd.data[1]) : NAN;
             const bool battery = key >= SYS_KEY_BATT_CELLS && key <= SYS_KEY_BATT_SHUNT;
             const bool ok = cmd.dataLen >= 5 && (battery ? setBattery(key, v) : g_system.set(key, v));
+            if (ok && key == SYS_KEY_DEFAULTS) g_btLink.defaults();
             _uart->sendAck(MODULE_ID_SYSTEM, ok ? 0 : 1);
             reportSystem();
             break;
         }
         case CMD_SYS_GET:
+            reportSystem();
+            break;
+        case CMD_SYS_TEXT_SET:
+            _uart->sendAck(MODULE_ID_SYSTEM, cmd.dataLen >= 2 && hasBtLink() && g_btLink.setText(cmd.data[0], &cmd.data[1], cmd.dataLen - 1) ? 0 : 1);
             reportSystem();
             break;
 
@@ -1396,8 +1402,18 @@ bool ParamController::setBattery(uint8_t key, float v) {
     return true;
 }
 
+/** The device can ask the Bluetooth module for the connected device, and has room for the sounds that need it. */
+bool ParamController::hasBtLink() const {
+#ifdef USING_AT_COMMAND_FOR_BT
+    return _sounds != nullptr;
+#else
+    return false;
+#endif
+}
+
 void ParamController::reportSystem() {
     g_system.report(*_uart);
+    if (hasBtLink()) g_btLink.report(*_uart);
     if (!_batteryMgr || !_batteryMgr->isPresent()) return;
     const BatteryConfig cfg = _batteryMgr->config();
     const float values[] = { (float)cfg.cellS, (float)cfg.cellMah, (float)cfg.shuntMOhm };      // in the order of the keys

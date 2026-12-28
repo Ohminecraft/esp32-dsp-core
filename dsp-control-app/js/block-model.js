@@ -35,7 +35,7 @@ function empty() {
         blocks: {},         // blocks[mod] = { on, runs, load in % of one core }: every effect of the graph
         blocksRx: {},       // the list while its frames come in
         cores: null,        // load of core 0 and 1 in %, null = it does no audio
-        sys: {}
+        sys: {}, sysText: {}
     };
 }
 
@@ -118,6 +118,9 @@ function update(model, frame) {
             return;
         case CMD.SYS_REPORT:
             if (d.length >= 5) model.sys[d[0]] = f(1);
+            return;
+        case CMD.SYS_TEXT_REPORT:
+            model.sysText[d[0]] = new TextDecoder().decode(Uint8Array.from(d.slice(1)));
             return;
         default:
             return;

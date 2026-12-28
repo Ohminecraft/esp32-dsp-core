@@ -26,8 +26,10 @@ import { blockModel } from './block-model.js';
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
 const cliModule = (() => {
-const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, REBOOT: 0x70, DEFAULTS: 0x71,
-              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88 };
+const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, CONNECT_DB: 16, DISCONNECT_DB: 17, REBOOT: 0x70, DEFAULTS: 0x71,
+              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88, BT_DEVICE: 0x89 };
+const SYS_TEXTS = { bt_query: 1, bt_connected: 2 }, SYS_TEXT_MAX = 48;      // settings that are a text: how the Bluetooth module is asked for the connected device
+const BT_DEVICE = ['not asked, there is no sound for it', 'none', 'connected', 'the module does not answer'];
 const RESET_REASONS = ['unknown', 'power on', 'reset pin', 'restart by the firmware', 'crash', 'interrupt watchdog', 'task watchdog', 'watchdog', 'deep sleep', 'brownout', 'SDIO', 'USB', 'JTAG',
                        'eFuse error', 'power glitch', 'CPU lockup'];
 const OFF_REASONS = ['not by the firmware', 'power button', 'no input clock', 'battery empty', 'no music'];
@@ -172,7 +174,9 @@ const SYS_PARAMS = {
     power_off_ms: { ...int(1000, 20000, 'ms'), key: SYS.POWER_OFF_MS },
     auto_off_min: { ...int(0, 1440, 'min'), key: SYS.AUTO_OFF_MIN },
     startup_db:   { ...int(-60, 0, 'dB'), key: SYS.STARTUP_DB },        // only there if the device can store sounds
-    shutdown_db:  { ...int(-60, 0, 'dB'), key: SYS.SHUTDOWN_DB }
+    shutdown_db:  { ...int(-60, 0, 'dB'), key: SYS.SHUTDOWN_DB },
+    connect_db:   { ...int(-60, 0, 'dB'), key: SYS.CONNECT_DB },
+    disconnect_db: { ...int(-60, 0, 'dB'), key: SYS.DISCONNECT_DB }
 };
 
 // ─── Groups ──────────────────────────────────────────────────────────────────
@@ -329,7 +333,7 @@ const DUMP_FRAMES = new Set([CMD.SET_PARAM, CMD.SET_EQ_BAND, CMD.SET_DYNEQ_LOW_B
  * @param io.requestSync()          send GET_ALL_STATE
  * @param io.loadPreset(i) / savePreset(i)      0-based, keep the app's preset buttons in step
  * @param io.isfOverrides          { module ID: dB } of the ISFs that have one; the device does not report it
- * @param io.pickSound()          the user chooses an audio file, see sound-file.js
+ * @param io.pickSound(s)         the user chooses an audio file, see sound-file.js
  * @param io.log(on) / profile(on) / clear()
  */
 function createCli(io, opts = {}) {
@@ -576,15 +580,32 @@ function createCli(io, opts = {}) {
             if (k === 'dualcore' && !s[SYS.DUAL_AVAIL]) note = '   (not available in this firmware)';
             print(`sys.${k} = ${formatValue(spec, s[spec.key])}${note}`);
         }
+        for (const [k, id] of Object.entries(SYS_TEXTS)) if (model.sysText[id] !== undefined) print(`sys.${k} = ${model.sysText[id]}`);
         const level = s[SYS.LEVEL];
         print(`sys.mute_pin = ${s[SYS.PIN] < 0 ? 'none (define MUTE_PIN in pin_config.h)' : 'GPIO ' + fmtNum(s[SYS.PIN])}`, 'cli-dim');
         print(`sys.muted = ${s[SYS.MUTED] ? 'yes' : 'no'}`, 'cli-dim');
         print(`sys.input_level = ${level <= -139 ? 'silent / not measured yet' : fmtNum(level) + ' dBFS'}`, 'cli-dim');
         print(`sys.master_mode = ${s[SYS.MASTER] ? 'yes' : 'no'}`, 'cli-dim');
+        if (s[SYS.BT_DEVICE] !== undefined) print(`sys.bt_device = ${BT_DEVICE[s[SYS.BT_DEVICE]] || s[SYS.BT_DEVICE]}`, 'cli-dim');
         if (s[SYS.RESET_REASON] === undefined) return;      // older firmware
         print(`sys.last_reset = ${RESET_REASONS[s[SYS.RESET_REASON]] || s[SYS.RESET_REASON]}`, 'cli-dim');
         print(`sys.last_off = ${OFF_REASONS[s[SYS.LAST_OFF]] || s[SYS.LAST_OFF]}`, 'cli-dim');
         print(`sys.first_clock = ${s[SYS.FIRST_CLOCK] < 0 ? 'none yet' : fmtNum(s[SYS.FIRST_CLOCK]) + ' ms after the start'}`, 'cli-dim');
+    }
+
+    function sysText(key) {
+        const text = model.sysText[SYS_TEXTS[key]];
+        if (text === undefined) fail(`this firmware has no sys.${key} (update the firmware; it needs USING_AT_COMMAND_FOR_BT and room for sounds)`);
+        return text;
+    }
+
+    /** The text as it was typed: capitals, spaces and = count. */
+    async function setSysText(key, text) {
+        const bytes = new TextEncoder().encode(text);
+        await refreshed(); sysAvailable(); sysText(key);
+        if (bytes.length > SYS_TEXT_MAX) fail(`sys.${key}: ${SYS_TEXT_MAX} characters at most`);
+        await commit([buildFrame(CMD.SYS_TEXT_SET, MODULE.SYSTEM, [SYS_TEXTS[key], ...bytes])]);
+        print(`ok  sys.${key} = ${sysText(key)}`, 'cli-ok');
     }
 
     /** Split "sub.eq.b3.freq" into the group and the rest. */
@@ -609,6 +630,7 @@ function createCli(io, opts = {}) {
             const key = rest[rest.length - 1];
             if (g.kind === 'sys') {
                 sysAvailable();
+                if (SYS_TEXTS[key]) { print(`sys.${key} = ${sysText(key)}`); continue; }
                 if (!SYS_PARAMS[key]) fail(`unknown setting sys.${key}`);
                 print(`sys.${key} = ${formatValue(SYS_PARAMS[key], model.sys[SYS_PARAMS[key].key])}`);
                 continue;
@@ -747,7 +769,7 @@ function createCli(io, opts = {}) {
                 sysAvailable();
                 const spec = SYS_PARAMS[rest[0]];
                 if (!spec || rest.length !== 1) fail(`unknown setting ${path} (${Object.keys(SYS_PARAMS).join(', ')})`);
-                if (model.sys[spec.key] === undefined) fail(/^batt_/.test(rest[0]) ? `${path}: no battery monitor (INA226) found on this device` : /^(power|auto)_/.test(rest[0]) ? `this firmware has no ${path} (needs a power latch and new firmware)` : /^(startup|shutdown)_/.test(rest[0]) ? `${path}: this device cannot store sounds` : `this firmware has no ${path} (update the firmware)`);
+                if (model.sys[spec.key] === undefined) fail(/^batt_/.test(rest[0]) ? `${path}: no battery monitor (INA226) found on this device` : /^(power|auto)_/.test(rest[0]) ? `this firmware has no ${path} (needs a power latch and new firmware)` : /^(startup|shutdown|connect|disconnect)_/.test(rest[0]) && !model.sounds ? `${path}: this device cannot store sounds` : `this firmware has no ${path} (update the firmware)`);
                 const v = parseValue(spec, value, path);
                 if (spec.key === SYS.WIFI && !model.sys[SYS.WIFI_AVAIL]) fail('this firmware is ONLY_SERIAL: no WiFi');
                 if (spec.key === SYS.DUAL && !model.sys[SYS.DUAL_AVAIL]) fail('dual core is not available in this firmware');
@@ -1120,9 +1142,10 @@ function createCli(io, opts = {}) {
         if (!reply) print('no answer from the Bluetooth module', 'cli-dim');
     }
 
-    // ── Sounds for switching on and off ────────────────────────────────────
+    // ── Sounds for switching on and off and for Bluetooth ──────────────────
 
-    const SOUNDS = ['startup', 'shutdown'], SOUND_USAGE = 'usage: sound startup|shutdown load | play | remove';
+    const SOUNDS = ['startup', 'shutdown', 'connect', 'disconnect'], SOUND_SECONDS = [5, 5, 3, 3];     // the longest
+    const SOUND_USAGE = 'usage: sound startup|shutdown|connect|disconnect load | play | remove';
     const SOUND_PIECE = 60, SOUND_REPORT = 16 * SOUND_PIECE, SOUND_AHEAD = 2 * SOUND_REPORT;   // the device reports every 16 pieces
     const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
     const soundFrame = (op, slot, rest = []) => buildFrame(CMD.SOUND, MODULE.SYSTEM, [op, slot, ...rest]);
@@ -1194,20 +1217,21 @@ function createCli(io, opts = {}) {
         if (!model.sounds) fail('this device cannot store sounds (needs an ESP32-S3 with 16 MB and new firmware)');
         const name = SOUNDS[slot];
         if (!args.length) {
-            SOUNDS.forEach((n, i) => print(`${n}: ${soundText(model.sounds[i])}${model.sounds[i]?.frames ? `, ${fmtNum(model.sys[i ? SYS.SHUTDOWN_DB : SYS.STARTUP_DB])} dB` : ''}`));
+            model.sounds.forEach((s, i) => print(`${SOUNDS[i]}: ${soundText(s)}${s.frames ? `, ${fmtNum(model.sys[SYS.STARTUP_DB + i])} dB` : ''}`));
             return print(SOUND_USAGE.replace('usage: ', '') + '      set sys.startup_db <dB>', 'cli-dim');
         }
-        if (what !== 'load' && !model.sounds[slot]?.frames) fail(`there is no ${name} sound`);
+        if (!model.sounds[slot]) fail(`this firmware has no ${name} sound (update the firmware)`);
+        if (what !== 'load' && !model.sounds[slot].frames) fail(`there is no ${name} sound`);
         if (what === 'play') {
             await soundOrder(soundFrame(3, slot), 'the device cannot play it now');
             return print(`playing the ${name} sound (only heard while there is an input clock)`, 'cli-ok');
         }
         if (what === 'load') {
             let sound;
-            try { sound = await io.pickSound(); } catch (e) { fail(e.message); }
+            try { sound = await io.pickSound(SOUND_SECONDS[slot]); } catch (e) { fail(e.message); }
             if (!sound) return print('nothing was chosen', 'cli-dim');
             if (!sound.pcm.length) fail(`${sound.name} is empty`);
-            print(`${sound.name}: ${Math.round(sound.pcm.length * 2 / 1024)} KB to send${sound.cut ? ', only the first 5 s' : ''}`);
+            print(`${sound.name}: ${Math.round(sound.pcm.length * 2 / 1024)} KB to send${sound.cut ? ', only the first ' + SOUND_SECONDS[slot] + ' s' : ''}`);
             await sendSound(slot, sound);
         } else await soundStored(soundFrame(4, slot));
         await refreshed();
@@ -1230,7 +1254,8 @@ function createCli(io, opts = {}) {
         'graph apply|revert|factory        edits are a draft until apply',
         'sys                               mute, dual core, output guard, WiFi (stored at once, not part of presets)',
         'wifi on|off      sys defaults      reboot',
-        'sound                             sounds for switching on and off    sound startup|shutdown load | play | remove    set sys.startup_db -10',
+        'sound                             your own sounds    sound startup|shutdown|connect|disconnect load | play | remove    set sys.connect_db -10',
+        'set sys.bt_query <AT command>     asks the Bluetooth module for the connected device; set sys.bt_connected <text>: in its answer when there is one',
         'atcmd <AT command>                send it to the Bluetooth module; what comes back is shown as  AT: ...',
         'log on|off       prof on|off       clear',
         'help <group>                      parameters and ranges of a group'
@@ -1275,6 +1300,7 @@ function createCli(io, opts = {}) {
             table(`${name}.p1..p10.b1..b10`, EQ_BAND_PARAMS);
         } else {
             table('sys', SYS_PARAMS);
+            Object.keys(SYS_TEXTS).forEach(k => print(`sys.${k}   text, ${SYS_TEXT_MAX} characters at most`));
             print('sys defaults    reboot', 'cli-dim');
             print('mute_source level: mute when the input stays below mute_db for mute_ms (in master mode "clock" means level too)', 'cli-dim');
             print('wifi off force: needed when you are connected over WiFi yourself', 'cli-dim');
@@ -1292,6 +1318,7 @@ function createCli(io, opts = {}) {
         const args = line.trim().split(/\s+/).filter(Boolean);
         if (!args.length) return;
         const word = args.shift().toLowerCase();
+        const text = line.trim().match(/^(?:set\s+)?sys[.\s]\s*(bt_query|bt_connected)(?:\s*=\s*|\s+)(\S.*)$/i);
 
         switch (word) {
             case 'help': case '?': return helpCommand(args);
@@ -1310,7 +1337,7 @@ function createCli(io, opts = {}) {
                 await refreshed();
                 return getCommand(args);
             case 'set':
-                return setCommand(args);
+                return text ? setSysText(text[1].toLowerCase(), text[2]) : setCommand(args);
             case 'enable': case 'disable': {
                 if (args.length !== 1) fail(`usage: ${word} <module>`);
                 return setCommand([`${args[0]}.enable`, word === 'enable' ? 'on' : 'off']);
@@ -1322,9 +1349,10 @@ function createCli(io, opts = {}) {
                 if (args[0] === 'defaults') {
                     await refreshed(); sysAvailable();
                     await commit([buildFrame(CMD.SYS_SET, MODULE.SYSTEM, [SYS.DEFAULTS, ...floatToLE(0)])]);
-                    print('mute, dual core, output guard, power button, automatic off and the level of the sounds are back to the config.h defaults', 'cli-ok');
+                    print('mute, dual core, output guard, power button, automatic off, the level of the sounds and the question to the Bluetooth module are back to the config.h defaults', 'cli-ok');
                     return showSys();
                 }
+                if (text) return setSysText(text[1].toLowerCase(), text[2]);
                 if (args.length) return setCommand([`sys.${args[0]}`, ...args.slice(1)]);
                 await refreshed(); return showSys();
             case 'reboot': {
@@ -1394,7 +1422,7 @@ function createCli(io, opts = {}) {
                 else if (EQ_SIDES[g.kind]) { if (g.kind === 'dyneq') add(DYNEQ_PARAMS); Object.keys(EQ_SIDES[g.kind]).forEach(side => addEq(`${name}.${side}`)); }
                 else if (g.kind === 'drc') { add(DRC_PARAMS); ['full', 'low', 'mid', 'high'].forEach(b => add(DRC_BAND_PARAMS, `${name}.${b}`)); }
                 else if (g.kind === 'isf') add(ISF_PARAMS);
-                else add(SYS_PARAMS);
+                else { add(SYS_PARAMS); Object.keys(SYS_TEXTS).forEach(k => list.push(`${name}.${k}`)); }
                 if (!g.locked && g.kind !== 'sys') list.push(`${name}.enable`);
                 if (hasFilters(g)) list.push(`${name}.filter`);
                 if (g.adv) { list.push(`${name}.adv`); add(g.adv, `${name}.adv`); }

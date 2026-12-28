@@ -56,7 +56,16 @@ using std::max;
 template <class T, class A, class B> auto constrain(T x, A lo, B hi) { return x < lo ? (T)lo : x > hi ? (T)hi : x; }
 inline bool ledcAttach(int, int, int) { return true; }
 inline bool ledcWrite(int, uint32_t) { return true; }
-struct HardwareSerial : Print {};
+#define SERIAL_8N1 0
+struct HardwareSerial : Print {
+    std::string in, out;                    // what the other end sent, and what it got
+    void   setRxBufferSize(size_t) {}
+    void   begin(uint32_t, int, int, int) {}
+    int    available() { return (int)in.size(); }
+    size_t readBytes(uint8_t* d, size_t n) { n = std::min(n, in.size()); memcpy(d, in.data(), n); in.erase(0, n); return n; }
+    size_t write(const uint8_t* d, size_t n) { out.append((const char*)d, n); return n; }
+    size_t write(const char* s) { return write((const uint8_t*)s, strlen(s)); }
+};
 extern HardwareSerial Serial, Serial0, Serial2;
 struct EspStub { uint32_t getCpuFreqMHz() const { return 240; } };
 static EspStub ESP;

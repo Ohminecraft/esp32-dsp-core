@@ -96,14 +96,32 @@ static void autoOff() {
     { Playing s; s.report(uart); check(!g_report.count(SYS_KEY_STARTUP_DB) && !s.set(SYS_KEY_STARTUP_DB, -20), "sounds: no level where there is no room for them");
       s.setSoundsAvailable(); check(reported(s, SYS_KEY_STARTUP_DB) == -10 && reported(s, SYS_KEY_SHUTDOWN_DB) == -10, "sounds: -10 dB");
       check(!s.set(SYS_KEY_STARTUP_DB, 1) && !s.set(SYS_KEY_SHUTDOWN_DB, -61) && s.set(SYS_KEY_STARTUP_DB, -20) && s.set(SYS_KEY_SHUTDOWN_DB, 0), "sounds: -60 to 0 dB"); }
-    { Playing s; check(s.startupDb() == -20 && s.shutdownDb() == 0 && s.powerOffMs() == 2000, "sounds: levels are stored"); }
-    { const std::vector<uint8_t> all = g_power; g_power.resize(10); g_power[2] &= 7; Playing s; check(s.powerOffMs() == 2000 && s.startupDb() == -10, "power: the shorter record of the version before still counts"); g_power = all; }
+    { Playing s; check(s.soundDb(0) == -20 && s.soundDb(1) == 0 && s.powerOffMs() == 2000, "sounds: levels are stored"); }
+    { Playing s; s.setSoundsAvailable(); check(reported(s, SYS_KEY_CONNECT_DB) == -10 && s.set(SYS_KEY_CONNECT_DB, -5) && s.set(SYS_KEY_DISCONNECT_DB, -7) && s.soundDb(2) == -5, "sounds: Bluetooth has levels of its own"); }
+    { Playing s; check(s.soundDb(0) == -20 && s.soundDb(1) == 0 && s.soundDb(2) == -5 && s.soundDb(3) == -7, "sounds: all four levels are stored"); }
+    { const std::vector<uint8_t> all = g_power; g_power.resize(12); g_power[2] &= 31; Playing s; check(s.soundDb(1) == 0 && s.soundDb(2) == -10, "sounds: the record with two levels still counts"); g_power = all; }
+    { const std::vector<uint8_t> all = g_power; g_power.resize(10); g_power[2] &= 7; Playing s; check(s.powerOffMs() == 2000 && s.soundDb(0) == -10, "power: the shorter record of the version before still counts"); g_power = all; }
     { SystemControl s; check(s.readPowerOnMs() == 0 && s.powerOffMs() == 2000 && g_blob.empty(), "power button: read before anything else has started, in a record of its own");
       Playing p; p.set(SYS_KEY_DEFAULTS, 0); check(p.powerOffMs() == 5000, "sys defaults: button and time too"); }
     { SystemControl s; check(s.readPowerOnMs() == 1000, "sys defaults: stored"); g_power.clear(); g_blob.clear(); }
 }
 
+// Is music playing? For the question whether a Bluetooth device is still there
+static void music() {
+    const float loud[2] = { 0.1f, 0.1f }, quiet[2] = { 0.0001f, 0.0001f };
+    auto blocks = [](SystemControl& s, const float* b, int ms) { for (int i = 0; i < ms; i += 5) { g_ms += 5; s.feedLevel(b, 2); s.updateMute(); } };
+    for (float off : { 0.0f, 30.0f }) for (float source : { 0.0f, 1.0f, 2.0f }) {
+        Playing s; s.set(SYS_KEY_AUTO_OFF_MIN, off); s.set(SYS_KEY_MUTE_SOURCE, source); s.needLevel(true);
+        const bool before = s.musicPlaying(); blocks(s, loud, 200); const bool during = s.musicPlaying();
+        blocks(s, quiet, 700); const bool shortGap = s.musicPlaying(); blocks(s, quiet, 500);
+        check(!before && during && shortGap && !s.musicPlaying(), "music: there while it plays, gone a second after it, with every mute source and without automatic off");
+        blocks(s, loud, 200); s.setClock(false); check(!s.musicPlaying(), "music: none without a clock");
+        g_power.clear(); g_blob.clear();
+    }
+}
+
 int main() {
+    music();
     autoOff();
     { Playing s; check(!muted(), "first clock after boot releases the pin at once"); }
     { Playing s; restart(s, false); check(mutedFor(s) == 0, "same sample rate again: released at once"); }

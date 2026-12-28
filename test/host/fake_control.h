@@ -37,11 +37,15 @@ IPAddress WiFiManager::getIP() const { return IPAddress(); }
 
 SystemControl g_system;
 static bool g_hasSystem = false;                             // cli_device.cpp: at least one setting, so that the CLI shows them
-static std::map<uint8_t, float> g_sys = { { 1, 0 }, { 11, 1000 }, { 12, 5000 }, { 13, 30 }, { 14, -10 }, { 15, -10 }, { 0x86, 9 }, { 0x87, 1 }, { 0x88, 1800 } };      // brownout, power button, ms
+static std::map<uint8_t, float> g_sys = { { 1, 0 }, { 11, 1000 }, { 12, 5000 }, { 13, 30 }, { 14, -10 }, { 15, -10 }, { 16, -10 }, { 17, -10 }, { 0x86, 9 }, { 0x87, 1 }, { 0x88, 1800 } };      // brownout, power button, ms
 void SystemControl::report(UartProtocol& u) {
     for (auto& s : g_sys) if (g_hasSystem) { uint8_t p[5] = { s.first }; memcpy(p + 1, &s.second, 4); u.sendFrame(0x5A, MODULE_ID_SYSTEM, p, 5); }
 }
 bool SystemControl::set(uint8_t key, float v) { g_sys[key] = v; return true; }
+#ifdef REAL_BT
+static bool g_music = false;
+bool SystemControl::musicPlaying() const { return g_music; }
+#endif
 #if __has_include("audio/sound_player.h") && !defined(REAL_SOUNDS)
 #include "audio/sound_player.h"
 void SoundPlayer::command(const UartCommand&, UartProtocol&) {}
@@ -79,7 +83,7 @@ static PresetManager   pm;
 static ParamController pc;
 static AudioCmdQueue   q;                                    // without an audio task commands run at once
 
-#ifdef USING_AT_COMMAND_FOR_BT
+#if defined(USING_AT_COMMAND_FOR_BT) && !defined(REAL_BT)
 // A Bluetooth module: repeats every line it gets and says OK, a few bytes at a time as a UART delivers them. It does not answer
 // AT+SILENT, does not end the line after AT+PROMPT, and sends a control character after AT+CTRL.
 static void fromModule(const std::string& s) {

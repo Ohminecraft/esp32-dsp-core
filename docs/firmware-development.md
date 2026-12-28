@@ -45,6 +45,7 @@ In [config.h](../include/config.h), or with `-D` in `platformio.ini`. The pins a
 | `SET_WIFI_ON_AS_DEFAULT` | WiFi is on until the user turns it off |
 | `USE_BUILTIN_SERIAL` | the app connects to the USB port of the board. Without it: UART |
 | `USING_AT_COMMAND_FOR_BT` | AT commands to the Bluetooth module, with `AT_CMD_BAUD`, `AT_RX_PIN`, `AT_TX_PIN` |
+| `AT_CMD_BT_DEVICE`, `AT_ANSWER_BT_DEVICE` | defaults of `sys.bt_query` and `sys.bt_connected`: `"AT+GRBN"` and `"+REMOTE_NAME"` |
 | `USING_DISPLAY` | TFT display and encoder, ESP32-S3 only |
 | `USING_BATTERY_MON` | battery monitor INA226 |
 | `MUTE_PIN_LOGIC` | level of `MUTE_PIN` that mutes |
@@ -121,6 +122,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `pipeline` | output equal to that of firmware `REF`, bit by bit |
 | `display` | the TFT menu against the effect graph: its list of effects, every value, and that every edit goes through the audio task |
 | `audio_io`, `system`, `prof`, `encoder` | I2S setup and fades, mute, CPU profile, button of the encoder |
+| `latch`, `sound`, `bt` | power latch, storing and playing the sounds, and asking a simulated Bluetooth module for its device |
 
 They do not cover I2S, timing, WiFi, what the display looks like and the sound itself. Those need a board.
 

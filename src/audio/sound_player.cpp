@@ -15,14 +15,17 @@ namespace {
 constexpr uint32_t MAGIC      = 0x444E5344;     // "DSND"
 constexpr uint32_t BLOCK      = 0x10000;        // what the flash erases fastest
 constexpr uint32_t SECTOR     = 0x1000;
-constexpr uint32_t SLOT_BYTES = 0x100000;
+constexpr uint32_t SLOT_BYTES = 0x100000;       // startup and shutdown
+constexpr uint32_t SMALL_SLOT = 0xA0000;        // the others
 constexpr uint32_t PCM_AT     = 256;            // behind the header
 constexpr uint32_t WRITE_STEP = 0x4000;
 constexpr uint32_t LET_GO_MS  = 50;             // the audio task looks at writing() in every block, 6 ms at most
 constexpr uint32_t GIVE_UP_MS = 30000;          // a transfer that stopped
+constexpr uint32_t CUE_WAIT_MS = 300;           // a phone that connects may change the sample rate at once
+constexpr uint32_t CUE_LATE_MS = 15000;         // nobody knows any more what a sound belongs to
 constexpr uint32_t EDGE       = SOUND_RATE / 200;   // 5 ms fade at both ends of a sound
 
-static_assert(PCM_AT + SOUND_MAX_FRAMES * 4 <= SLOT_BYTES, "the longest sound does not fit into a slot");
+static_assert(PCM_AT + soundMaxFrames(SOUND_STARTUP) * 4 <= SLOT_BYTES && PCM_AT + soundMaxFrames(SOUND_CONNECT) * 4 <= SMALL_SLOT, "the longest sound does not fit into a slot");
 
 uint32_t u32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }      // little-endian on both ends
 }
@@ -31,7 +34,7 @@ uint32_t u32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }      
 
 uint32_t SoundPlayer::slotAt(uint8_t slot) const {
     const uint32_t first = (BLOCK - _part->address % BLOCK) % BLOCK;
-    return first + slot * SLOT_BYTES;
+    return first + (slot < SOUND_CONNECT ? slot * SLOT_BYTES : SOUND_CONNECT * SLOT_BYTES + (slot - SOUND_CONNECT) * SMALL_SLOT);
 }
 
 bool SoundPlayer::begin() {
@@ -45,7 +48,7 @@ bool SoundPlayer::begin() {
 void SoundPlayer::open(uint8_t slot) {
     Header h;
     if (esp_partition_read(_part, slotAt(slot), &h, sizeof(h)) != ESP_OK) return;
-    if (h.magic != MAGIC || h.version != 1 || h.channels < 1 || h.channels > 2 || !h.frames || h.frames > SOUND_MAX_FRAMES) return;
+    if (h.magic != MAGIC || h.version != 1 || h.channels < 1 || h.channels > 2 || !h.frames || h.frames > soundMaxFrames(slot)) return;
     const void* p = nullptr;
     Sound& s = _sound[slot];
     if (esp_partition_mmap(_part, slotAt(slot), PCM_AT + h.frames * h.channels * 2, ESP_PARTITION_MMAP_DATA, &p, &s.map) != ESP_OK) return;
@@ -156,7 +159,7 @@ void SoundPlayer::command(const UartCommand& cmd, UartProtocol& uart) {
         case 1: {
             const uint32_t frames = cmd.dataLen >= 7 ? u32(d + 3) : 0;
             const uint8_t channels = cmd.dataLen >= 7 ? d[2] : 0;
-            ok = channels >= 1 && channels <= 2 && frames >= 1 && frames <= SOUND_MAX_FRAMES;
+            ok = channels >= 1 && channels <= 2 && frames >= 1 && frames <= soundMaxFrames(slot);
             if (!ok) break;
             dropUpload();
             _bytes = frames * channels * 2;
@@ -262,4 +265,29 @@ void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate) {
         }
         _pos += step;
     }
+}
+
+// ── Cue ─────────────────────────────────────────────────────────────────────
+
+void SoundCue::set(uint8_t slot) {
+    _slot    = slot;
+    _started = _again = false;
+    _setMs   = millis();
+}
+
+void SoundCue::service(SoundPlayer& sounds, bool running) {
+    const uint32_t now = millis();
+    if (!running) _runsMs = now;
+    if (_slot < 0) return;
+    if (!running) {                                 // cut off, perhaps still running where nobody hears it
+        if (_started) { _started = false; _again = true; }
+    } else if (_started) {
+        if (!sounds.playing()) _slot = -1;
+        return;
+    }
+    if (now - _setMs > CUE_LATE_MS) { _slot = -1; return; }
+    if (!running || now - _runsMs < CUE_WAIT_MS || now - _setMs < CUE_WAIT_MS) return;
+    if (!_again && sounds.playing()) return;        // another sound comes to its end first
+    if (sounds.play((uint8_t)_slot)) _started = true;
+    else _slot = -1;
 }
