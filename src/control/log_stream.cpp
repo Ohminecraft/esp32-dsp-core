@@ -36,7 +36,7 @@ static void profLine(const char* fmt, ...) {
     if (n > 0) logPush(b, ((size_t)n < sizeof(b)) ? (size_t)n : sizeof(b) - 1);
 }
 
-/** `num`: the 3 of "EQ 3", 0 = none. `input`: of a mixer, 0 = none. */
+/** `num`: the 3 of "EQ 3", 0 = none (bits 0 to 5 of that of the node). `input`: of a mixer, 0 = none. */
 static void profModule(const char* tag, DspModule& m, float budget, uint32_t frameLen, int num = 0, int input = 0) {
     const uint32_t n = m.profN, sum = m.profSum, mx = m.profMax;
     m.profN = 0; m.profSum = 0; m.profMax = 0;       // the audio task may add in between: one sample of error
@@ -58,7 +58,7 @@ static void profLane(DspPipeline& pl, bool sub, bool two, size_t core0, float bu
     const size_t n = pl.getLane(sub, m);
     for (size_t i = 0; i < n; i++) {
         const GraphNode* node = pl.getGraph() ? graphFindNode(*pl.getGraph(), m[i]->getModuleId()) : nullptr;
-        profModule(profTag(sub, two, i < core0), *m[i], budget, frameLen, node ? node->num : 0);
+        profModule(profTag(sub, two, i < core0), *m[i], budget, frameLen, node ? node->num & 0x3F : 0);
     }
 }
 
@@ -72,7 +72,7 @@ static void profMixers(DspPipeline& pl, bool two, size_t mainK, size_t subK, flo
         if (s.op != GRAPH_OP_GAIN && s.op != GRAPH_OP_ADD) continue;
         const uint64_t   bit  = (uint64_t)1 << i;
         const GraphNode* node = pl.getGraph() ? graphFindNode(*pl.getGraph(), s.block) : nullptr;
-        profModule(profTag(!(p.mainMask & bit), two, core0 & bit), *s.m, budget, frameLen, node ? node->num : 0, s.pin + 1);
+        profModule(profTag(!(p.mainMask & bit), two, core0 & bit), *s.m, budget, frameLen, node ? node->num & 0x3F : 0, s.pin + 1);
     }
 }
 

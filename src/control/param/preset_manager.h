@@ -60,10 +60,11 @@ public:
                     PresetPostApplyFn post = nullptr, void* postCtx = nullptr) { return load(slot, pipeline, post, postCtx, true); }
 
     /**
-     * While the audio task is parked: make the pipeline ready for another sample rate and load the current slot again.
-     * Commands that come in meanwhile wait.
+     * While the audio task is parked: make the pipeline ready for another sample rate. What runs goes on with its graph, its
+     * values and its volume, saved or not. Commands that come in meanwhile wait.
+     * @return false: no memory to keep it, or too much; the current slot was loaded again
      */
-    void reinit(DspPipeline& pipeline, int32_t sampleRate, int32_t numChannels);
+    bool reinit(DspPipeline& pipeline, int32_t sampleRate, int32_t numChannels);
 
     /** Route live-DSP mutations through the Core0->audio-task queue (see audio_cmd_queue.h). */
     void setAudioQueue(AudioCmdQueue* q) { _aq = q; }

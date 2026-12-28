@@ -68,7 +68,8 @@ struct HardwareSerial : Print {
     size_t write(const char* s) { return write((const uint8_t*)s, strlen(s)); }
 };
 extern HardwareSerial Serial, Serial0, Serial2;
-struct EspStub { uint32_t getCpuFreqMHz() const { return 240; } };
+inline void (*g_cpuFreqRead)() = nullptr;                    // DspPipeline::init() reads it
+struct EspStub { uint32_t getCpuFreqMHz() const { if (g_cpuFreqRead) g_cpuFreqRead(); return 240; } };
 static EspStub ESP;
 inline void vTaskDelay(uint32_t) {}
 inline void delay(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }

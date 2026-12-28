@@ -147,12 +147,13 @@ static void reinitPipeline(uint32_t newRateHz) {
         g_audioIO.useAux(g_pipeline.hasAux());
 #endif
         g_audioIO.reinit(newRateHz);
-        g_presetMgr.reinit(g_pipeline, (int32_t)newRateHz, DSP_NUM_CHANNELS);
+        if (!g_presetMgr.reinit(g_pipeline, (int32_t)newRateHz, DSP_NUM_CHANNELS)) {        // the preset again instead of what ran
 #if defined(USING_DISPLAY) && !defined(CONFIG_IDF_TARGET_ESP32)
-        g_display.setPipeline(&g_pipeline, &g_presetMgr);       // lays volume and tone of the TFT menu over the preset
+            g_display.setPipeline(&g_pipeline, &g_presetMgr);   // lays volume and tone of the TFT menu over the preset
 #elif defined(HAS_PANEL)
-        Panel::overlay(&g_panel, g_pipeline);
+            Panel::overlay(&g_panel, g_pipeline);
 #endif
+        }
     }
 
     g_currentSampleRate = (newRateHz > 0) ? newRateHz : g_currentSampleRate;

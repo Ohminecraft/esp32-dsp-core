@@ -251,14 +251,28 @@ bool PresetManager::load(uint8_t slot, DspPipeline& pipeline, PresetPostApplyFn 
     return true;
 }
 
-void PresetManager::reinit(DspPipeline& pipeline, int32_t sampleRate, int32_t numChannels) {
+bool PresetManager::reinit(DspPipeline& pipeline, int32_t sampleRate, int32_t numChannels) {
     Hold lock(pipeline.graphLock());                    // before the queue, as everywhere
+    std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[PRESET_MAX]);
+    size_t n = 0;
     auto job = [&]() {
+        // init() keeps the graph and its blocks, but not their values. The volume is in no preset
+        n = data ? packPreset(pipeline, data.get()) : 0;
+        const int16_t volume = pipeline.getMMParamGain().getGainDb();
         pipeline.init(sampleRate, numChannels);
-        load(getCurrentSlotIndex(), pipeline, nullptr, nullptr, false);
+        if (n) {
+            const size_t head = PRESET_HEAD + (data[4] | data[5] << 8);
+            applyRecords(pipeline, data.get() + head, n - head);
+        } else {
+            load(getCurrentSlotIndex(), pipeline, nullptr, nullptr, false);
+        }
+        pipeline.getMMParamGain().setGainDb(volume);
     };
     if (_aq) _aq->exclusive(job);
     else     job();
+    if (n) LOG_INFO(TAG, "Graph and settings kept (%u bytes)", (unsigned)n);
+    else   LOG_WARN(TAG, "Graph and settings not kept: %s", data ? "more blocks than a slot can hold" : "no memory");
+    return n != 0;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

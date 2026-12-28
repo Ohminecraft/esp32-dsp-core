@@ -78,7 +78,7 @@ USB and WebSocket carry the same frames, see [Protocol](./protocol.md). Commands
 
 1. The audio task fades out, drains the DMA buffers and stops at a safe place. A preset that is being saved is finished first.
 2. The mute output is set.
-3. I2S and all effects start again at the new rate, and the preset is loaded again. Changes that were not saved are lost.
+3. I2S and all effects start again at the new rate, and go on with the graph, the settings and the volume they had, saved or not. Only if there is no memory to keep them, or they are more than a preset can hold, the preset is loaded again.
 4. The audio task continues and fades in. The mute output is released after `rate_mute_ms`. With `mute_source off` it is only used while the device starts and shuts down.
 
 Two missing blocks in a row (30 ms without a clock) mute at once, because the source stops its clock before it changes the rate.
@@ -151,7 +151,7 @@ USB và WebSocket mang cùng một loại frame, xem [Giao thức](./protocol.md
 
 1. Task Audio nhỏ dần âm thanh, xả hết buffer DMA và dừng ở chỗ an toàn. Nếu đang lưu preset thì chờ lưu xong.
 2. Bật chân mute.
-3. I2S và mọi hiệu ứng khởi động lại ở tần số mới, preset được nạp lại. Thay đổi chưa lưu sẽ mất.
+3. I2S và mọi hiệu ứng khởi động lại ở tần số mới, rồi chạy tiếp với graph, thông số và âm lượng đang có, dù đã lưu hay chưa. Chỉ khi không đủ bộ nhớ để giữ, hoặc nhiều hơn mức một preset chứa được, thì preset mới được nạp lại.
 4. Task Audio chạy tiếp và to dần. Chân mute mở sau `rate_mute_ms`. Với `mute_source off` chân mute chỉ được dùng lúc khởi động và lúc tắt máy.
 
 Thiếu hai block liên tiếp (30 ms không có clock) thì mute ngay, vì nguồn phát dừng clock trước khi đổi tần số.

@@ -358,6 +358,37 @@ static void playing() {
     stop = true; audio.join();
 }
 
+// ── The source changes its sample rate: what runs goes on, saved or not ──
+static void rates() {
+    g_nvs.clear(); startDevice(); load(0);                                      // slot 1 is the one in use, and empty
+    const int N = 20; int stays = 0, volume = 0, sounds = 0, other = 0, back = 0, said = 0;
+    for (int i = 0; i < N; i++) {
+        Rng r{ (uint32_t)(i + 1) * 9001u };
+        change(r); pl->getMMParamGain().setGainDb(-12 * 256);
+        const DspGraph g = now(); const Frames a = state(); const std::vector<float> heard = sound();
+        pm.savePreset(1, *pl);                                                  // only to compare: the slot in use stays 1
+        said += pm.reinit(*pl, 96000, 2); settle();
+        stays += same(now(), g) && equal(state(), a); volume += pl->getMMParamGain().getGainDb() == -12 * 256;
+        const std::vector<float> high = sound(); pm.loadPreset(1, *pl); settle(); sounds += equal(sound(), high); other += !equal(high, heard);
+        for (int fs : { 44100, 96000, 44100, 48000 }) pm.reinit(*pl, fs, 2);
+        settle(); back += same(now(), g) && equal(state(), a) && equal(sound(), heard) && pl->getMMParamGain().getGainDb() == -12 * 256;
+        pl->getMMParamGain().setGainDb(0);
+    }
+    check(stays == N && said == N, "new sample rate: drawing and values stay, although nobody saved them", stays);
+    check(volume == N, "new sample rate: the volume stays", volume);
+    check(sounds == N && other > N / 2, "new sample rate: sounds like the same settings from a slot", sounds);     // some of them are silent at every rate
+    check(back == N, "through all rates and back: the same, sample by sample", back);
+    pl->getPreGain().setMute(true); pm.reinit(*pl, 96000, 2); check(pl->getPreGain().isMuted(), "new sample rate: a mute stays"); pl->getPreGain().setMute(false);
+
+    // More blocks than the copy can hold: the preset, as before
+    load(0); send(CMD_SET_PARAM, MODULE_ID_COMPANDER, Bytes{ 0 } + f32({ -33 })); save(0); const Frames s = state();
+    DspGraph g = factory(); for (int i = 0; i < 8; i++) insert(g, 0x20 + i, BLOCK_ISF, MODULE_ID_DRC);
+    g_heap.internalFree += 200000; use(g);
+    for (int i = 0; i < 8; i++) send(CMD_SET_ISF_PRESET, 0x20 + i, Bytes{ 9 } + f32({ -30, 0 }));
+    const bool kept = pm.reinit(*pl, 48000, 2); settle(); check(!kept && equal(state(), s), "new sample rate, too much to keep: the preset in use again");
+    g_heap.internalFree -= 200000;
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_heap.internalFree = 1000000;
@@ -369,6 +400,7 @@ int main(int argc, char** argv) {
     virtualBass();
     noRoom();
     memory();
+    rates();
     playing();
     return fails ? 1 : 0;
 }

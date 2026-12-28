@@ -259,9 +259,9 @@ static void rateChange(int changes) {
         for (int i = 0; i < changes; i++) {
             audio.park();
             ms(3);
-            g_nvsReading = [] { g_making = true; ms(2); g_making = false; };
+            g_cpuFreqRead = [] { g_making = true; ms(2); g_making = false; };
             pm.reinit(*pl, i % 2 ? 48000 : 96000, 2);
-            g_nvsReading = nullptr;
+            g_cpuFreqRead = nullptr;
             back += same(now(), g);
             audio.resume();
             ms(3);
@@ -269,7 +269,7 @@ static void rateChange(int changes) {
         stop = true; app.join();
     }
     pl->freeRetired();
-    check(back == changes && g_heap.blocks == blocks, "new sample rate: the graph of the preset is back, nothing lost", back);
+    check(back == changes && g_heap.blocks == blocks, "new sample rate: the graph is still there, nothing lost", back);
     check(ran > changes && between == 0, "new sample rate: no command in between", between);
 }
 

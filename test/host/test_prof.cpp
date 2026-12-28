@@ -81,7 +81,7 @@ static void test(bool dual) {
 
     DspGraph g; pl->factoryGraph(g);
     insert(g, 0x20, BLOCK_EQ, MODULE_ID_DRC); insert(g, 0x21, BLOCK_COMPANDER, MODULE_ID_DRC);
-    for (int i = 0; i < g.nNodes; i++) if (g.node[i].id == 0x20) g.node[i].num = 3;
+    for (int i = 0; i < g.nNodes; i++) if (g.node[i].id == 0x20) g.node[i].num = 0x80 | 3; else if (g.node[i].id == MODULE_ID_EQ_DSP_1) g.node[i].num = 0x40;    // bits 6, 7: turned in the drawing
     int subs = 0;
 #ifdef USING_SUB_OUT
     insert(g, 0x22, BLOCK_DRC, MODULE_ID_SUB_EQ); insert(g, 0x23, BLOCK_VOLUME, MODULE_ID_SUB_GAIN); subs = 2;
@@ -103,6 +103,7 @@ static void test(bool dual) {
     check(all, mode, "one line for each block that runs");
     check(p[0x20].name.size() > 2 && p[0x20].name.substr(p[0x20].name.size() - 2) == " 3", mode, "the number of an added block is in its name");
     const std::string first = dual ? "c0" : "-", second = dual ? "c1" : "-";
+    check(p[MODULE_ID_EQ_DSP_1].name.find("64") == std::string::npos, mode, "a block that is turned in the drawing gets no number by that");
     check(p[MODULE_ID_PRE_GAIN].tag == first && p[MODULE_ID_EQ_DSP_1].tag == second && p[0x20].tag == second, mode, "with the core they are on");
 #ifdef USING_SUB_OUT
     check(p[MODULE_ID_SUB_EQ].tag == (dual ? "sc1" : "-") && p[0x22].tag == (dual ? "sc1" : "-"), mode, "also in the sub");
@@ -114,7 +115,7 @@ static void test(bool dual) {
     check(g_inputs.empty(), mode, "no mixer, no line of an input");
 
     // Both inputs of a mixer, on the core that mixes: one in the part of core 0, one in that of core 1, one in the sub
-    insertMixer(g, 0x90, MODULE_ID_EXCITER, MODULE_ID_PRE_GAIN); g.node[g.nNodes - 1].num = 1;
+    insertMixer(g, 0x90, MODULE_ID_EXCITER, MODULE_ID_PRE_GAIN); g.node[g.nNodes - 1].num = 0x40 | 1;
     insertMixer(g, 0x91, MODULE_ID_POST_GAIN, MODULE_ID_EQ_DSP_1); g.node[g.nNodes - 1].num = 2;
     std::map<std::string, std::string> want = { { "Mixer 1 input 1", first }, { "Mixer 1 input 2", first },
                                                 { "Mixer 2 input 1", second }, { "Mixer 2 input 2", second } };
