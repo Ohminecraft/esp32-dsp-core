@@ -175,7 +175,7 @@ static void testBlob() {
     graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g);
     uint8_t b[GRAPH_BLOB_MAX];
     size_t n = graphPack(g, b);
-    check(n == 233 && b[0] == 2 && b[3] == 1 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
+    check(n == 233 && b[0] == 2 && b[3] == 3 && b[4] == 0 && b[5] == 0 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
     bool ok = true;
     for (int i = 0; i < 300; i++) { const DspGraph r = randomGraph(); const size_t m = graphPack(r, b); ok = ok && m <= GRAPH_BLOB_MAX && graphUnpack(b, m, back) && sameGraph(r, back); }
     check(ok, "blob: random graphs with mixers, gains, polarity and inputs that are off read back equal");
@@ -239,14 +239,42 @@ static void testNames() {
     Draw d;
     for (int i = 0; i < GRAPH_MAX_NODES; i++) { d.more(BLOCK_EQ); setName(d.g, (uint8_t)(BLOCK_ID_ADDED + i), "abcdefghijklmnopqrstuvwxyz012345"); }
     for (int i = 0; i < GRAPH_MAX_WIRES; i++) d.wire(BLOCK_ID_ADDED, BLOCK_ID_ADDED + 1);
+    d.g.coursesSize = GRAPH_COURSES_MAX; memset(d.g.courses, 0xA5, GRAPH_COURSES_MAX);
     n = graphPack(d.g, b);
-    check(n == GRAPH_BLOB_MAX && graphUnpack(b, n, back) && sameGraph(d.g, back), "names: every block with the longest one");
+    check(n == GRAPH_BLOB_MAX && graphUnpack(b, n, back) && sameGraph(d.g, back), "names: every block with the longest one, and wires laid by hand");
     GraphReceiver rx; GraphReceiver::State s = GraphReceiver::BAD;
     for (size_t i = 0, total = (n + GRAPH_FRAME_DATA - 1) / GRAPH_FRAME_DATA; i < total; i++) {
         uint8_t f[62] = { (uint8_t)i, (uint8_t)total }; const size_t at = i * GRAPH_FRAME_DATA, part = std::min((size_t)GRAPH_FRAME_DATA, n - at);
         memcpy(f + 2, b + at, part); s = rx.push(f, part + 2);
     }
     check(s == GraphReceiver::DONE && rx.size() == n && !memcmp(rx.data(), b, n), "names: the longest transfer");
+}
+
+// ── Wires laid by hand (blob version 4) ─────────────────────────────────────
+static void testCourses() {
+    DspGraph g{}, back{};
+    graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g);
+    static uint8_t b[GRAPH_BLOB_MAX + 2], plain[GRAPH_BLOB_MAX];
+    const size_t bare = graphPack(g, plain);
+    for (int i = 0; i < 9; i++) g.courses[g.coursesSize++] = (uint8_t)(0xF0 + i);
+    size_t n = graphPack(g, b);
+    check(n == bare + 9 && b[0] == 4 && b[4] == 9 && graphUnpack(b, n, back) && sameGraph(g, back), "courses: kept as they are, version 4");
+    setName(g, MODULE_ID_EQ_DSP_1, "x");
+    n = graphPack(g, b);
+    check(n == bare + 12 && graphUnpack(b, n, back) && sameGraph(g, back), "courses: behind the names");
+    int missed = 0;
+    for (size_t i = 0; i < n * 8; i++) { b[i / 8] ^= 1 << (i % 8); missed += graphUnpack(b, n, back); b[i / 8] ^= 1 << (i % 8); }
+    check(missed == 0, "courses: every single wrong bit is noticed");
+    auto size = [&](unsigned courses, size_t len) {                 // the CRC is right
+        b[4] = (uint8_t)courses; b[5] = (uint8_t)(courses >> 8);
+        uint16_t crc = 0xFFFF;
+        for (size_t i = 0; i < len; i++) if (i != 6 && i != 7) { crc ^= (uint16_t)(b[i] << 8); for (int k = 0; k < 8; k++) crc = (uint16_t)(crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1); }
+        b[6] = (uint8_t)crc; b[7] = (uint8_t)(crc >> 8);
+        return graphUnpack(b, len, back);
+    };
+    check(size(9, n) && !size(8, n) && !size(13, n) && !size(0xFFFF, n), "courses: a size that is wrong is refused");
+    memset(b + bare, 0, sizeof(b) - bare);
+    check(size(GRAPH_COURSES_MAX, bare + GRAPH_COURSES_MAX) && !size(GRAPH_COURSES_MAX + 1, bare + GRAPH_COURSES_MAX + 1), "courses: at most 512 bytes");
 }
 
 // ── Drawings of firmware before added blocks (blob version 1) ────────────────
@@ -541,7 +569,7 @@ static void testDelays() {
 
 int main() {
     testBlob();
-    testNames();
+    testNames(); testCourses();
     testOldBlob();
     testMonoSub();
     testOldVirtualBass();

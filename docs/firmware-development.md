@@ -29,7 +29,7 @@ pio run -e esp32s3 -t merged      # build one file for address 0x0: firmware_mer
 - `firmware_merged.bin` holds bootloader, partition table, `boot_app0` and firmware (`scripts/merge_firmware.py`). Flashing it empties the partition `nvs`: WiFi and system settings. The presets in `nvs2` stay.
 - The Arduino core appends `-Os` to the compiler flags, so the `-O2` in `build_flags` has no effect. For `src/` of `esp32s3`, `build_src_flags` sets it again.
 - Before every build `scripts/build_webui.py` packs the control app into `include/embedded_ui.h`. This header is generated: change the files in `dsp-control-app/`.
-- A push to `dev` or `release` builds the four release variants and publishes them, see [build.yml](../.github/workflows/build.yml).
+- A push to `dev` or `release` builds the twelve release variants and publishes them, see [build.yml](../.github/workflows/build.yml).
 
 ### Switches
 
@@ -49,7 +49,7 @@ In [config.h](../include/config.h), or with `-D` in `platformio.ini`. The pins a
 | `AT_CMD_PAUSE`, `AT_CMD_BT_KICK` | defaults of `sys.at1` and `sys.at2`, and buttons of the TFT menu |
 | `AT_CMD_VOL_UP`, `AT_CMD_VOL_DOWN` | defaults of `sys.bt_vol_up` and `sys.bt_vol_down`, and buttons of the TFT menu |
 | `AT_CMD_BT_DEVICE`, `AT_ANSWER_BT_DEVICE` | defaults of `sys.bt_query` and `sys.bt_connected`: `"AT+GRBN"` and `"+REMOTE_NAME"` |
-| `USING_DISPLAY` | TFT display and encoder, ESP32-S3 only |
+| `USING_DISPLAY` | [display](./getting-started.md#display-wiring) with encoder or touch panel, ESP32-S3 only. Pins and kind of panel: `TFT_...` and `TOUCH_...` in `pin_config.h` |
 | `USING_ENCODER` | [encoder without a display](./usage-guide.md#encoder), on `ENCODER_A_PIN`, `ENCODER_B_PIN`, `ENCODER_BTN_PIN`. Without effect when the TFT is in use |
 | `USING_TONE_POTS` | potentiometers for bass, mid and treble on `POT_BASS_PIN`, `POT_MID_PIN`, `POT_TREBLE_PIN`; -1 = not there. Without effect when the TFT is in use |
 | `USING_BATTERY_MON` | battery monitor INA226 |
@@ -122,15 +122,32 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `loudness` | the meter against ITU-R BS.1770 and the cases of EBU Tech 3341, the curve against ISO 226 |
 | `exciter` | what folds back with and without oversampling, its delay, switching it while it plays |
 | `preset`, `slots` | presets, and those of older firmware |
-| `graph_cmd`, `control`, `control_tft`, `protocol` | commands, also from several tasks at once |
+| `graph_cmd`, `control`, `protocol` | commands, also from several tasks at once |
 | `cli`, `schematic`, `schem_file`, `ws` | the logic of the app against the firmware code, `schem_file` for Export and Import |
 | `pipeline` | output equal to that of firmware `REF`, bit by bit |
-| `display` | the TFT menu against the effect graph: its list of effects, every value, and that every edit goes through the audio task |
-| `audio_io`, `system`, `prof`, `encoder` | I2S setup and fades, mute, CPU profile, button of the encoder |
+| `menu_params`, `display` | the TFT menu against the effect graph: its list of effects, every value and curve, and that every edit goes through the audio task |
+| `screens` | the pages of the TFT as LVGL draws them, and what a finger does. Writes a picture of each page to `test/host/build/pages`. Needs LVGL: a build with a display downloads it, or `LVGL=<directory>` |
+| `tft` | the drivers of the panel and of the touch chips, against simulated ones |
+| `audio_io`, `system`, `prof` | I2S setup and fades, mute, CPU profile |
 | `panel` | encoder and potentiometers without a display: gestures, actions, what is stored and what the app is told |
 | `latch`, `sound`, `bt` | power latch, storing and playing the sounds, and asking a simulated Bluetooth module for its device |
 
-They do not cover I2S, timing, WiFi, what the display looks like and the sound itself. Those need a board.
+They do not cover I2S, timing, WiFi, the display itself and the sound. Those need a board.
+
+### Display
+
+The TFT menu is in `src/control/display/` and draws with [LVGL](https://lvgl.io) 9.6.
+
+| File | Contents |
+|---|---|
+| `menu.*` | pages, focus, edits. Its result is a `MenuView`, a complete description of what is on the screen |
+| `menu_params.*` | name, unit, range and step of every parameter |
+| `menu_curve.*` | the curves of the effects |
+| `ui.*`, `ui_draw.*` | draw a `MenuView`, only what differs from the one before |
+| `st7789.*`, `touch.*`, `encoder.*` | the hardware |
+| `display.*` | the task that brings it together |
+
+`include/lvgl/lv_conf.h` switches off every part of LVGL that is not used. The fonts in `fonts/` are Be Vietnam Pro and Barlow Condensed (OFL) and icons of Tabler (MIT), made by `scripts/ui_fonts.sh`: another icon or character has to be added there first.
 
 ### Control app
 
@@ -168,7 +185,7 @@ pio run -e esp32s3 -t merged      # build một file duy nhất cho địa chỉ
 - `firmware_merged.bin` gồm bootloader, bảng phân vùng, `boot_app0` và firmware (`scripts/merge_firmware.py`). Nạp file này sẽ xoá phân vùng `nvs`: WiFi và cài đặt hệ thống. Preset trong `nvs2` còn nguyên.
 - Arduino core thêm `-Os` vào cuối các cờ biên dịch, nên `-O2` trong `build_flags` không có tác dụng. Riêng `src/` của `esp32s3` được đặt lại bằng `build_src_flags`.
 - Trước mỗi lần build, `scripts/build_webui.py` đóng gói app vào `include/embedded_ui.h`. File này được sinh tự động, muốn sửa giao diện thì sửa trong `dsp-control-app/`.
-- Push lên `dev` hoặc `release` sẽ build bốn bản release và phát hành chúng, xem [build.yml](../.github/workflows/build.yml).
+- Push lên `dev` hoặc `release` sẽ build mười hai bản release và phát hành chúng, xem [build.yml](../.github/workflows/build.yml).
 
 Các tuỳ chọn nằm trong [config.h](../include/config.h), chân nằm trong [pin_config.h](../include/pin_config.h). Tác dụng của từng tuỳ chọn: [bảng Switches](#switches).
 
@@ -207,7 +224,11 @@ ONLY="graph blocks" bash test/host/run.sh    # một số
 REF=<commit> bash test/host/run.sh           # so với phiên bản khác
 ```
 
-Từng test kiểm tra gì: [bảng ở phần tiếng Anh](#host-tests). Host test không kiểm tra được I2S, thời gian chạy, WiFi, hình ảnh trên màn hình và âm thanh thật, những thứ đó phải thử trên board.
+Từng test kiểm tra gì: [bảng ở phần tiếng Anh](#host-tests). Host test không kiểm tra được I2S, thời gian chạy, WiFi, màn hình thật và âm thanh thật, những thứ đó phải thử trên board.
+
+### Màn hình
+
+Menu của TFT nằm trong `src/control/display/`, vẽ bằng [LVGL](https://lvgl.io) 9.6. Từng file làm gì: [bảng ở phần tiếng Anh](#display). `include/lvgl/lv_conf.h` tắt mọi phần của LVGL không dùng tới. Font trong `fonts/` là Be Vietnam Pro, Barlow Condensed (OFL) và icon của Tabler (MIT), tạo bằng `scripts/ui_fonts.sh`: muốn dùng thêm icon hoặc ký tự thì thêm vào script đó trước.
 
 ### App điều khiển
 

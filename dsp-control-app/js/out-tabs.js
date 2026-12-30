@@ -1,5 +1,5 @@
 /**
- * out-tabs.js — the tab bar: Schematic (always there), and CLI, which only appears when the connected firmware has it.
+ * out-tabs.js — the tab bar: Schematic (always there), System and CLI, which only appear when the connected firmware has them.
  * A tab registers its container element; this file only shows and hides containers.
  */
 

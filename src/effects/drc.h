@@ -58,7 +58,8 @@ struct DRCBand {
 class DRC : public DspModule {
     friend class PresetManager;
     friend class ParamController;
-    friend class Display;
+    friend struct MenuTable;
+    friend class MenuCurve;
     friend struct BlockParams;
 public:
     ~DRC() override { for (DRCBand& b : _bands) PSRAM_FREE(b.laDelayBuf); }

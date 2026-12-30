@@ -77,6 +77,13 @@ const apart = (g) => { const n = schemCore.rect(g.nodes.at(-1)); return g.nodes.
 check(at(dropped(12, 12), 'eq3').join() === '12,12', 'a block stays where there is room', at(dropped(12, 12), 'eq3'));
 check([[30, 8], [31, 9], [27, 6], [40, 4], [0, 0]].every(([x, y]) => apart(dropped(x, y)) && at(dropped(x, y), 'eq3')[0] === x), 'dropped onto another block: goes to the next free place below', [[30, 8], [31, 9], [27, 6], [40, 4]].map(q => at(dropped(...q), 'eq3')));
 
+// ── What Apply has changed ──
+{
+    const names = (fn, was = factory) => { const g = edited(factory, fn); return schemCore.changed(g, was).map(id => graphCore.nameOf(g, id)).join(); };
+    check(names(() => {}) === '' && names(g => graphCore.add(g, 'eq', 'drc')) === 'drc,eq3' && names(g => graphCore.remove(g, 'eq1')) === 'eq2' && names(g => { g.nodes[3].x++; }) === '' && names(() => {}, null).split(',').length === factory.nodes.length,
+          'changed: new blocks, and those that get their signal from another one', [names(g => graphCore.add(g, 'eq', 'drc')), names(g => graphCore.remove(g, 'eq1'))]);
+}
+
 // ── Several blocks that are moved together ──
 const shifted = (names, dx, dy) => edited(factory, g => schemCore.shift(g, names.map(n => g.nodes.find(b => graphCore.nameOf(g, b.id) === n).id), dx, dy));
 const by = (g, name) => at(g, name).map((v, i) => v - at(factory, name)[i]).join();
@@ -248,9 +255,9 @@ const refusedBy = (g, fn) => throws(() => edited(g, fn));
     check(into(g, 'drc') === '1 lreq 0' && into(g, 'eq3') === '1 comp 0' && !g.wires.some(w => w.src === byName(g, 'eq3').id), 'mixer: taken out, its first input goes on', into(g, 'drc'));
     g = edited(parallel, c => graphCore.remove(c, 'eq3')); check(into(g, 'mix1') === '1 lreq -6, 2 comp -6', 'mixer: a block taken out of a branch', into(g, 'mix1'));
 
-    g = edited(parallel, c => { const [a, b] = graphCore.inputsOf(c, byName(c, 'mix1').id); Object.assign(a, { gain: -12.5, invert: 1 }); Object.assign(b, { gain: 6, off: 1 }); graphCore.setLabel(c, 'mix1', 'Tổng'); });
+    g = edited(parallel, c => { const [a, b] = graphCore.inputsOf(c, byName(c, 'mix1').id); Object.assign(a, { gain: -12.5, invert: 1, early: 1 }); Object.assign(b, { gain: 6, off: 1 }); graphCore.setLabel(c, 'mix1', 'Tổng'); });
     const back = graphCore.unpack(graphCore.pack(g)), w = graphCore.inputsOf(back, byName(back, 'mix1').id);
-    check(graphCore.same(back, g) && !graphCore.same(g, parallel) && w[0].invert === 1 && !w[0].off && w[0].gain === -12.5 && w[1].off === 1 && !w[1].invert && w[1].pin === 1, 'mixer: level, polarity and on/off are part of the graph', w);
+    check(graphCore.same(back, g) && !graphCore.same(g, parallel) && w[0].invert === 1 && !w[0].off && w[0].gain === -12.5 && w[1].off === 1 && !w[1].invert && w[1].pin === 1 && w[0].early === 1 && !w[1].early, 'mixer: level, polarity, on/off and sync are part of the graph', w);
     sendGraph(g); await settle(); check(graphCore.same(m().graph, g) && byName(m().graph, 'mix1').label === 'Tổng', 'mixer: and the device keeps them', events);
     send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
 
@@ -337,6 +344,68 @@ const refusedBy = (g, fn) => throws(() => edited(g, fn));
     check(/low-pass/.test(warn(muted, () => false)) && /mono/i.test(warn(edited(muted, c => graphCore.connect(c, 'sub.eq', 'post_gain')))), 'warning: the same while only aux is on', warn(muted, () => false));
 }
 
+// ── Wires that are laid by hand ──
+{
+    const box = (x, y, flip) => schemCore.rect({ kind: 2, x, y, flip }), text = (r) => r ? r.way.map(q => `${q.x},${q.y}`).join(' ') : r;
+    const lay = (a, b, from, to, ...at) => text(schemCore.laid(box(...a), box(...b), { from, to, at }));
+    check(lay([0, 0], [20, 0], 'right', 'left', 254, 104, 344) === '168,24 254,24 254,104 344,104 344,24 400,24', 'by hand: goes over the lines it was given', lay([0, 0], [20, 0], 'right', 'left', 254, 104, 344));
+    check(lay([0, 0], [10, 8], 'right', 'top') === '168,24 284,24 284,160' && lay([0, 0], [10, 8], 'right', 'left', 184) === '168,24 184,24 184,184 200,184', 'by hand: one corner, two corners');
+    check(lay([1, 2], [20, 0], 'right', 'left', 254, 104, 344) === '188,64 254,64 254,104 344,104 344,24 400,24', 'by hand: the ends follow the blocks', lay([1, 2], [20, 0], 'right', 'left', 254, 104, 344));
+    check(lay([6, 0], [20, 0], 'right', 'left', 254, 104, 344) === '288,24 294,24 294,104 344,104 344,24 400,24', 'by hand: a block in the way pushes the first corner', lay([6, 0], [20, 0], 'right', 'left', 254, 104, 344));
+    check(lay([0, 0], [20, 0], 'right', 'left', 254, 24, 344) === '168,24 400,24' && lay([0, 0], [20, 4], 'right', 'left', 254, 104, 344) === '168,24 254,24 254,104 400,104', 'by hand: a jump of nothing is no corner', [lay([0, 0], [20, 0], 'right', 'left', 254, 24, 344), lay([0, 0], [20, 4], 'right', 'left', 254, 104, 344)]);
+    check([lay([0, 0], [10, 8, 1], 'right', 'left', 184), lay([0, 0, 1], [10, 8], 'right', 'left', 184), lay([0, 0], [10, 8], 'right', 'left'), lay([0, 0], [10, 8], 'right', 'top', 1), lay([20, 0], [0, 4], 'right', 'left', 184), lay([20, 0], [0, 0], 'right', 'left', 200, 24, 100), lay([0, 8], [10, 0], 'right', 'top')].every(r => r === null),
+          'by hand: turned blocks, or no room: the app looks for a way again', [lay([20, 0], [0, 4], 'right', 'left', 184), lay([20, 0], [0, 0], 'right', 'left', 200, 24, 100)]);
+
+    // Any piece of any wire is pulled anywhere: what comes out is a wire, and one that was laid stays one when it is pulled again
+    let seed = 9, n = 0, straight = 0; const rand = (k) => (seed = seed * 48271 % 2147483647) % k, wrong = [];
+    const isWire = (r, a, b) => { const s = schemCore.pinAt(a, r.from), e = schemCore.pinAt(b, r.to), w = r.way;
+        return w[0].x === s.x && w[0].y === s.y && w.at(-1).x === e.x && w.at(-1).y === e.y && w.slice(1).every((q, i) => (q.x === w[i].x) !== (q.y === w[i].y) && (!i || (q.x === w[i].x) !== (w[i].x === w[i - 1].x))); };
+    for (let i = 0; i < 4000; i++) {
+        const a = box(20 + rand(20), 20 + rand(20), rand(4)), b = box(50 + rand(20) * (rand(2) ? 1 : -2), 20 + rand(30), rand(4));
+        if (a.x < b.x + b.w + 40 && b.x < a.x + a.w + 40 && a.y < b.y + b.h + 40 && b.y < a.y + a.h + 40) continue;
+        let r = schemCore.route(a, b);
+        for (let k = 0; k < 5; k++) {
+            const piece = rand(r.way.length - 1), c = schemCore.pull(r, piece, rand(1600)), next = c && schemCore.laid(a, b, c);
+            if (!c) { straight++; continue; }
+            n++;
+            if (!next || !isWire(next, a, b) || c.at.some(v => v % 10 !== 4 && v % 10 !== -6)) { wrong.push([a.x, a.y, b.x, b.y, text(r), piece, c, text(next)]); break; }
+            r = next;
+        }
+    }
+    check(n > 10000 && wrong.length < n * 0.05 && wrong.every(w => w.at(-1) === null), `by hand: any piece can be pulled anywhere (${n} times, ${wrong.length} without room)`, wrong.slice(0, 3));
+    const down = schemCore.route(box(0, 0), box(0, 4)), near = schemCore.pull(down, 0, 200);
+    check(text(schemCore.laid(box(0, 0), box(0, 4), near)) === '84,48 84,54 204,54 204,74 84,74 84,80' && schemCore.pull(down, 0, 86) === undefined, 'by hand: also between two blocks that are close, and back to straight', text(schemCore.laid(box(0, 0), box(0, 4), near)));
+    const bend = schemCore.route(box(0, 0), box(10, 8));
+    check(schemCore.pieceAt(bend.way, 250, 30).piece === 0 && schemCore.pieceAt(bend.way, 250, 30).flat && schemCore.pieceAt(bend.way, 290, 100).piece === 1 && !schemCore.pieceAt(bend.way, 290, 100).flat, 'by hand: which piece is taken', bend.way);
+
+    // Corner by corner
+    const tap = (a, side, b, ...points) => { let w = [schemCore.pinAt(a, side)]; for (const [x, y] of points) w = w && schemCore.onward(w, side, { x, y }); const c = w && schemCore.finish(w, side, b); return c ? text(schemCore.laid(a, b, c)) : c; };
+    check(tap(box(0, 0), 'right', box(20, 10), [300, 100]) === '168,24 304,24 304,104 484,104 484,200', 'corner by corner: one', tap(box(0, 0), 'right', box(20, 10), [300, 100]));
+    check(tap(box(0, 0), 'right', box(20, 10), [300, 20], [340, 120]) === '168,24 304,24 304,124 344,124 344,224 400,224' && tap(box(0, 0), 'right', box(20, 10), [200, 60], [340, 300]) === '168,24 204,24 204,64 344,64 344,304 384,304 384,224 400,224',
+          'corner by corner: turns where it was tapped', [tap(box(0, 0), 'right', box(20, 10), [300, 20], [340, 120]), tap(box(0, 0), 'right', box(20, 10), [200, 60], [340, 300])]);
+    check(tap(box(10, 0), 'right', box(0, 10), [80, 100]) === '368,24 384,24 384,104 84,104 84,200', 'corner by corner: a point behind the pin', tap(box(10, 0), 'right', box(0, 10), [80, 100]));
+
+    // In the graph
+    const key = (g, name) => graphCore.inputsOf(g, byName(g, name).id)[0], c = { from: 'bottom', to: 'top', at: [364, 700, 424] }, by = (g, name) => key(g, name).course?.at.join();
+    let g = edited(factory, g => graphCore.lay(g, key(g, 'eq2'), c));
+    check(!graphCore.same(g, factory) && graphCore.pack(g)[0] === 4 && graphCore.pack(factory)[0] === 2 && graphCore.same(graphCore.unpack(graphCore.pack(g)), g), 'by hand: part of the graph', graphCore.pack(g).slice(-12));
+    sendGraph(g); await settle();
+    check(graphCore.same(m().graph, g) && m().graph.canLay && by(m().graph, 'eq2') === '364,700,424', 'by hand: the device keeps it', key(m().graph, 'eq2'));
+    send(CMD.SAVE_PRESET, MODULE.SYSTEM, [4]); send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+    check(graphCore.same(m().graph, factory), 'by hand: the factory graph has none');
+    send(CMD.LOAD_PRESET, MODULE.SYSTEM, [4]); await settle(); check(graphCore.same(m().graph, g), 'by hand: comes back with the preset');
+    send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+    const change = (fn) => { const next = edited(g, fn); schemCore.follow(next, g); return next; }, ids = (...names) => names.map(n => byName(g, n).id);
+    check(by(change(c => schemCore.shift(c, ids('eq1', 'eq2'), 0, 40)), 'eq2') === '1164,700,1224' && by(change(c => schemCore.shift(c, ids('eq1', 'eq2'), 20, 40)), 'eq2') === '1164,1100,1224', 'by hand: goes with its blocks', by(change(c => schemCore.shift(c, ids('eq1', 'eq2'), 20, 40)), 'eq2'));
+    check(by(change(c => schemCore.shift(c, ids('eq2'), 20, 0)), 'eq2') === '364,700,424', 'by hand: stays if only one of them moves');
+    check([c => graphCore.add(c, 'eq', 'eq2'), c => graphCore.connect(c, 'comp', 'eq2'), c => graphCore.remove(c, 'eq1'), c => graphCore.remove(c, 'eq2'), schemCore.arrange].every(fn => !edited(g, fn).wires.some(w => w.course)), 'by hand: gone when the wire leads somewhere else, or with Arrange');
+    check(edited(g, c => graphCore.add(c, 'eq', 'drc')).wires.some(w => w.course) && g.wires.filter(w => w.course).length === 1, 'by hand: other edits leave it');
+    check(/too many corners/.test(throws(() => edited(g, h => graphCore.lay(h, key(h, 'eq2'), { ...c, at: Array(13).fill(4) })))) && /cannot keep more/.test(throws(() => edited(g, h => h.wires.forEach(w => graphCore.lay(h, w, { ...c, at: Array(11).fill(4) }))))), 'by hand: as much as the device can keep');
+    const full = edited(factory, h => h.wires.forEach(w => graphCore.lay(h, w, { ...c, at: [-16, 5204, 14, 4, 4, 4, 4, 4, 4] })));
+    sendGraph(full); await settle(); check(graphCore.same(m().graph, full), 'by hand: every wire');
+    send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+}
+
 // ── Draft ──
 const d = schemCore.createDraft();
 check(d.graph === null && !d.changed && !d.canUndo, 'draft: nothing before the device has reported');
@@ -373,6 +442,9 @@ check(d.load(factory, true) === false && d.changed && d.canUndo && !at(d.graph, 
     d.edit(g => { graphCore.inputsOf(g, mix)[1].gain = 0; }); check(d.input(mix, 1, { off: 1 }) === false, 'input: one that was changed in the drawing too');
     const now = edited(base, g => { Object.assign(graphCore.inputsOf(g, mix)[0], { gain: 2, invert: 1 }); });
     check(d.load(now) === false && gain(d.graph) === 2 && gain(d.graph, 1) === 0 && at(d.graph, 'comp2') && d.changed && graphCore.same(d.base, now), 'input: set by the CLI, the drawing stays with it', [gain(d.graph), d.changed]);
+    const early = edited(now, g => { graphCore.inputsOf(g, mix)[0].early = 1; });
+    check(d.load(early) === false && graphCore.inputsOf(d.graph, mix)[0].early === 1 && graphCore.same(d.base, early) && d.input(mix, 0, { early: 0 }) === true, 'input: whether it waits for the others, too');
+    d.edit(g => { graphCore.inputsOf(g, mix)[0].early = 1; }); check(d.input(mix, 0, { gain: 1 }) === false, 'input: changed in the drawing, too'); d.undo();
     d.undo(); d.undo(); d.undo(); check(!d.changed && gain(d.graph) === 2, 'input: also in the steps before');
 }
 

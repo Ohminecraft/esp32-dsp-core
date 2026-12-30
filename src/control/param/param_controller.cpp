@@ -18,6 +18,7 @@
 #include "../sys_cmd.h"
 #include "../system_control.h"
 #include "../../effects/dsp_blocks.h"
+#include "../../utils/crash_record.h"
 #include "../../utils/debug_log.h"
 #include <math.h>
 #include <string.h>
@@ -196,15 +197,10 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             break;
         case CMD_LOAD_PRESET:
             if (cmd.dataLen >= 1) {
-#if defined(USING_DISPLAY) && !defined(CONFIG_IDF_TARGET_ESP32)
-                // Read here (NVS), laid over the preset in the same job on the audio task
-                MainMenuParam menu = { 32, 50, 50, 50 };
-                _presetMgr->loadMainMenuParam(&menu);
-                bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline, &applyMainMenuParam, &menu);
-#elif defined(HAS_PANEL)
+#ifdef HAS_PANEL
                 bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline, &Panel::overlay, &g_panel);
 #else
-                bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline);
+                bool ok = _presetMgr->loadPreset(cmd.data[0], *_pipeline, _overlay, _overlayCtx);
 #endif
                 if (ok) {
                     _presetMgr->saveCurrentSlotIndex(cmd.data[0]);
@@ -254,6 +250,11 @@ void ParamController::handleCommand(const UartCommand& cmd) {
             reportSystem();
             break;
         }
+
+        case CMD_CRASH:                             // `crash` in the CLI of the app
+            if (cmd.dataLen >= 1 && cmd.data[0] == 1) _uart->sendAck(MODULE_ID_SYSTEM, CrashRecord::forget() ? 0 : 1);
+            CrashRecord::report(*_uart);
+            break;
 
         // ── Sounds for switching on and off (`sound` in the CLI of the app) ──
         case CMD_SOUND:
@@ -844,6 +845,7 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     logStreamReportCapability(*_uart);      // the app shows the "CLI" tab only when it sees this
     reportSystem();
     if (_sounds) _sounds->report(*_uart);
+    if (CrashRecord::text()[0]) CrashRecord::report(*_uart);
 
     _graph.report(*_uart);
     _graph.reportOrder(false, *_uart);

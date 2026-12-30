@@ -3,13 +3,16 @@
  * @brief The effect graph on the app's side: block names, transfer format (src/control/graph_cmd.h, dsp_graph.h) and edits.
  *        No DOM. Whether a graph is allowed is decided by the device alone; it answers with an error and a block.
  *
- * Graph: { nodes: [{ id, kind, x, y, num, flip, label }], wires: [{ src, dst, pin, invert, gain, off }] }
+ * Graph: { nodes: [{ id, kind, x, y, num, flip, label }], wires: [{ src, dst, pin, invert, gain, off, early, course }], canLay }
  *   id:   address of the block in every command. Built-in blocks have their MODULE.* ID, added ones a free one from 0x20 on.
  *   kind: what it does, graphCore.TYPE.* or KIND.*
  *   num:  the 3 of "eq3", up to 63; 0 for built-in blocks
  *   flip: which way it is turned in the drawing, see sides() in schem-core.js; 0 or undefined: not
  *   label: what the user calls it, for the drawing only; '' or undefined: nothing. Commands and files use nameOf()
- *   pin, invert, gain (dB), off: input of a mixer that the wire leads to, from 0, and how it is set; 0 at any other block
+ *   pin, invert, gain (dB), off, early: input of a mixer that the wire leads to, from 0, and how it is set; 0 at any other block.
+ *        early: it does not wait for the inputs that come later because of a lookahead
+ *   course: undefined, or how the user has laid the wire: { from, to, at }, see laid() in schem-core.js. Never changed, only replaced
+ *   canLay: the device that sent the graph keeps the courses of wires
  */
 
 import { CMD, MODULE, buildFrame } from './protocol.js';
@@ -17,8 +20,11 @@ import { CMD, MODULE, buildFrame } from './protocol.js';
 export const graphCore = (() => {
 const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84, IN_AUX: 0x85 };
 const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, CROSSOVER: 15, LOUDNESS: 16 };      // 6 was Virtual Bass
-const PLAIN = 2, WITH_LABELS = 3, FRAME_DATA = 60;      // versions of the transfer format
+const PLAIN = 2, WITH_LABELS = 3, WITH_COURSES = 4, FRAME_DATA = 60;       // versions of the transfer format
 const STEREO_SUB = 1;                                   // its flag: a sub path without a Mono block is meant to be stereo
+const KEEPS_COURSES = 2;                                // another one, set by the device: see canLay
+const SIDES = ['left', 'right', 'top', 'bottom'];       // their numbers in a course
+const MAX_COURSES = 512, MAX_CORNERS = 12;              // bytes for all courses, and coordinates of one
 const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63, MAX_LABEL = 32;      // MAX_LABEL: bytes
 const ADDED = 0x20, PORT = 0x80, PORT_ID = 0x83;        // first ID of added blocks, of ports, of those that can be added: Mono blocks, mixers, AUX IN
 const MIX_INPUTS = 4, MIX_GAIN = -6;                    // of a mixer: how many, and the dB of a new one: two equal signals give the level of one
@@ -131,14 +137,27 @@ function crc16(b) {                             // CRC-16/CCITT without the CRC 
     return crc;
 }
 
+/** The wires that the user has laid: [dst][pin, bits 2-3 from, bits 4-5 to][number of coordinates][int16 each] */
+const packCourses = (g) => g.wires.filter(w => w.course).flatMap(({ dst, pin, course: { from, to, at } }) =>
+    [dst, pin | SIDES.indexOf(from) << 2 | SIDES.indexOf(to) << 4, at.length, ...at.flatMap(v => [v & 0xFF, v >> 8 & 0xFF])]);
+
+function unpackCourses(g, b) {
+    for (let o = 0; o + 2 < b.length; o += 3 + 2 * b[o + 2]) {
+        const w = g.wires.find(w => w.dst === b[o] && w.pin === (b[o + 1] & 3)), at = b.slice(o + 3, o + 3 + 2 * b[o + 2]);
+        if (w && at.length === 2 * b[o + 2]) w.course = { from: SIDES[b[o + 1] >> 2 & 3], to: SIDES[b[o + 1] >> 4 & 3], at: Array.from({ length: b[o + 2] }, (_, i) => (at[2 * i] | at[2 * i + 1] << 8) << 16 >> 16) };
+    }
+}
+
 function pack(g) {
-    const b = [g.nodes.some(n => n.label) ? WITH_LABELS : PLAIN, g.nodes.length, g.wires.length, STEREO_SUB, 0, 0, 0, 0];
+    const courses = packCourses(g), size = courses.length;
+    const b = [size ? WITH_COURSES : g.nodes.some(n => n.label) ? WITH_LABELS : PLAIN, g.nodes.length, g.wires.length, STEREO_SUB, size & 0xFF, size >> 8, 0, 0];
     for (const n of g.nodes) b.push(n.id, n.kind, n.x, n.y, n.num | n.flip << 6);
     for (const w of g.wires) {
         const q = Math.round(w.gain * 256) & 0xFFFF;
-        b.push(w.src, w.dst, w.pin | (w.off ? 0x40 : 0) | (w.invert ? 0x80 : 0), q & 0xFF, q >> 8);
+        b.push(w.src, w.dst, w.pin | (w.early ? 0x20 : 0) | (w.off ? 0x40 : 0) | (w.invert ? 0x80 : 0), q & 0xFF, q >> 8);
     }
     for (const n of g.nodes) if (n.label) { const text = bytesOf(n.label); b.push(n.id, text.length, ...text); }
+    b.push(...courses);
     const crc = crc16(b);
     b[6] = crc & 0xFF; b[7] = crc >> 8;
     return b;
@@ -146,18 +165,19 @@ function pack(g) {
 
 /** null: damaged, or another version. */
 function unpack(b) {
-    const plain = 8 + 5 * b[1] + 5 * b[2];
-    if (b.length < 8 || b[1] > MAX_NODES || b[2] > MAX_WIRES || !(b[0] === PLAIN ? b.length === plain : b[0] === WITH_LABELS && b.length >= plain)) return null;
+    const plain = 8 + 5 * b[1] + 5 * b[2], end = b.length - (b[0] === WITH_COURSES ? b[4] | b[5] << 8 : 0);     // where the courses begin
+    if (b.length < 8 || b[1] > MAX_NODES || b[2] > MAX_WIRES || !(b[0] === PLAIN ? b.length === plain : (b[0] === WITH_LABELS || b[0] === WITH_COURSES) && end >= plain)) return null;
     if (crc16(b) !== (b[6] | (b[7] << 8))) return null;
-    const g = { nodes: [], wires: [] };
+    const g = { nodes: [], wires: [], canLay: !!(b[3] & KEEPS_COURSES) };
     let o = 8;
     for (let i = 0; i < b[1]; i++, o += 5) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3], num: b[o + 4] & MAX_NUM, flip: b[o + 4] >> 6 });
     for (let i = 0; i < b[2]; i++, o += 5)
-        g.wires.push({ src: b[o], dst: b[o + 1], pin: b[o + 2] & 0x3F, invert: b[o + 2] >> 7, gain: (((b[o + 3] | (b[o + 4] << 8)) << 16) >> 16) / 256, off: b[o + 2] >> 6 & 1 });
-    for (; o < b.length; o += 2 + b[o + 1]) {
+        g.wires.push({ src: b[o], dst: b[o + 1], pin: b[o + 2] & 0x1F, invert: b[o + 2] >> 7, gain: (((b[o + 3] | (b[o + 4] << 8)) << 16) >> 16) / 256, off: b[o + 2] >> 6 & 1, early: b[o + 2] >> 5 & 1 });
+    for (; o < end; o += 2 + b[o + 1]) {
         const n = g.nodes.find(n => n.id === b[o]);
         if (n) n.label = new TextDecoder().decode(Uint8Array.from(b.slice(o + 2, o + 2 + b[o + 1])));
     }
+    unpackCourses(g, b.slice(end));
     return g;
 }
 
@@ -186,17 +206,17 @@ function createReceiver() {
 }
 
 const same = (a, b) => !!a && !!b && pack(a).join() === pack(b).join();
-const clone = (g) => ({ nodes: g.nodes.map(n => ({ ...n })), wires: g.wires.map(w => ({ ...w })) });
+const clone = (g) => ({ nodes: g.nodes.map(n => ({ ...n })), wires: g.wires.map(w => ({ ...w })), canLay: g.canLay });
 
 /** `now` is the graph `was` with other settings of the inputs of its mixers, no more: `g`, an edited `was`, gets them for the wires that it
  *  has as they were there. false: there is more that is different. */
 function takeInputs(g, was, now) {
-    const bare = (v) => ({ nodes: v.nodes, wires: v.wires.map(w => ({ ...w, invert: 0, gain: 0, off: 0 })) }), set = (w) => [w.src, w.invert, w.gain, w.off ?? 0].join();
+    const bare = (v) => ({ ...v, wires: v.wires.map(w => ({ ...w, invert: 0, gain: 0, off: 0, early: 0 })) }), set = (w) => [w.src, w.invert, w.gain, w.off ?? 0, w.early ?? 0].join();
     if (!same(bare(was), bare(now))) return false;
     const old = was.wires.map(set);                     // g can be `was` itself
-    now.wires.forEach(({ dst, pin, invert, gain, off }, i) => {
+    now.wires.forEach(({ dst, pin, invert, gain, off, early }, i) => {
         const w = g.wires.find(v => v.dst === dst && v.pin === pin);
-        if (w && set(w) === old[i]) Object.assign(w, { invert, gain, off });
+        if (w && set(w) === old[i]) Object.assign(w, { invert, gain, off, early });
     });
     return true;
 }
@@ -233,9 +253,16 @@ function connect(g, a, b) {
     const wires = inputsOf(g, d.id), mixer = d.kind === KIND.MIXER;
     if (mixer && pin === undefined && wires.some(w => w.src === s.id)) return;
     const free = pin ?? [...Array(mixer ? MIX_INPUTS : 1).keys()].find(k => !wires.some(w => w.pin === k)), w = mixer ? wires.find(w => w.pin === free) : wires[0];
-    if (w) w.src = s.id;
+    if (w) { w.src = s.id; delete w.course; }
     else if (free === undefined) refuse(`${b} has no free input`);
-    else g.wires.push({ src: s.id, dst: d.id, pin: free, invert: 0, gain: mixer ? MIX_GAIN : 0, off: 0 });
+    else g.wires.push({ src: s.id, dst: d.id, pin: free, invert: 0, gain: mixer ? MIX_GAIN : 0, off: 0, early: 0 });
+}
+
+/** How a wire of the graph is laid; undefined: the app looks for its way. */
+function lay(g, w, course) {
+    if (course && course.at.length > MAX_CORNERS) refuse('This wire has too many corners');
+    if (course) w.course = course; else delete w.course;
+    if (packCourses(g).length > MAX_COURSES) refuse('The device cannot keep more wires that are laid by hand');
 }
 
 function cut(g, a, b) {
@@ -312,8 +339,9 @@ function insert(g, node, before) {
             node.y = from.x === node.x ? Math.min(255, from.y + ROW) : Math.max(0, d.y - ROW);
         }
         g.nodes.forEach(n => { if (n.x === node.x && n.y >= node.y) n.y = Math.min(255, n.y + ROW); });
+        delete w.course;
         g.wires.push({ ...w, src: node.id });    // new -> before keeps the input of the old wire and its settings
-        Object.assign(w, { dst: node.id, pin: 0, invert: 0, gain: node.kind === KIND.MIXER ? MIX_GAIN : 0, off: 0 });
+        Object.assign(w, { dst: node.id, pin: 0, invert: 0, gain: node.kind === KIND.MIXER ? MIX_GAIN : 0, off: 0, early: 0 });
     }
     g.nodes.push(node);
 }
@@ -340,7 +368,7 @@ function remove(g, name) {
     if (isFixed(n)) refuse(`${name} is fixed`);
     const w = inputOf(g, n.id);
     g.wires = g.wires.filter(v => v.dst !== n.id && (w || v.src !== n.id));
-    g.wires.forEach(v => { if (v.src === n.id) v.src = w.src; });
+    g.wires.forEach(v => { if (v.src === n.id) { v.src = w.src; delete v.course; } });
     g.nodes = g.nodes.filter(b => b !== n);
     const below = g.nodes.filter(b => b.x === n.x && b.y > n.y), by = Math.min(ROW, ...below.map(b => b.y - n.y));
     below.forEach(b => { b.y -= by; });
@@ -374,7 +402,7 @@ function setLabel(g, name, text) {
 
 // ─── Text ────────────────────────────────────────────────────────────────────
 
-const levelText = (w) => w.off ? 'off' : `${Number(w.gain.toFixed(2))} dB${w.invert ? ' inverted' : ''}`;
+const levelText = (w) => w.off ? 'off' : `${Number(w.gain.toFixed(2))} dB${w.invert ? ' inverted' : ''}${w.early ? ' without sync' : ''}`;
 
 /** Lines for the CLI: both paths read back from their output, the other ways into their mixers, and the blocks that are on none. */
 function describe(g) {
@@ -415,6 +443,6 @@ const blockNames = (g) => g.nodes.map(n => nameOf(g, n.id));
 const addNames = (g, aux = false) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(k => !TYPES[k] && !g.nodes.some(n => n.id === BUILT_IN[k]))]
     .filter(k => k === 'aux' ? aux && !find(g, k) : hasSub(g) || !ofSub(k));
 
-return { KIND, TYPE, MAX_NODES, MIX_INPUTS, MIX_GAIN, isInput, inputsOf, inputName, takeInputs, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
-         connect, cut, add, move, remove, addSubMono, named, cutLabel, cleanLabel, hasLabel, setLabel, describe, blockNames, addNames };
+return { KIND, TYPE, SIDES, MAX_CORNERS, MAX_NODES, MIX_INPUTS, MIX_GAIN, isInput, inputsOf, inputName, takeInputs, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
+         connect, lay, cut, add, move, remove, addSubMono, named, cutLabel, cleanLabel, hasLabel, setLabel, describe, blockNames, addNames };
 })();

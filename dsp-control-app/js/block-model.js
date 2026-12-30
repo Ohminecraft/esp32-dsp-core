@@ -10,7 +10,7 @@
  *   side of an EQ: m = the only one or left, r = right, lo / hi = low and high of a Dynamic EQ
  */
 
-import { CMD, MODULE, PARAM_FILTER_FORM, leToFloat } from './protocol.js';
+import { CMD, MODULE, PARAM_FILTER_FORM, leToFloat, leToInt32 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 
 export const blockModel = (() => {
@@ -35,7 +35,9 @@ function empty() {
         blocks: {},         // blocks[mod] = { on, runs, load in % of one core }: every effect of the graph
         blocksRx: {},       // the list while its frames come in
         cores: null,        // load of core 0 and 1 in %, null = it does no audio
-        sys: {}, sysText: {}
+        sys: {}, sysText: {},       // system settings by key
+        crash: '', crashRx: '',     // what the chip recorded when the firmware crashed, see utils/crash_record.h
+        sounds: undefined   // sounds[slot] = { channels, frames }: what is stored; undefined = the device cannot store sounds
     };
 }
 
@@ -124,6 +126,13 @@ function update(model, frame) {
             return;
         case CMD.SYS_TEXT_REPORT:
             model.sysText[d[0]] = new TextDecoder().decode(Uint8Array.from(d.slice(1)));
+            return;
+        case CMD.CRASH_REPORT:
+            model.crashRx = (d[0] ? model.crashRx : '') + new TextDecoder().decode(Uint8Array.from(d.slice(2)));
+            if (d[0] + 1 >= d[1]) model.crash = model.crashRx;
+            return;
+        case CMD.SOUND_REPORT:
+            if (d[0] === 0) (model.sounds ||= [])[d[1]] = { channels: d[2], frames: leToInt32(d, 3) >>> 0 };
             return;
         default:
             return;

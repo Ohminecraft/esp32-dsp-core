@@ -11,9 +11,12 @@ import {
     buildGetBatteryStatus, leToFloat
 } from './protocol.js';
 import { schematic } from './schematic.js';
-import { initDebugLog, handleDebugFrame, resetDebugLog, watchCliFrame } from './debug-log.js';
+import { systemTab } from './system-tab.js';
+import { LinkWatch } from './link-watch.js';
+import { initDebugLog, handleDebugFrame, resetDebugLog, watchCliFrame, runCliLine } from './debug-log.js';
 
 let parser = new FrameParser();
+const link = new LinkWatch();
 
 // ─── Browser Polyfill for Web UI ──────────────────────────────────────
 const isBrowser = !window.serialAPI && !window.wsAPI;
@@ -77,6 +80,7 @@ let scanAsked = false;              // a WiFi scan was asked for and the device 
 let isProbing = false;       // true while a single port probe is in-flight
 let probeResolver = null;
 let probeAborted = false;    // set true to cancel an in-flight probe immediately
+let probeStuck = false;      // the last probed port took nothing: a device that hangs, not one of another kind
 
 // Ports that failed recently — skip until cooldown expires
 // Map<portPath, timestamp_ms>
@@ -114,8 +118,8 @@ async function connectSerial() {
             document.getElementById('btn-wifi-config').style.display = '';
             onConnected(port);
         } else {
-            showStatus(`Error: Device at ${port} is not recognized as a DSP Core.`, 'error');
-            alert(`Device at ${port} is not recognized as a DSP Core.`);
+            showStatus(`Error: ${probeFailure(port)}`, 'error');
+            alert(probeFailure(port));
         }
     } catch (e) { showStatus(`Error: ${e}`, 'error'); }
 }
@@ -163,6 +167,24 @@ async function sendFrame(frameArray) {
         }
     }
     catch (e) { console.error('Send error:', e); }
+}
+
+/** A device that hangs or lost its power while the port stays open: give the connection up, or the app would wait for ever */
+async function watchLink() {
+    const state = link.check(Date.now());
+    if (state === 'quiet') showStatus('The device does not answer...', 'error');
+    if (state !== 'lost') return;
+    if (store.system.transport === 'serial') await disconnectSerial();
+    else {
+        const url = store.system.portPath;
+        await disconnectWebSocket();
+        if (isBrowser) { store.system.transport = 'websocket'; connectWebSocket(url, true).catch(() => {}); return; }
+    }
+    showConnectionLobby();
+    const el = document.getElementById('lobby-choice-error');
+    el.textContent = 'The device stopped answering. It hangs, restarts or is switched off.';
+    el.style.display = '';
+    showStatus('Connection given up: no answer from the device', 'error');
 }
 
 async function probeWebSocket(url, timeoutMs = 2000) {
@@ -271,9 +293,13 @@ async function startAutoScan() {
 
 // ─── Auto-Scan ───────────────────────────────────────────────────────
 
+const probeFailure = (port) => probeStuck
+    ? `The device at ${port} does not react. It hangs or is still starting: press its reset button or unplug it, then connect again.`
+    : `Device at ${port} is not recognized as a DSP Core.`;
+
 async function probePort(path, portsLabel) {
     isProbing = true;
-    probeAborted = false;
+    probeAborted = probeStuck = false;
     if (portsLabel) portsLabel.textContent = `Probing ${path}...`;
     try {
         await window.serialAPI.connect(path, 115200);
@@ -307,6 +333,7 @@ async function probePort(path, portsLabel) {
         if (/access denied|busy/i.test(e?.message || '')) {
             failedPortCooldown.set(path, Date.now());
         }
+        if (/does not read/.test(e?.message ?? e)) probeStuck = true;
         try { await window.serialAPI.disconnect(); } catch (_) { }
         return false;
     } finally {
@@ -344,7 +371,10 @@ parser.onFrame((frame) => {
         return;
     }
 
-    watchCliFrame(frame);       // the CLI only watches; the handlers below still process the frame
+    // It was silent for some seconds: perhaps it started again, with other settings than the app shows
+    if (link.heard(Date.now()) && store.system.connected) { showStatus('The device answers again', 'ok'); sendFrame(buildGetAllState()); }
+    watchCliFrame(frame);       // the CLI and the System tab only watch; the handlers below still process the frame
+    systemTab.onFrame(frame);
     if (schematic.onFrame(frame)) return;
     if (handleDebugFrame(frame)) return;
 
@@ -379,7 +409,7 @@ parser.onFrame((frame) => {
         const heapPct = frame.data[2];
         const fs = readInt32(frame.data, 3);
         updateCpuUI(cpu10 / 10.0, 100 - heapPct, fs);
-        // Another sample rate: the device starts again with its preset, edits that were not saved are gone
+        // Another sample rate: the device has started its blocks again. It keeps their settings; without memory for that it has loaded its preset
         if (fs > 0 && shownRate > 0 && fs !== shownRate) setTimeout(() => sendFrame(buildGetAllState()), 1500);
         if (fs > 0) shownRate = fs;
     }
@@ -1289,7 +1319,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     await window.serialAPI.connect(port, 115200);
                     onConnected(port);
                 } else {
-                    alert(`Device at ${port} is not recognized as a DSP Core.`);
+                    alert(probeFailure(port));
                 }
             } catch (e) {
                 showStatus(`Connect failed: ${e}`, 'error');
@@ -1416,7 +1446,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Build UI
     schematic.init({ sendFrame, status: showStatus, connected: () => store.system.connected });
-    store.on('connection:changed', () => schematic.connection());
+    systemTab.init({
+        sendFrame, status: showStatus, connected: () => store.system.connected, transport: () => store.system.transport,
+        busy: () => schematic.busy(), run: runCliLine
+    });
+    store.on('connection:changed', () => { schematic.connection(); systemTab.connection(); });
     initDebugLog({
         sendFrame,
         loadPreset: (idx) => buildPresetLoad(idx),
@@ -1456,6 +1490,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!store.system.connected) return;
         sendFrame(buildGetBatteryStatus());
     }, 3000);
+    store.on('connection:changed', () => { if (store.system.connected) link.start(Date.now()); else link.stop(); });
+    setInterval(watchLink, 1000);
 
     if (isBrowser) {
         // Running in mobile browser, connect directly via WebSocket

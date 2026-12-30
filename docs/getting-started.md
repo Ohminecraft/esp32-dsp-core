@@ -36,7 +36,7 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 | data to the main DAC | 5 | 22 |
 | data to the sub DAC, with the same BCK and WS | 15 | none |
 | data from the ADC of the second input, with the same BCK and WS | 16 | none |
-| mute output, low = muted | 8 | none |
+| mute output, low = muted | 8 | 13 |
 | AT commands: from / to the Bluetooth module | 21 / 45 | 16 / 17 |
 
 - The source makes BCK and WS. The ESP32 and the DACs only listen.
@@ -59,7 +59,7 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 - The input takes at most 3 V peak to peak, about 1 V RMS. A source with 2 V RMS needs a voltage divider.
 - An ADC that makes its system clock from BCK, such as a PCM1861, needs no MCLK.
 - The ADC runs on the clock of the first source. Without power or clock there, the second input is silent as well, and when the first source changes its sample rate, both stop for some seconds.
-- To check it without an ADC, connect GPIO 16 to GPIO 7 and put [AUX IN](./usage-guide.md#aux-in) into the drawing. Play music and type `sys` twice in the CLI tab: `sys.aux_level` and `sys.input_level` show about the same.
+- To check it without an ADC, connect GPIO 16 to GPIO 7 and put [AUX IN](./usage-guide.md#aux-in) into the drawing. Play music: in the System tab under **Input** both levels are about the same.
 
 <a name="encoder-and-potentiometers"></a>
 **Encoder and potentiometers without a display** (optional): define `USING_ENCODER`, `USING_TONE_POTS` or both in `config.h`. What the encoder does: [Encoder without a display](./usage-guide.md#encoder).
@@ -72,6 +72,21 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 
 - A KY-040 gets 3.3 V, not 5 V. If one click of the knob counts as two or only every second one counts, change between `ENCODER_EC11_BLACKPCB` and `ENCODER_EC11_BLUEPCB` in `config.h`. If it turns the wrong way, swap A and B.
 - Potentiometers: 10 kΩ linear (B10K), ends to 3.3 V and GND, and 100 nF from each wiper to GND next to the ESP32. The pin of one that is not there has to be -1 in `pin_config.h`: an open pin reads anything.
+
+<a name="display-wiring"></a>
+**Display** (optional, ESP32-S3): an ST7789 with 320 × 240 pixels on SPI. Define `USING_DISPLAY` in `config.h`. How to use it: [Display](./usage-guide.md#display).
+
+| Signal | ESP32-S3 |
+|---|---|
+| SCL (clock) / SDA (data) | 12 / 11 |
+| CS / DC / RES | 10 / 9 / 46 |
+| BLK (backlight) | 3 |
+| Encoder A, B, button | 1, 2, 13 |
+| Touch panel SDA / SCL | 41 / 42, the bus of the battery monitor |
+
+- Touch: a capacitive panel with a CST816, FT6x36 or GT911 is found by itself. Its RST goes to 3.3 V, INT stays open. Resistive panels (XPT2046) do not work.
+- Wrong colours: `TFT_BGR` or `TFT_INVERTED` in `pin_config.h`. Mounted the other way round: `TFT_UPSIDE_DOWN`. If a finger is seen on the wrong side: `TOUCH_FLIP_X` or `TOUCH_FLIP_Y`.
+- The pins 9, 10 and 3 are those of the potentiometers in a device without a display.
 
 <a name="power-latch"></a>
 **Power latch** (optional), so that a button switches the device on and off:
@@ -148,12 +163,12 @@ The [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases) contain r
 | `_install.bin` | `0x0` | the first time, and on an ESP32 that has v1.5 or older. WiFi and system settings go back to factory values. Presets stay, except on an ESP32 that had v1.5 or older |
 | `_update.bin` | `0x10000` | newer firmware on a device that has this one already. Everything stays |
 
-The partitions of the ESP32-S3 have changed. On a device with a 2.0 from up to 2026-12-28 use `_install.bin` once, or your [sounds](./usage-guide.md#sounds) are gone and cannot be stored. After that, load them again. The presets stay.
+The partitions of the ESP32-S3 have changed. On a device with a 2.0 from up to 2026-12-29 use `_install.bin` once, or your [sounds](./usage-guide.md#sounds) are gone and cannot be stored. After that, load them again. The presets stay.
 
 - The app connects over USB with all of them. WiFi is off at first: turn it on with `wifi on` in the CLI tab, in the TFT menu, or by holding the button of the encoder for 5 seconds.
 - The files with `pots` need all three potentiometers, see [Wiring](#encoder-and-potentiometers): a pin with nothing on it reads anything. The files with `encoder` or `pots` are for a KY-040.
 - The battery monitor is an INA226: SDA 41 and SCL 42 on the ESP32-S3, SDA 21 and SCL 19 on the ESP32. The app shows the battery, a TFT is not needed.
-- **Set the number of cells first**: `set sys.batt_cells 3` in the CLI tab, also `sys.batt_mah` and `sys.batt_shunt`. A new device expects 5 cells. After a minute below 3.6 V per cell it shuts down.
+- **Set the number of cells first**, then capacity and shunt: in the System tab under **Battery**. A new device expects 5 cells. After a minute below 3.6 V per cell it shuts down.
 - The files also run without a TFT, encoder or INA226.
 - Do not mix up the two chips or the two addresses: the board does not start then, and you have to flash it again.
 - The pins and the other switches are those of the repository. For others you need a [build of your own](./firmware-development.md#build).
@@ -241,7 +256,7 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 | dữ liệu ra DAC chính | 5 | 22 |
 | dữ liệu ra DAC sub, dùng chung BCK và WS | 15 | không có |
 | dữ liệu từ ADC của ngõ vào thứ hai, dùng chung BCK và WS | 16 | không có |
-| ngõ mute, mức thấp = tắt tiếng | 8 | không có |
+| ngõ mute, mức thấp = tắt tiếng | 8 | 13 |
 | lệnh AT: từ / đến module Bluetooth | 21 / 45 | 16 / 17 |
 
 - Nguồn phát tạo BCK và WS. ESP32 và DAC chỉ nhận.
@@ -264,7 +279,7 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 - Ngõ vào chịu tối đa 3 V đỉnh-đỉnh, khoảng 1 V RMS. Nguồn 2 V RMS cần cầu chia áp.
 - ADC tự tạo clock hệ thống từ BCK, như PCM1861, thì không cần MCLK.
 - ADC chạy theo clock của nguồn thứ nhất. Nguồn đó mất điện hoặc mất clock thì ngõ vào thứ hai cũng im, và khi nguồn đó đổi tần số lấy mẫu thì cả hai ngừng vài giây.
-- Để thử khi chưa có ADC, nối GPIO 16 với GPIO 7 và đưa [AUX IN](./usage-guide.md#khoi-aux-in) vào hình. Phát nhạc rồi gõ `sys` hai lần trong tab CLI: `sys.aux_level` và `sys.input_level` phải gần bằng nhau.
+- Để thử khi chưa có ADC, nối GPIO 16 với GPIO 7 và đưa [AUX IN](./usage-guide.md#khoi-aux-in) vào hình. Phát nhạc rồi xem nhóm **Input** trong tab System: hai mức phải gần bằng nhau.
 
 <a name="num-xoay-va-chiet-ap"></a>
 **Núm xoay và chiết áp, không cần màn hình** (tuỳ chọn): bật `USING_ENCODER`, `USING_TONE_POTS` hoặc cả hai trong `config.h`. Núm xoay làm được gì: [Núm xoay không cần màn hình](./usage-guide.md#num-xoay).
@@ -277,6 +292,21 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 
 - KY-040 cấp nguồn 3.3 V, không phải 5 V. Nếu vặn một nấc mà nhảy hai, hoặc hai nấc mới nhảy một, đổi giữa `ENCODER_EC11_BLACKPCB` và `ENCODER_EC11_BLUEPCB` trong `config.h`. Nếu ngược chiều thì đổi chỗ A và B.
 - Chiết áp: loại 10 kΩ tuyến tính (B10K), hai đầu nối 3.3 V và GND, thêm tụ 100 nF từ chân giữa xuống GND, đặt gần ESP32. Chiết áp nào không gắn thì đặt chân của nó là -1 trong `pin_config.h`, vì chân thả nổi đọc ra giá trị bất kỳ.
+
+<a name="noi-man-hinh"></a>
+**Màn hình** (tuỳ chọn, ESP32-S3): ST7789, 320 × 240 pixel, giao tiếp SPI. Bật `USING_DISPLAY` trong `config.h`. Cách dùng: [Màn hình](./usage-guide.md#man-hinh).
+
+| Tín hiệu | ESP32-S3 |
+|---|---|
+| SCL (clock) / SDA (data) | 12 / 11 |
+| CS / DC / RES | 10 / 9 / 46 |
+| BLK (đèn nền) | 3 |
+| Encoder A, B, nút nhấn | 1, 2, 13 |
+| Cảm ứng SDA / SCL | 41 / 42, chung bus với mạch đo pin |
+
+- Cảm ứng: tấm điện dung dùng CST816, FT6x36 hoặc GT911 được tự nhận. RST của nó nối 3.3 V, INT để trống. Cảm ứng điện trở (XPT2046) không dùng được.
+- Sai màu: đổi `TFT_BGR` hoặc `TFT_INVERTED` trong `pin_config.h`. Lắp ngược màn hình: `TFT_UPSIDE_DOWN`. Chạm một chỗ mà nhận chỗ đối diện: `TOUCH_FLIP_X` hoặc `TOUCH_FLIP_Y`.
+- Chân 9, 10 và 3 là chân chiết áp ở thiết bị không có màn hình.
 
 <a name="mach-chot-nguon"></a>
 **Mạch chốt nguồn** (tuỳ chọn), để bật và tắt thiết bị bằng một nút:
@@ -353,7 +383,7 @@ Nếu bỏ `USE_BUILTIN_SERIAL` thì cổng điều khiển là UART dành cho m
 | `_install.bin` | `0x0` | lần đầu, và cho ESP32 đang chạy v1.5 trở về trước. WiFi và cài đặt hệ thống về mặc định. Preset còn nguyên, trừ ESP32 đang chạy v1.5 trở về trước |
 | `_update.bin` | `0x10000` | cập nhật cho thiết bị đã có firmware này. Mọi thứ còn nguyên |
 
-Partition của ESP32-S3 đã thay đổi. Máy đang chạy bản 2.0 phát hành đến hết ngày 2026-12-28 thì nạp `_install.bin` một lần, nếu không sẽ mất [các âm báo](./usage-guide.md#am-bat-tat) và không lưu lại được. Sau đó nạp lại các âm này. Preset còn nguyên.
+Partition của ESP32-S3 đã thay đổi. Máy đang chạy bản 2.0 làm đến hết ngày 2026-12-29 thì nạp `_install.bin` một lần, nếu không sẽ mất [các âm báo](./usage-guide.md#am-bat-tat) và không lưu lại được. Sau đó nạp lại các âm này. Preset còn nguyên.
 
 Các bản có `pots` cần nối đủ cả ba chiết áp, xem [Nối dây](#num-xoay-va-chiet-ap): chân bỏ trống sẽ đọc giá trị lung tung. Các bản có `encoder` hoặc `pots` dùng cho núm xoay KY-040.
 
@@ -370,7 +400,7 @@ esptool --chip esp32s3 --port COM3 --baud 460800 write-flash 0x10000 esp32s3_ful
 - Với ESP32 thường, đổi thành `--chip esp32` và lấy file của nó.
 - Bản nào cũng kết nối app qua USB được. Ở bản `full`, WiFi ban đầu tắt: bật bằng `wifi on` trong tab CLI hoặc trong menu TFT.
 - Đo pin dùng INA226: SDA 41, SCL 42 trên ESP32-S3; SDA 21, SCL 19 trên ESP32. App hiện mức pin, không cần TFT.
-- **Đặt số cell trước**: gõ `set sys.batt_cells 3` trong tab CLI, thêm `sys.batt_mah` và `sys.batt_shunt`. Thiết bị mới mặc định là 5 cell. Dưới 3.6 V mỗi cell trong một phút thì thiết bị tắt.
+- **Đặt số cell trước**, rồi đến dung lượng và điện trở shunt: trong tab System, nhóm **Battery**. Thiết bị mới mặc định là 5 cell. Dưới 3.6 V mỗi cell trong một phút thì thiết bị tắt.
 - Các bản này vẫn chạy khi không gắn TFT, encoder hay INA226.
 - Không nhầm chip và không nhầm địa chỉ. Nhầm thì board không khởi động, phải nạp lại cho đúng.
 - Chân và các tuỳ chọn khác theo repository. Muốn đổi thì phải [tự build](./firmware-development.md#tiếng-việt).

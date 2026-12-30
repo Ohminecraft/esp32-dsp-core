@@ -17,8 +17,8 @@ struct HostFlash {
     bool there = true, broken = false;
     std::map<uint32_t, size_t> mapped;                      // handle -> place
     uint32_t maps = 0, erased = 0;
-    esp_partition_t part = { 0x650000, 0x640000 };
-    std::vector<uint8_t> data = std::vector<uint8_t>(0x640000, 0xFF);
+    esp_partition_t part = { 0x550000, 0x740000 };
+    std::vector<uint8_t> data = std::vector<uint8_t>(0x740000, 0xFF);
 };
 inline HostFlash g_flash;
 inline const esp_partition_t* esp_partition_find_first(esp_partition_type_t, esp_partition_subtype_t, const char* label) { return g_flash.there && !strcmp(label, "sounds") ? &g_flash.part : nullptr; }

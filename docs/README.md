@@ -11,7 +11,7 @@
 | Document | What is in it |
 |---|---|
 | [Getting Started](./getting-started.md) | wiring, build, flashing a release, first test, troubleshooting |
-| [Usage Guide](./usage-guide.md) | the control app: connection, Schematic tab, EQ graphs, CLI tab, presets, WiFi |
+| [Usage Guide](./usage-guide.md) | the control app: connection, Schematic tab, EQ graphs, System tab, CLI tab, presets, WiFi |
 | [Parameters](./parameter-tuning.md) | every effect with ranges and factory values |
 | [Architecture](./architecture.md) | tasks and cores, effect graph, sample-rate changes, storage |
 | [Protocol](./protocol.md) | frames, commands, payloads and the graph format |
@@ -29,7 +29,7 @@ The source is the authority. If a document and the code disagree, the code is ri
 | Tài liệu | Nội dung |
 |---|---|
 | [Bắt đầu](./getting-started.md#tiếng-việt) | nối dây, build, nạp bản release, thử lần đầu, xử lý sự cố |
-| [Hướng dẫn sử dụng](./usage-guide.md#tiếng-việt) | app điều khiển: kết nối, tab Schematic, đồ thị EQ, tab CLI, preset, WiFi |
+| [Hướng dẫn sử dụng](./usage-guide.md#tiếng-việt) | app điều khiển: kết nối, tab Schematic, đồ thị EQ, tab System, tab CLI, preset, WiFi |
 | [Tham số](./parameter-tuning.md#tiếng-việt) | từng hiệu ứng, phạm vi và giá trị xuất xưởng |
 | [Kiến trúc](./architecture.md#tiếng-việt) | các task và hai nhân, sơ đồ hiệu ứng, đổi tần số lấy mẫu, lưu trữ |
 | [Giao thức](./protocol.md#tiếng-việt) | frame, lệnh, dữ liệu và định dạng sơ đồ |

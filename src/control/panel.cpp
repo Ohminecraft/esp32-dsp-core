@@ -1,6 +1,41 @@
 /** @file panel.cpp — see panel.h */
 #include "panel.h"
 
+// ── Gestures ────────────────────────────────────────────────────────────────
+
+KnobGestures::Event KnobGestures::update(bool pressed, int steps, uint32_t now) {
+    if (!_down || pushTurn) _steps += steps;
+    if (pressed != _down && now - _edgeMs >= BOUNCE_MS) {
+        _down   = pressed;
+        _edgeMs = now;
+        if (pressed) {
+            _used = false;
+        } else if (!_used) {
+            if (now - _downMs >= holdMs) { _count = 0; return { HOLD, 0 }; }
+            _count++;
+        }
+        if (pressed) _downMs = now;
+    }
+    if (_down) {
+        if (_steps) {
+            _used  = true;
+            _count = 0;
+        } else if (!_used && now - _downMs >= (longHold ? LONG_MS : holdMs)) {
+            _used  = true;
+            _count = 0;
+            return { longHold ? LONG : HOLD, 0 };
+        }
+    } else if (_count && (_count >= clicks || _steps || now - _edgeMs >= CLICKS_MS)) {
+        const Gesture g = (Gesture)(CLICK1 + (_count < 3 ? _count : 3) - 1);
+        _count = 0;
+        return { g, 0 };
+    }
+    if (!_steps) return { NONE, 0 };
+    const int n = _steps;
+    _steps = 0;
+    return { _down ? PUSH_TURN : TURN, n };
+}
+
 #ifdef HAS_PANEL
 
 #include <Arduino.h>
@@ -46,8 +81,7 @@ constexpr uint32_t BLINK_MS = 150;
 constexpr uint32_t POT_MS   = 5;                // one potentiometer each time
 constexpr uint32_t BT_STEP_MS = 50;             // from one volume command to the next, the module has to follow
 constexpr int      BT_STEPS = 16;               // that many may wait: about the range of a phone
-constexpr float    TONE_STEP = 100.0f / (2.0f * MENU_TONE_RANGE_DB);       // 1 dB in the units of MainMenuParam
-constexpr int      SUB_MIN_DB = -40, SUB_MAX_DB = 12;
+constexpr float    SUB_MIN_DB = -40.0f, SUB_MAX_DB = 12.0f;
 constexpr int8_t   TONE_DB = -10, TONE_OFF_DB = -60;
 
 constexpr uint32_t RED = 0xA00000, WHITE = 0x606060, PURPLE = 0x600080;
@@ -120,44 +154,18 @@ struct Blob {
     char     at[3][Panel::MAX_TEXT + 1];
     int8_t   toneDb;
     char     volume[2][Panel::MAX_TEXT + 1];
+    int16_t  subDbX10;                          // counts if atSet has SUB_X10; subDb is for older firmware
 };
+constexpr uint8_t SUB_X10 = 64;
 constexpr uint8_t textBit(int i) { return (uint8_t)(i < 3 ? 1 << i : 2 << i); }
 uint8_t s_set = 0, s_atSet = 0;
+
+float turned(SystemControl::Knob k, float db, int steps, float low, float high) { return SystemControl::turned(db, steps, g_system.knobStep(k), low, high); }
+/** Position of a potentiometer to dB: 0 in the middle, the ends are those of the band. */
+float toneAt(uint8_t tone, int8_t at) {
+    const float db = at < 50 ? g_system.toneMin(tone) * (float)(50 - at) : g_system.toneMax(tone) * (float)(at - 50);
+    return roundf(db * 0.2f) * 0.1f;
 }
-
-// ── Gestures ────────────────────────────────────────────────────────────────
-
-KnobGestures::Event KnobGestures::update(bool pressed, int steps, uint32_t now) {
-    if (!_down || pushTurn) _steps += steps;
-    if (pressed != _down && now - _edgeMs >= BOUNCE_MS) {
-        _down   = pressed;
-        _edgeMs = now;
-        if (pressed) {
-            _used = false;
-        } else if (!_used) {
-            if (now - _downMs >= HOLD_MS) { _count = 0; return { HOLD, 0 }; }
-            _count++;
-        }
-        if (pressed) _downMs = now;
-    }
-    if (_down) {
-        if (_steps) {
-            _used  = true;
-            _count = 0;
-        } else if (!_used && now - _downMs >= (longHold ? LONG_MS : HOLD_MS)) {
-            _used  = true;
-            _count = 0;
-            return { longHold ? LONG : HOLD, 0 };
-        }
-    } else if (_count && (_count >= clicks || _steps || now - _edgeMs >= CLICKS_MS)) {
-        const Gesture g = (Gesture)(CLICK1 + (_count < 3 ? _count : 3) - 1);
-        _count = 0;
-        return { g, 0 };
-    }
-    if (!_steps) return { NONE, 0 };
-    const int n = _steps;
-    _steps = 0;
-    return { _down ? PUSH_TURN : TURN, n };
 }
 
 // ── Potentiometers ──────────────────────────────────────────────────────────
@@ -214,7 +222,8 @@ void Panel::load() {
             for (int i = 0; i < SLOTS; i++) if (s_set & (1 << i)) _action[i] = b.action[i];
             for (int i = 0; i < TEXTS; i++) if (s_atSet & textBit(i)) memcpy(_at[i], i < 3 ? b.at[i] : b.volume[i - 3], MAX_TEXT);
             _subSet = s_set & 0x80;
-            _subDb  = b.subDb;
+            _subDb  = b.atSet & SUB_X10 ? (float)b.subDbX10 * 0.1f : (float)b.subDb;
+            s_atSet &= (uint8_t)~SUB_X10;
             if (s_atSet & 8) _toneDb = b.toneDb;
         }
     }
@@ -226,8 +235,9 @@ void Panel::save() {
     b.magic = MAGIC;
     s_set   = (uint8_t)((s_set & 0x7F) | (_subSet ? 0x80 : 0));
     b.set   = s_set;
-    b.atSet = s_atSet;
-    b.subDb = _subDb;
+    b.atSet = s_atSet | SUB_X10;
+    b.subDb = (int8_t)lroundf(_subDb);
+    b.subDbX10 = (int16_t)lroundf(_subDb * 10.0f);
     b.toneDb = _toneDb;
     for (int i = 0; i < SLOTS; i++) b.action[i] = _action[i];
     memcpy(b.at, _at, sizeof(b.at));
@@ -301,7 +311,7 @@ void Panel::lay(DspPipeline& pl, uint8_t what) const {
     }
     for (uint8_t i = 0; i < 3; i++) if (what & (LAY_BASS << i)) applyMenuTone(_mm, i, pl);
 #ifdef USING_SUB_OUT
-    if ((what & LAY_SUB) && _subSet) pl.getSubGain().setGainDb((int16_t)(_subDb * 256));
+    if ((what & LAY_SUB) && _subSet) pl.getSubGain().setGainDb((int16_t)lroundf(_subDb * 256.0f));
 #endif
 }
 
@@ -335,24 +345,22 @@ void Panel::turn(uint8_t what, int steps) {
     switch (what) {
         case TURN_VOLUME: case TURN_VOLUME_BOTH:
             _muted  = false;
-            _mm.vol = (int8_t)constrain(_mm.vol + steps, 0, 32);
+            _mm.vol = turned(SystemControl::KNOB_VOLUME, _mm.vol, steps, MENU_VOLUME_MIN_DB, 0.0f);
             apply(LAY_VOLUME);
             _storeMenu = true;
             changed(0);
             break;
         case TURN_BASS: case TURN_MID: case TURN_TREBLE: {
-            int8_t& tone = what == TURN_BASS ? _mm.bass : what == TURN_MID ? _mm.mid : _mm.treble;
-            const int db = (int)lroundf((float)(tone - 50) / TONE_STEP) + steps;
-            tone = (int8_t)lroundf(50.0f + (float)constrain(db, -(int)MENU_TONE_RANGE_DB, (int)MENU_TONE_RANGE_DB) * TONE_STEP);
-            apply((uint8_t)(LAY_BASS << (what - TURN_BASS)));
+            const uint8_t i = what - TURN_BASS;
+            _mm.tone[i] = turned(SystemControl::KNOB_TONE, _mm.tone[i], steps, g_system.toneMin(i), g_system.toneMax(i));
+            apply((uint8_t)(LAY_BASS << i));
             _storeMenu = true;
             changed(TELL_TONE);
             break;
         }
 #ifdef USING_SUB_OUT
         case TURN_SUB:
-            if (!_subSet) _subDb = (int8_t)constrain((int)lroundf(_pipeline->getSubGain().getGainDb() / 256.0f), SUB_MIN_DB, SUB_MAX_DB);
-            _subDb  = (int8_t)constrain(_subDb + steps, SUB_MIN_DB, SUB_MAX_DB);
+            _subDb  = turned(SystemControl::KNOB_SUB, _subSet ? (float)_subDb : _pipeline->getSubGain().getGainDb() / 256.0f, steps, SUB_MIN_DB, SUB_MAX_DB);
             _subSet = true;
             apply(LAY_SUB);
             _storeOwn = true;
@@ -434,8 +442,8 @@ void Panel::begin(DspPipeline* pipeline, PresetManager* presets, ParamController
     _queue    = queue;
     load();
     _presets->loadMainMenuParam(&_mm);
-    _mm.vol = HAS_ENCODER ? (int8_t)constrain(_mm.vol, 0, 32) : 32;         // potentiometers alone: nobody could turn it up again
-    for (int8_t* t : { &_mm.bass, &_mm.mid, &_mm.treble }) *t = (int8_t)constrain(*t, 0, 100);
+    if (!HAS_ENCODER) _mm.vol = 0.0f;           // potentiometers alone: nobody could turn it up again
+    g_system.setKnobs(HAS_ENCODER, HAS_ENCODER && canAct(ACT_TONE));
     lay(*_pipeline, LAY_ALL);
 #ifdef USING_ENCODER
     s_encoder.init(ENCODER_A_PIN, ENCODER_B_PIN, ENCODER_BTN_PIN);
@@ -447,7 +455,7 @@ void Panel::poll(bool app, bool heard) {
     const uint32_t now = millis();
 #ifdef USING_ENCODER
     const long at = s_encoder.position();
-    const KnobGestures::Event e = _knob.update(digitalRead(ENCODER_BTN_PIN) == LOW, (int)(at - _position), now);
+    const KnobGestures::Event e = _knob.update(s_encoder.pressed(), (int)(at - _position), now);
     _position = at;
     if (_turn != _action[SLOT_TURN] && now - _turnMs >= BACK_MS) _turn = _action[SLOT_TURN];
     if (e.what == KnobGestures::TURN) { _turnMs = now; turn(_turn, e.steps); }
@@ -465,15 +473,22 @@ void Panel::poll(bool app, bool heard) {
         _potMs = now;
         const uint8_t i = _nextPot;
         _nextPot = (uint8_t)((i + 1) % 3);
-        int8_t& tone = i == 0 ? _mm.bass : i == 1 ? _mm.mid : _mm.treble;
-        const int8_t to = PINS[i] < 0 ? tone : _pot[i].update((float)analogReadMilliVolts((uint8_t)PINS[i]));
-        if (to != tone) {                       // not stored: the potentiometer knows it after the next start
-            tone = to;
+        const float to = PINS[i] < 0 ? _mm.tone[i] : toneAt(i, _pot[i].update((float)analogReadMilliVolts((uint8_t)PINS[i])));
+        if (to != _mm.tone[i]) {                // not stored: the potentiometer knows it after the next start
+            _mm.tone[i] = to;
             apply((uint8_t)(LAY_BASS << i));
             changed(TELL_TONE);
         }
     }
 #endif
+    for (uint8_t i = 0; i < 3; i++) {           // a smaller range counts at once
+        const float to = constrain(_mm.tone[i], g_system.toneMin(i), g_system.toneMax(i));
+        if (to == _mm.tone[i]) continue;
+        _mm.tone[i] = to;
+        apply((uint8_t)(LAY_BASS << i));
+        _storeMenu = true;
+        changed(TELL_TONE);
+    }
     if (!app) _tell = 0;                        // it asks for everything when it connects
     if (_tell && now - _changedMs >= TELL_MS) {
         const uint8_t tell = _tell;

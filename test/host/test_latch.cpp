@@ -5,6 +5,7 @@
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
+#include <hal/usb_serial_jtag_ll.h>
 #include <functional>
 #include "pin_config.h"
 #include "control/soft_latch.h"
@@ -68,10 +69,13 @@ int main() {
         check(switchOff(SoftLatch::OFF_BUTTON) == ASLEEP && reads >= 30, "switched off: waits until the button is released");
         check(!powered() && held() && !g_brownoutOn, "switched off: pin low and held, a falling voltage does not reset");
         check(g_pin[MUTE_PIN].held, "switched off: the mute output keeps its level");
-        check(g_wakes, "switched off: the button wakes it"); }
+        check(g_wakes, "switched off: the button wakes it");
+        check(!g_usbSeen, "switched off: the USB port goes away, a computer does not wait for an answer"); }
     for (esp_reset_reason_t r : { ESP_RST_BROWNOUT, ESP_RST_WDT, ESP_RST_PANIC, ESP_RST_UNKNOWN, ESP_RST_BROWNOUT })
         check(start(r) == ASLEEP && !powered() && held() && !g_brownoutOn, "reset while the voltage falls: stays off");
+    check(!g_usbSeen, "reset while the voltage falls: the USB port stays away");
     check(start(ESP_RST_BROWNOUT, true) == ON && powered(), "reset while off with the button pressed: on");
+    check(g_usbSeen, "on again: the USB port is back");
     check(SoftLatch::lastOff() == SoftLatch::OFF_BUTTON, "says what switched it off");
     check(!g_pin[MUTE_PIN].held, "on again: the mute output is free");
     check(start(ESP_RST_BROWNOUT) == ON && SoftLatch::lastOff() == SoftLatch::OFF_NONE, "the next start does not say it again");
@@ -96,7 +100,7 @@ int main() {
         g_button = [&] { if (!down) return false; return g_sleeps == 1 ? ++reads < 3 : true; };      // first a short glitch, then a press
         g_sleeps = 0; g_onSleep = [&] { down = true; };
         check(switchOff(SoftLatch::OFF_BUTTON) == RESTARTED && g_sleeps == 2, "asleep: a glitch does not switch it on, the button does");
-        check(powered() && held(), "asleep: the power is held before it restarts"); }
+        check(powered() && held() && g_usbSeen, "asleep: the power is held and USB is back before it restarts"); }
     check(start(ESP_RST_SW, false, false) == ON && powered(), "asleep: runs after that restart");
     {   int press = 0, reads = 0;
         start(ESP_RST_SW, false, false, 200);

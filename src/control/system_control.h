@@ -20,6 +20,7 @@
 #ifndef SYSTEM_CONTROL_H
 #define SYSTEM_CONTROL_H
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -57,9 +58,25 @@ public:
 
     // ── sounds ─────────────────────────────────────────────────────────────
     void  setSoundsAvailable(bool forSource = false) { _sounds = true; _sourceSounds = forSource; }
-    float soundDb(uint8_t slot) const { return slot < 4 ? _soundDb[slot] : _sourceDb; }        // SoundSlot
+    float soundDb(uint8_t slot) const { return slot < 4 ? _soundDb[slot] : slot < 6 ? _sourceDb : _pairingDb; }        // SoundSlot
+    uint16_t pairingS() const { return _pairingS; }         // SYS_KEY_PAIRING_S
     void  needLevel(bool on) { _levelNeeded = on; }         // musicPlaying() is used
+    void  showLevel(bool on) { _levelShown = on; }          // heardPeak() is used
+    float heardPeak() const;            // peak of the last 300 ms at the inputs that are heard, 1.0 = full scale
     bool  musicPlaying() const;         // the input from the Bluetooth module was above mute_db within the last second
+    bool  bluetoothHeard() const;       // that input is what is heard, and no other one
+
+    // ── volume and tone of the device itself: TFT menu, encoder and potentiometers (panel.h) ──
+    enum Knob : uint8_t { KNOB_VOLUME, KNOB_TONE, KNOB_SUB };
+    void  setKnobs(bool turns, bool tone) { _hasTone = true; _knobTurns = turns; _knobTone = tone; }    // there is a knob, and it changes the tone
+    float toneMin(uint8_t tone) const;                      // dB; 0 bass, 1 mid, 2 treble
+    float toneMax(uint8_t tone) const;
+    float knobStep(Knob k) const;                           // dB
+    /** dB after the knob was turned: on multiples of its step, so that 0 dB is one of them. */
+    static float turned(float db, int steps, float step, float low, float high) {
+        const float at = db / step, to = ((steps > 0 ? floorf(at + 0.01f) : ceilf(at - 0.01f)) + (float)steps) * step;
+        return to < low ? low : to > high ? high : to;
+    }
 
     // ── CLI ────────────────────────────────────────────────────────────────
     bool set(uint8_t key, float value);                     // false: unknown key or value not usable
@@ -91,6 +108,7 @@ private:
     bool     _dualAvail = false;
 
     // power button, automatic off and sounds, a record of their own
+    bool hasStep(uint8_t k) const;                          // Knob
     void loadPower();
     void savePower();
     uint16_t _powerSet = 0;                                 // which of them the user stored
@@ -99,8 +117,12 @@ private:
     volatile uint8_t _source = 0;                           // SYS_KEY_SOURCE
     float    _sourceGain[2] = { 1.0f, 1.0f };               // audio task
     bool     _sounds = false, _sourceSounds = false;
-    volatile int8_t _soundDb[4] = { -10, -10, -10, -10 }, _sourceDb = -10;
-    volatile bool   _levelNeeded = false;
+    volatile int8_t _soundDb[4] = { -10, -10, -10, -10 }, _sourceDb = -10, _pairingDb = -10;
+    volatile uint16_t _pairingS = 10;
+    bool     _hasTone = false, _knobTurns = false, _knobTone = false;
+    volatile int8_t  _toneRange[3][2] = { { -16, 16 }, { -16, 16 }, { -16, 16 } };
+    volatile uint8_t _knobStep[3] = { 20, 10, 10 };         // 0.1 dB, by Knob
+    volatile bool   _levelNeeded = false, _levelShown = false;
     volatile uint32_t _idleSinceMs = 0;                     // music or a new clock was last seen then
     bool     _idleClock = false;
 

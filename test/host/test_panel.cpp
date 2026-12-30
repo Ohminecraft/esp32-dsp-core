@@ -122,6 +122,28 @@ static void encoder() {
     check(!set(SYS_KEY_ENC_CLICK1, Panel::ACT_TONE) && !set(SYS_KEY_ENC_TURN, Panel::TURN_BASS), "with potentiometers the encoder cannot change the tone");
 #endif
 
+    // Range of the tone, and dB of one step of the knob
+#ifndef USING_TONE_POTS
+    { const double was[3] = { tone(0), tone(1), tone(2) }, vol = volume();
+      check(shown(SYS_KEY_BASS_MIN) == -16 && shown(SYS_KEY_TREBLE_MAX) == 16 && shown(SYS_KEY_STEP_VOLUME) == 2 && shown(SYS_KEY_STEP_TONE) == 1, "range and steps: factory values");
+      check(set(SYS_KEY_BASS_MAX, 6) && set(SYS_KEY_BASS_MIN, -3) && set(SYS_KEY_MID_MAX, 20), "range: one for each band"); click(1); turn(30); check(tone(0) == 6, "bass ends at its maximum", tone(0)); turn(-30); check(tone(0) == -3, "and minimum", tone(0));
+      click(1); turn(40); check(tone(1) == 20, "mid at another one, more than 16 dB", tone(1)); run(8100);
+      g_told.clear(); set(SYS_KEY_MID_MAX, 4); run(400); check(tone(1) == 4 && told(CMD_SET_EQ_BAND, MODULE_ID_PRE_EQ), "a smaller range counts at once, and the app sees it", tone(1));
+      check(!set(SYS_KEY_BASS_MIN, 1) && !set(SYS_KEY_BASS_MAX, -1) && !set(SYS_KEY_BASS_MIN, -25) && !set(SYS_KEY_TREBLE_MAX, 25) && !set(SYS_KEY_MID_MAX, NAN), "range: 0 dB is always in it, at most 24 dB");
+      check(set(SYS_KEY_STEP_TONE, 0.5f) && set(SYS_KEY_STEP_VOLUME, 0.5f), "steps can be set"); click(1); turn(3); check(tone(0) == -1.5, "tone in steps of 0.5 dB", tone(0)); run(8100); turn(-1); check(volume() == vol - 0.5, "volume, too", volume());
+      set(SYS_KEY_STEP_VOLUME, 3); turn(-1); check(volume() == -6, "on multiples of the step", volume()); turn(-100); check(volume() == -99, "down to silence"); turn(1); check(volume() == -63, "and up from there", volume()); turn(100); check(volume() == 0, "exactly 0 dB at the end", volume());
+      check(!set(SYS_KEY_STEP_TONE, 0) && !set(SYS_KEY_STEP_VOLUME, 6.1f) && !set(SYS_KEY_STEP_SUB, NAN), "steps: 0.1 to 6 dB");
+      run(3100); pl->init(48000, 2); restart(); check(near(tone(0), -1.5) && tone(1) == 4 && shown(SYS_KEY_BASS_MAX) == 6 && near(shown(SYS_KEY_STEP_TONE), 0.5), "stored", tone(0));
+#ifdef USING_SUB_OUT
+      set(SYS_KEY_STEP_SUB, 1.5f); g_pressed = true; run(100); turn(1); g_pressed = false; run(500); const int sub = pl->getSubGain().getGainDb(); check(sub == -6 * 256, "sub level in steps of 1.5 dB", sub / 256.0); g_pressed = true; run(100); turn(1); g_pressed = false; run(3500); pl->init(48000, 2); restart(); check(pl->getSubGain().getGainDb() == (int)(-4.5 * 256), "half dB of the sub level are stored", pl->getSubGain().getGainDb() / 256.0);
+      set(SYS_KEY_STEP_SUB, 1); g_pressed = true; run(100); turn(-3); g_pressed = false; run(500);
+#endif
+      set(SYS_KEY_STEP_VOLUME, 2); set(SYS_KEY_STEP_TONE, 1); for (int i = 0; i < 3; i++) { set((uint8_t)(SYS_KEY_BASS_MIN + 2 * i), -16); set((uint8_t)(SYS_KEY_BASS_MAX + 2 * i), 16); }
+      for (int i = 0; i < 3; i++) { click(1); turn(-40); turn(16 + (int)lround(was[i])); } click(1); turn(-40); turn(32 + (int)(vol / 2)); check(volume() == vol && near(tone(0), was[0]), "back", volume()); run(3500); g_told.clear(); }
+#else
+    check(shown(SYS_KEY_BASS_MIN) == -16 && shown(SYS_KEY_STEP_VOLUME) == 2 && shown(SYS_KEY_STEP_TONE) == -1 && !set(SYS_KEY_STEP_TONE, 1), "with potentiometers: a range, and no step for the tone");
+#endif
+
     // Source, preset
     check(g_system.source() == 0, "source: Bluetooth"); g_told.clear(); click(2); check(g_system.source() == 1 && shown(SYS_KEY_SOURCE) == 1 && blinks() == 2 && told(CMD_SYS_REPORT, MODULE_ID_SYSTEM), "two clicks: AUX, and the LED and the app say so");
     click(2); check(g_system.source() == 0 && blinks() == 1, "and back"); set(SYS_KEY_SOURCE, 2); click(2); check(g_system.source() == 0, "from both, which only the CLI sets, to Bluetooth"); run(3000);
@@ -189,6 +211,9 @@ static void pots() {
     int changes = 0; for (int i = 0; i < 5000; i++) { const double was = tone(2); run(1); changes += tone(2) != was; } check(changes == 0, "noise moves nothing", changes);
     bool steady = true; double was = 16; for (float mv = 3150; mv > 0; mv -= 5) { g_mv[0] = mv; run(60); steady = steady && tone(0) <= was && was - tone(0) < 1; was = tone(0); } check(steady && was == -16, "steadily from one end to the other", was);
     g_mv[0] = g_mv[1] = 1700; run(1500); check(tone(0) == 0 && tone(1) == 0, "about the middle is the middle");
+    set(SYS_KEY_BASS_MAX, 6); set(SYS_KEY_BASS_MIN, -12); g_mv[0] = 3150; run(1500); const double top = tone(0); g_mv[0] = 30; run(1500); const double low = tone(0); g_mv[0] = 1700; run(1500);
+    check(top == 6 && low == -12 && tone(0) == 0, "the ends are the range of the band, the middle stays 0 dB", top); g_mv[0] = 3150; run(1500); set(SYS_KEY_BASS_MAX, 10); run(100); check(tone(0) == 10, "another range counts at once", tone(0));
+    set(SYS_KEY_BASS_MAX, 16); set(SYS_KEY_BASS_MIN, -16); g_mv[0] = 1700; run(3500);
     const auto nvs = g_nvs; g_mv[1] = 2000; run(5000); check(nvs == g_nvs && tone(1) > 1, "nothing to store", tone(1));
     send(CMD_LOAD_PRESET, 0, { 1 }); check(tone(1) > 1 && tone(2) > 5, "holds for every preset", tone(1));
     pl->init(48000, 2); restart(); run(100); check(tone(1) > 1 && tone(2) > 5, "after a restart: where they stand", tone(1));

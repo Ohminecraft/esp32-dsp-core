@@ -4,9 +4,12 @@
  *
  *   { "format": "esp32-dsp-core schematic", "version": 2,
  *     "blocks": { "eq1": { "x": 30, "y": 36, "settings": { "enable": true, "pregain": 0, "b1": { "enabled": true, "type": "hp", ... } } }, ... },
- *     "wires": [ { "from": "in", "to": "menu_gain" }, { "from": "eq3", "to": "mix1", "input": 2, "enabled": true, "gain": -6, "invert": false }, ... ] }
+ *     "wires": [ { "from": "in", "to": "menu_gain" }, { "from": "eq3", "to": "mix1", "input": 2, "enabled": true, "gain": -6, "invert": false, "sync": true }, ... ] }
  *
- * Only a wire to a mixer has more than its ends; what is missing there is the next free input, -6 dB, not inverted, on.
+ * Only a wire to a mixer has more than its ends; what is missing there is the next free input, -6 dB, not inverted, on, with
+ * sync (it waits for the inputs that come later because of a lookahead).
+ * "course" of a wire is there if the user has laid it, "right 254 104 left": the sides it begins and ends at, and between them the x and y of
+ * its pieces by turns, see schem-core.js. A device that does not keep it gets the wire without.
  * Blocks have the names of the CLI and no ID: read() finds one that is free. What a block can have is in block-settings.js. Bands, points
  * of a curve (k1 to k5) and hidden parameters (adv) that are not in the file are untouched ones; any other parameter that is missing stays
  * as the device has it. A block without settings was never on a device, or has none. "name" is what the user calls a block, if anything. Version 1 is from before the sub output had two
@@ -72,7 +75,8 @@ function write(g, settings) {
         blocks[name(n.id)] = { ...(n.label ? { name: n.label } : {}), x: n.x, y: n.y, ...(n.flip ? { flip: n.flip } : {}), ...(s ? { settings: toFile(treeOf(n), s) } : {}) };
     }
     const wires = g.wires.map(w => ({ from: name(w.src), to: name(w.dst),
-        ...(isMixer(g.nodes.find(n => n.id === w.dst)) ? { input: w.pin + 1, ...toFile(cliTables.MIX_PARAMS, { gain: w.gain, invert: w.invert, enabled: !w.off }) } : {}) }));
+        ...(isMixer(g.nodes.find(n => n.id === w.dst)) ? { input: w.pin + 1, ...toFile(cliTables.MIX_PARAMS, { gain: w.gain, invert: w.invert, enabled: !w.off, sync: !w.early }) } : {}),
+        ...(w.course ? { course: [w.course.from, ...w.course.at, w.course.to].join(' ') } : {}) }));
     return `${print({ format: FORMAT, version: VERSION, blocks, wires })}\n`;
 }
 
@@ -122,6 +126,15 @@ function fromFile(tree, v, path, notes) {
     return out;
 }
 
+const COURSE = new RegExp(`^(${graphCore.SIDES.join('|')})((?: -?\\d{1,4})*) (${graphCore.SIDES.join('|')})$`);
+/** How a wire is laid. It is only a matter of the drawing: what cannot be used is left out. */
+function course(v, path, notes) {
+    const m = typeof v === 'string' && v.match(COURSE);
+    if (m) return { from: m[1], to: m[3], at: m[2].trim().split(' ').filter(Boolean).map(Number) };
+    notes.push(`${path}: not understood, left out`);
+    return undefined;
+}
+
 /**
  * The drawing in a file, for a device whose graph is `base`. An added block that is on the device with the same name and type is that
  * one. Whether the graph is allowed is left to the device.
@@ -146,7 +159,7 @@ function read(text, base) {
     const nodes = graphCore.named(names, base, (name) => !Object.hasOwn(blocks[name], 'settings'));
     for (const n of base.nodes) if (graphCore.isFixed(n) && ![...nodes.values()].some(b => b.id === n.id)) fail(`${nameOf(base, n.id)} is missing`);
 
-    const graph = { nodes: [], wires: [] }, settings = {};
+    const graph = { nodes: [], wires: [], canLay: base.canLay }, settings = {};
     for (const [name, n] of nodes) {
         const b = blocks[name], tree = treeOf(n), called = Object.hasOwn(b, 'name') && label(b.name, `${name}.name`, notes), place = (k, max) => Math.round(number(b[k] ?? 0, `${name}.${k}`, [0, max]));
         graph.nodes.push({ ...n, x: place('x', LIMIT), y: place('y', LIMIT), flip: place('flip', 3), ...(called && hasLabel(n) ? { label: called } : {}) });
@@ -157,20 +170,29 @@ function read(text, base) {
     if (!Array.isArray(f.wires)) fail('wires: [ ... ] expected');
     // What feeds a block that was left out, or undefined
     const source = (name, left = gone.length) => !gone.includes(name) ? name : left ? source(f.wires.find(w => w?.to === name)?.from, left - 1) : undefined;
+    const lay = (w, at) => {
+        if (!Object.hasOwn(w, 'course') || !graph.canLay || gone.includes(w.from)) return;
+        const wire = graph.wires.at(-1);
+        try { graphCore.lay(graph, wire, course(w.course, `${at}.course`, notes)); }
+        catch (e) { delete wire.course; notes.push(`${at}.course: left out. ${e.message}`); }
+    };
+    if (!graph.canLay && f.wires.some(w => w?.course !== undefined)) notes.push('The device does not keep how wires are laid. The app looks for their way');
     f.wires.forEach((w, i) => {
         const mixer = isMixer(nodes.get(w?.to)), at = `wire ${i + 1}`;
-        object(w, at, ['from', 'to'], mixer ? ['input', ...Object.keys(cliTables.MIX_PARAMS)] : [], notes);
+        object(w, at, ['from', 'to'], ['course', ...(mixer ? ['input', ...Object.keys(cliTables.MIX_PARAMS)] : [])], notes);
         if (gone.includes(w.to) || gone.includes(w.from) && source(w.from) === undefined) return;
         const [from, to] = [source(w.from), w.to].map(name => nodes.get(name) ?? fail(`wire ${i + 1}: there is no block ${JSON.stringify(name)}`));
         if (from === to || from.kind === KIND.OUT || from.kind === KIND.OUT_SUB || graphCore.isInput(to)) fail(`a wire from ${w.from} to ${w.to} is not possible`);
         if (mixer) {
             if (Object.hasOwn(w, 'input') && !(Number.isInteger(w.input) && w.input >= 1 && w.input <= MIX_INPUTS)) fail(`${at}.input: one of 1 to ${MIX_INPUTS} expected`);
             const set = (k, usual) => Object.hasOwn(w, k) ? parameter(cliTables.MIX_PARAMS[k], w[k], `${at}.${k}`, notes) : usual;
-            graph.wires.push({ src: from.id, dst: to.id, pin: w.input - 1, invert: set('invert', 0), gain: set('gain', MIX_GAIN), off: Number(!set('enabled', 1)) });
+            graph.wires.push({ src: from.id, dst: to.id, pin: w.input - 1, invert: set('invert', 0), gain: set('gain', MIX_GAIN), off: Number(!set('enabled', 1)), early: Number(!set('sync', 1)) });
+            lay(w, at);
             return;
         }
         if (graph.wires.some(v => v.dst === to.id)) fail(`${w.to}: two wires on one input`);
-        graph.wires.push({ src: from.id, dst: to.id, pin: 0, invert: 0, gain: 0, off: 0 });
+        graph.wires.push({ src: from.id, dst: to.id, pin: 0, invert: 0, gain: 0, off: 0, early: 0 });
+        lay(w, at);
     });
     for (const [name, n] of nodes) {
         const wires = graph.wires.filter(w => w.dst === n.id), pins = wires.map(w => w.pin).filter(p => !Number.isNaN(p)), twice = pins.find((p, i) => pins.indexOf(p) < i);

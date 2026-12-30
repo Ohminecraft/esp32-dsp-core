@@ -7,7 +7,8 @@
  * block-model.js. The device alone decides whether a graph is allowed: a refusal is shown at the block it names.
  *
  * Wires: drag from an output to a block, or tap the output and then the block. A pin that is held turns the block: input and
- * output change places. Blocks: drag them; dropped on a wire they go into it. New ones come from the list on the left, dragged or
+ * output change places. The app looks for the way of a wire, until the user lays it: drag one of its pieces, or tap an output and then
+ * a corner after the other. A double click gives it back to the app. Blocks: drag them; dropped on a wire they go into it. New ones come from the list on the left, dragged or
  * tapped and then placed. A box drawn on an empty place selects several, which are moved together.
  * The right button moves the drawing about, the wheel zooms. What the user calls a block is typed into its panel.
  *
@@ -42,6 +43,7 @@ const DRAG_FROM = 5;                                    // pixels; less is a tap
 const HOLD_MS = 500;                                    // a pin that is held so long turns the block
 const IN_SIGHT = 80;                                    // so much of the drawing stays in the view when it is moved about
 const PANEL_MIN = [360, 180], DRAWING_MIN = [200, 80];  // width, height
+const GLIDE_MS = 180, LIT_MS = 900;                     // blocks on the way to another place; those that Apply has changed
 const ON_WIRE = 22;                                     // a block that is dropped so close to a wire goes into it
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -54,11 +56,13 @@ const transfer = graphTransfer.create({ send: (frame) => api.sendFrame(frame), d
 const debounce = {};
 
 let selected = null;                                    // { blocks: [ID] } | { wire: see keyOf() }
-let mode = null;                                        // { place: type } | { from: ID } | { to: ID }: waiting for a tap
+let mode = null;                                        // { place: type } | { from: ID } | { to: ID }: waiting for a tap. from with { side, corners }: the wire is laid
 let drag = null;                                        // see onDown()
 let applying = null;                                    // { graph, settings }: on its way to the device; settings: those of a file
 let exporting = false;
 let refused = null;                                     // { text, block }
+let lit = null;                                         // { ids, at: time }: what the last Apply has changed
+let glide = 0;                                          // animation frame, 0: every block is at its place
 let overloaded = [];                                    // cores with almost no time left
 let synced = false;                                     // a complete state dump has come in
 let zoom = 1, zoomByHand = false;
@@ -111,6 +115,7 @@ const shown     = () => getActiveOutTab() === 'schem';
 const subOff    = () => (fromFile(MODULE.SUB_GAIN)?.enable ?? device.model.blocks[MODULE.SUB_GAIN]?.on) === 0;
 const isSelected = (id) => !!selected?.blocks?.includes(id);
 const finePointer = matchMedia('(pointer: fine)');      // a mouse; a finger scrolls the drawing as it is
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const send = (key, frame) => { clearTimeout(debounce[key]); debounce[key] = setTimeout(() => api.sendFrame(frame), 16); };
 
 // ─── Frames ──────────────────────────────────────────────────────────────────
@@ -176,6 +181,7 @@ function apply() {
     if (!draft.changed || applying) return;
     const settings = draft.file?.settings;
     applying = { graph: graph(), settings: settings && Object.keys(settings).length ? settings : undefined };
+    applying.changed = [...schemCore.changed(graph(), draft.base), ...Object.keys(applying.settings ?? {}).map(Number)];
     refused = null;
     if (drag) stopDrag();
     draw();
@@ -183,10 +189,11 @@ function apply() {
 }
 
 function finish(error, block) {
-    const { graph: sent, settings } = applying, what = settings ? 'file' : 'graph';
+    const { graph: sent, settings, changed } = applying, what = settings ? 'file' : 'graph';
     applying = null;
     refused = error ? { text: `Not applied. ${error}`, block } : null;
     if (!error && graph() === sent) draft.applied();
+    lit = error ? null : { ids: changed, at: Date.now() };
     if (error && api.connected()) api.status(`The device did not take the ${what}`, 'error');
     else if (!error) api.status(`${settings ? 'File' : 'Graph'} applied. Save keeps it in the preset`, 'ok');
     if (block !== undefined && nodeOf(block)) reveal(block);
@@ -227,7 +234,7 @@ async function importFile(file) {
 /** Change the draft. What is not possible is said and changes nothing. key: edits with the same one are one step of Undo. */
 function edit(fn, key) {
     let result;
-    try { result = draft.edit(g => { const r = fn(g); schemCore.spread(g); return r; }, key); }
+    try { result = draft.edit(g => { const r = fn(g); schemCore.spread(g); schemCore.follow(g, graph()); return r; }, key); }
     catch (e) { api.status(e.message.replace(/^./, c => c.toUpperCase()), 'error'); return undefined; }
     refused = null;
     afterEdit();
@@ -242,6 +249,7 @@ function afterEdit() {
 
 /** Another drawing: what is selected may not be in it. */
 function keepSelection() {
+    if (mode && [mode.from, mode.to].some(id => id !== undefined && !nodeOf(id))) mode = null;
     if (selected?.blocks) selected.blocks = selected.blocks.filter(nodeOf);
     if (selected && !(selected.blocks ? selected.blocks.length : wireAt(selected.wire))) selected = null;
 }
@@ -252,9 +260,13 @@ function step(back) {
     afterEdit();
 }
 
-function connect(from, to) {
+/** laid: the mode in which its corners were tapped. */
+function connect(from, to, laid) {
     if (from === to) return;
-    edit(g => graphCore.connect(g, graphCore.nameOf(g, from), graphCore.nameOf(g, to)));
+    edit(g => {
+        graphCore.connect(g, graphCore.nameOf(g, from), graphCore.nameOf(g, to));
+        if (laid) graphCore.lay(g, graphCore.inputsOf(g, to).find(w => w.src === from), schemCore.finish(wayOf(laid), laid.side, schemCore.rect(g.nodes.find(n => n.id === to))));
+    });
     const w = wiresTo(to).find(w => w.src === from);
     if (w) select({ wire: keyOf(w) });
 }
@@ -272,6 +284,9 @@ function add(type, into, place) {
 
 const removable = () => selected?.blocks?.filter(id => !graphCore.isFixed(nodeOf(id))) ?? [];
 const canRemove = () => !!selected && (selected.wire !== undefined || removable().length > 0);
+
+/** The app looks for the way of the selected wire again. */
+function unlay() { if (wireAt(selected?.wire)?.course) edit(g => graphCore.lay(g, wireAt(selected.wire, g))); }
 
 function removeSelected() {
     if (!selected) return;
@@ -295,14 +310,14 @@ function setSwitch(id, on) {
     if (id === MODULE.SUB_GAIN) lockPanel();
 }
 
-/** An input of a mixer: { gain }, { invert } or { off }. At once if the device has it, else it waits for Apply. */
+/** An input of a mixer: { gain }, { invert }, { off } or { early }. At once if the device has it, else it waits for Apply. */
 function setInput(id, pin, change) {
     if (!draft.input(id, pin, change)) {
         edit(g => Object.assign(graphCore.inputsOf(g, id).find(w => w.pin === pin), change), `mixer ${id} ${pin}`);
         return;
     }
-    const { gain, invert, enabled } = cliTables.MIX_PARAMS, w = wiresTo(id).find(w => w.pin === pin);
-    const [spec, value] = 'gain' in change ? [gain, w.gain] : 'invert' in change ? [invert, w.invert] : [enabled, 1 - w.off];
+    const { gain, invert, enabled, sync } = cliTables.MIX_PARAMS, w = wiresTo(id).find(w => w.pin === pin);
+    const [spec, value] = 'gain' in change ? [gain, w.gain] : 'invert' in change ? [invert, w.invert] : 'off' in change ? [enabled, 1 - w.off] : [sync, 1 - w.early];
     send(`${id}:${spec.id + pin}`, buildSetParam(id, spec.id + pin, value));
     dom.wires.get(keyOf(w)).group.classList.toggle('sc-wire-off', !!w.off);
     showNotesSoon();
@@ -339,6 +354,8 @@ function reveal(id) {
 /** Everything new from the draft. */
 function draw() {
     const g = graph(), focus = document.activeElement?.closest?.('.sc-block')?.dataset.id;
+    cancelAnimationFrame(glide);
+    glide = 0;
     dom.stage.querySelectorAll('.sc-block').forEach(b => b.remove());
     dom.svg.textContent = '';
     dom.blocks = new Map();
@@ -356,7 +373,7 @@ function draw() {
         showStates();                                   // before the first layout: a switch that is on does not slide there
         placeAll();
         if (focus !== undefined) dom.blocks.get(Number(focus))?.focus({ preventScroll: true });
-    }
+    } else dom.at = null;
     showSelection();
     showNotes();
     showBar();
@@ -366,6 +383,8 @@ function drawBlock(n, lane) {
     const title = titleOf(n.id), port = !isEffect(n), full = labelOf(n.id);
     const b = el(dom.stage, 'div', `sc-block sc-lane-${lane ?? 'none'}${port ? ' sc-port' : ''}${graphCore.isFixed(n) ? ' sc-fixed' : ''}`);
     b.dataset.id = n.id;
+    if (dom.at && !dom.at.has(n.id)) b.classList.add('sc-new');
+    if (lit?.ids.includes(n.id) && Date.now() - lit.at < LIT_MS) { b.classList.add('sc-done'); b.style.animationDelay = `${lit.at - Date.now()}ms`; }        // drawn again: it goes on
     b.tabIndex = 0;
     b.setAttribute('role', 'group');
     b.setAttribute('aria-label', full);
@@ -393,33 +412,54 @@ function drawBlock(n, lane) {
     return b;
 }
 
-/** Positions of the blocks and the course of the wires. moved: { ids, x, y }: blocks that are being dragged, and how far in pixels. */
+/** Blocks and wires to their places; blocks that were somewhere else glide there. moved: { ids, x, y }: blocks that are being dragged, and
+ *  how far in pixels. */
 function placeAll(moved) {
-    const g = graph(), at = new Map();
-    let right = 0, bottom = 0;
+    cancelAnimationFrame(glide);
+    glide = 0;
+    const at = new Map(graph().nodes.map(n => [n.id, schemCore.rect(n)])), was = dom.at;
+    const shifted = (by) => { const away = new Map([...at.keys()].map(id => [id, by(id)])); show(new Map([...at].map(([id, r]) => [id, { ...r, x: r.x + away.get(id).x, y: r.y + away.get(id).y }])), away); };
+    if (moved) { shifted(id => moved.ids.includes(id) ? moved : { x: 0, y: 0 }); return; }
+    const ways = new Map([...at].map(([id, r]) => { const o = was?.get(id) ?? r; return [id, { x: o.x - r.x, y: o.y - r.y }]; }));
+    dom.width = Math.max(0, ...[...at.values()].map(r => r.x + r.w));
+    dom.height = Math.max(0, ...[...at.values()].map(r => r.y + r.h));
+    if (calm.matches || document.hidden || !shown() || ![...ways.values()].some(w => w.x || w.y)) show(at);
+    else {
+        const from = performance.now(), frame = (now) => {
+            const left = (1 - Math.max(0, now - from) / GLIDE_MS) ** 3;
+            glide = left > 0 ? requestAnimationFrame(frame) : 0;
+            if (glide) shifted(id => ({ x: ways.get(id).x * left, y: ways.get(id).y * left })); else show(at);
+        };
+        frame(from);
+    }
+    fit();
+}
+
+/** Every block at the place it has in `at`, with its wires. away: see schemCore.routes() */
+function show(at, away) {
+    const g = graph();
+    dom.at = at;
     for (const n of g.nodes) {
-        const r = schemCore.rect(n);
-        if (moved?.ids.includes(n.id)) { r.x += moved.x; r.y += moved.y; }
-        at.set(n.id, r);
-        const b = dom.blocks.get(n.id);
+        const r = at.get(n.id), b = dom.blocks.get(n.id);
         b.style.width = `${r.w}px`;
         b.style.height = `${r.h}px`;
         b.style.transform = `translate(${r.x}px, ${r.y}px)`;
-        right = Math.max(right, r.x + r.w);
-        bottom = Math.max(bottom, r.y + r.h);
         b.querySelectorAll('.sc-pin').forEach(p => p.classList.remove('sc-used'));
         b.classList.toggle('sc-open-in', !wiresTo(n.id).length);
         b.classList.toggle('sc-open-out', !g.wires.some(w => w.src === n.id));
     }
-    for (const [w, r] of schemCore.routes(g, at)) {
-        const e = dom.wires.get(keyOf(w));
-        e.route = r;
-        e.line.setAttribute('d', r.d);
-        e.hit.setAttribute('d', r.d);
+    for (const [w, r] of schemCore.routes(g, at, away)) {
+        showWire(keyOf(w), r);
         dom.blocks.get(w.src).querySelector(`.sc-out.sc-${r.from}`)?.classList.add('sc-used');
         dom.blocks.get(w.dst).querySelector(`.sc-in.sc-${r.to}`)?.classList.add('sc-used');
     }
-    if (!moved) { dom.width = right; dom.height = bottom; fit(); }
+}
+
+function showWire(key, r) {
+    const e = dom.wires.get(key);
+    e.route = r;
+    e.line.setAttribute('d', r.d);
+    e.hit.setAttribute('d', r.d);
 }
 
 /** Zoom, and the size of the drawing with free space around it. What is in the upper left corner of the view stays there. */
@@ -516,6 +556,7 @@ function showSelection() {
         b.querySelectorAll('.sc-pin').forEach(p => { p.tabIndex = isSelected(id) || mode ? 0 : -1; });
     });
     dom.wires?.forEach((w, key) => w.group.classList.toggle('sc-selected', selected?.wire === key));
+    if (!mode?.corners) dom.laying?.remove();
     dom.view.classList.toggle('sc-placing', !!mode?.place);
     dom.view.classList.toggle('sc-from', mode?.from !== undefined);
     dom.view.classList.toggle('sc-to', mode?.to !== undefined);
@@ -530,6 +571,8 @@ function showBar() {
     dom.undo.disabled = !draft.canUndo;
     dom.redo.disabled = !draft.canRedo;
     dom.remove.disabled = !canRemove();
+    dom.auto.style.display = g && !g.canLay ? 'none' : '';
+    dom.auto.disabled = !wireAt(selected?.wire)?.course;
     dom.arrange.disabled = dom.factory.disabled = !g;
     dom.exp.disabled = dom.imp.disabled = !g || !!applying || exporting;
     showSource();
@@ -542,7 +585,10 @@ function showNotes() {
     dom.notes.textContent = '';
     const note = (cls, text) => el(dom.notes, 'div', `sc-note ${cls}`, text);
     if (mode?.place) note('sc-hint', `${PALETTE.find(p => p[0] === mode.place)[1]}: tap ${intoWire(mode.place) ? 'a wire to put it in there, or ' : ''}an empty place`);
-    if (mode?.from !== undefined) note('sc-hint', `Tap the block that gets the signal of ${labelOf(mode.from)}`);
+    if (mode?.from !== undefined) {
+        const n = note('sc-hint', `Tap the block that gets the signal of ${labelOf(mode.from)}${mode.corners ? ', or first the corners of the wire' : ''}`);
+        if (mode.corners) button(n, 'sc-cancel', 'Cancel', () => setMode(null));         // an empty place is a corner here
+    }
     if (mode?.to !== undefined) note('sc-hint', `Tap the block that feeds ${labelOf(mode.to)}`);
     if (refused) note('sc-error', refused.text);
     if (draft.file?.notes.length) note('sc-warning sc-list', draft.file.notes.join('\n'));
@@ -665,6 +711,39 @@ function wireNear(p, except) {
     return best;
 }
 
+/** A wire that is laid: from its pin over the corners so far, and on to the points `more`. null: not possible. */
+function wayOf({ from, side, corners }, ...more) {
+    return [...corners, ...more].reduce((way, p) => way && schemCore.onward(way, side, p), [schemCore.pinAt(schemCore.rect(nodeOf(from)), side)]);
+}
+
+/** The wire that is laid, on to the pointer, or as it will be if it ends at the block there. */
+function showLaying(e) {
+    const { from, side, corners } = mode, end = nodeOf(Number(under(e, '.sc-target')?.dataset.id)), [a, b] = [nodeOf(from), end].map(n => n && schemCore.rect(n));
+    const course = b && corners.length ? schemCore.finish(wayOf(mode), side, b) : undefined;
+    const way = b ? (course && schemCore.laid(a, b, course) || schemCore.route(a, b)).way : wayOf(mode, toStage(e)) ?? wayOf(mode);
+    if (!dom.laying?.isConnected) dom.laying = shape(dom.svg, 'path', { class: 'sc-wire-new' });
+    dom.laying.setAttribute('d', way.length > 1 ? schemCore.rounded(way) : '');
+}
+
+/** The piece of a wire that is dragged goes to the pointer, as far as there is room. */
+function pullWire(p) {
+    const w = wireAt(drag.wire), k = drag.flat ? 'y' : 'x', [a, b] = [w.src, w.dst].map(id => schemCore.rect(nodeOf(id)));
+    const course = schemCore.pull(drag.route, drag.piece, drag.route.way[drag.piece][k] + p[k] - drag.from[k]), r = course ? schemCore.laid(a, b, course) : schemCore.route(a, b);
+    if (!r) return;
+    drag.pulled = true;
+    drag.course = course;
+    showWire(drag.wire, r);
+}
+
+/** Nothing is dragged: what a wire under the pointer can do, and the one that is being laid. */
+function onHover(e) {
+    if (mode?.corners) { showLaying(e); return; }
+    const hit = e.target.closest?.('.sc-wire-hit');
+    if (!hit) return;
+    const p = toStage(e), way = dom.wires.get(Number(hit.parentNode.dataset.wire)).route.way;
+    hit.style.cursor = mode || !graph().canLay ? '' : schemCore.pieceAt(way, p.x, p.y).flat ? 'ns-resize' : 'ew-resize';
+}
+
 const corner = (p) => ({ x: Math.max(0, Math.min(255, Math.round((p.x - WIDTH / 2) / UNIT))), y: Math.max(0, Math.min(255, Math.round((p.y - HEIGHT / 2) / UNIT))) });
 
 let noClick = false;                                    // something has ended that was more than a tap
@@ -676,8 +755,9 @@ function onDown(e) {
     if (drag) { if (!e.isPrimary) return; onCancel({ pointerId: drag.pointer }); }     // the end of that one was not reported
     noClick = false;
     if (!graph()) return;
+    if (glide) { dom.at = null; placeAll(); }           // what is taken is at its place
     const pin = e.target.closest('.sc-pin'), block = e.target.closest('.sc-block'), type = e.target.closest('.sc-palette button')?.dataset.type;
-    const id = block && Number(block.dataset.id), start = { x: e.clientX, y: e.clientY, pointer: e.pointerId };
+    const id = block && Number(block.dataset.id), wire = Number(e.target.closest('.sc-wire')?.dataset.wire), start = { x: e.clientX, y: e.clientY, pointer: e.pointerId };
     const v = dom.view.getBoundingClientRect(), free = e.target.closest('.sc-view') &&       // not on its scroll bars
         e.clientX < v.left + dom.view.clientWidth && e.clientY < v.top + dom.view.clientHeight;
     if (e.button === 2) { if (free) drag = { ...start, pan: toStage(e) }; return; }
@@ -692,7 +772,12 @@ function onDown(e) {
         // a finger scrolls the drawing; it moves the block that is selected
         if (e.pointerType === 'touch' && !isSelected(id)) return;
         drag = { ...start, block: id, ids: isSelected(id) ? selected.blocks : [id], from: toStage(e) };
-    } else if (free && !e.target.closest('.sc-wire') && !mode && e.pointerType !== 'touch') drag = { ...start, box: toStage(e) };
+    } else if (!Number.isNaN(wire)) {
+        // a finger scrolls here too: it pulls the wire that is selected
+        if (mode || !graph().canLay || e.pointerType === 'touch' && selected?.wire !== wire) return;
+        const p = toStage(e), route = dom.wires.get(wire).route;
+        drag = { ...start, wire, route, from: p, ...schemCore.pieceAt(route.way, p.x, p.y) };
+    } else if (free && !mode && e.pointerType !== 'touch') drag = { ...start, box: toStage(e) };
 }
 
 /** The pin was held: its block is turned. The button is still down. */
@@ -704,6 +789,7 @@ function onHold() {
 }
 
 function onMove(e) {
+    if (!drag && graph()) onHover(e);
     if (!drag || e.pointerId !== drag.pointer) return;
     if (e.pointerType === 'mouse' && !e.buttons) { onCancel(e); return; }      // let go where nobody saw it
     if (!drag.on) {
@@ -715,12 +801,14 @@ function onMove(e) {
         if (drag.pin !== undefined) { mode = drag.out ? { from: drag.pin } : { to: drag.pin }; showSelection(); drag.line = shape(dom.svg, 'path', { class: 'sc-wire-new' }); }
         if (drag.box) { drag.lasso = el(dom.stage, 'div', 'sc-lasso'); document.body.classList.add('sc-boxing'); }
         drag.ids?.forEach(id => dom.blocks.get(id).classList.add('sc-moving'));
+        if (drag.wire !== undefined) { select({ wire: drag.wire }); document.body.classList.add(drag.flat ? 'sc-pull-y' : 'sc-pull-x'); }
     }
     e.preventDefault();
     const p = toStage(e);
     if (drag.held) return;
     if (drag.pan) { bring(drag.pan, e); return; }
     if (drag.box) { drawBox(p); return; }
+    if (drag.wire !== undefined) { pullWire(p); return; }
     if (drag.line) {
         const s = schemCore.pinAt(schemCore.rect(nodeOf(drag.pin)), drag.side);
         drag.line.setAttribute('d', `M${s.x},${s.y} L${p.x},${p.y}`);
@@ -762,6 +850,9 @@ function onUp(e) {
         if (!Number.isNaN(target)) { if (d.out) connect(d.pin, target); else connect(target, d.pin); }
     } else if (d.type) {
         if (inside) add(d.type, d.into, corner(p));
+    } else if (d.wire !== undefined) {
+        if (d.pulled) edit(g => graphCore.lay(g, wireAt(d.wire, g), d.course));
+        placeAll();                                     // the device may not have room for it
     } else {
         edit(g => {
             if (d.into !== undefined) graphCore.move(g, graphCore.nameOf(g, d.block), graphCore.inputName(g, wireAt(d.into, g)));
@@ -776,7 +867,7 @@ function stopDrag() {
     drag = null;
     clearTimeout(d.hold);
     noClick = !!d.on;
-    document.body.classList.remove('sc-dragging', 'sc-boxing');
+    document.body.classList.remove('sc-dragging', 'sc-boxing', 'sc-pull-x', 'sc-pull-y');
     d.ghost?.remove();
     d.line?.remove();
     d.lasso?.remove();
@@ -800,9 +891,14 @@ function onClick(e) {
     const n = nodeOf(id);
     if (mode?.from !== undefined || mode?.to !== undefined) {
         const m = mode;
+        if (!n && m.corners) {                          // a corner, if the wire can go there
+            const p = toStage(e);
+            if (wayOf(m, p)) { m.corners.push(p); showLaying(e); }
+            return;
+        }
         setMode(null);
         if (!n) return;
-        if (m.from !== undefined && hasInput(n)) connect(m.from, id);
+        if (m.from !== undefined && hasInput(n)) connect(m.from, id, m.corners?.length ? m : undefined);
         else if (m.to !== undefined && hasOutput(n)) connect(id, m.to);
     } else if (mode?.place) {
         const type = mode.place, p = toStage(e), near = Number.isNaN(wire) && !n ? wireNear(p) : wire;
@@ -810,7 +906,7 @@ function onClick(e) {
         else add(type, Number.isNaN(near) ? undefined : near, corner(p));
     } else if (pin) {
         const wires = wiresTo(id);
-        if (pin.classList.contains('sc-out')) setMode({ from: id });
+        if (pin.classList.contains('sc-out')) setMode({ from: id, ...(graph().canLay ? { side: pin.dataset.side, corners: [] } : {}) });
         else if (wires.length < (isMixer(n) ? graphCore.MIX_INPUTS : 1)) setMode({ to: id });
         else select(isMixer(n) ? { blocks: [id] } : { wire: keyOf(wires[0]) });
     } else if (n) select({ blocks: [id] });
@@ -850,6 +946,7 @@ function init(io) {
     dom.undo = button(bar, 'btn btn-outline btn-sm', 'Undo', () => step(true));
     dom.redo = button(bar, 'btn btn-outline btn-sm', 'Redo', () => step(false));
     dom.remove = button(bar, 'btn btn-outline btn-sm', 'Delete', removeSelected);
+    dom.auto = button(bar, 'btn btn-outline btn-sm', 'Auto wire', unlay);
     el(bar, 'span', 'sc-gap');
     dom.arrange = button(bar, 'btn btn-outline btn-sm', 'Arrange', () => edit(schemCore.arrange));
     dom.factory = button(bar, 'btn btn-outline btn-sm', 'Factory', () => edit(g => Object.assign(g, schemCore.factory(g.nodes.some(n => n.kind === KIND.OUT_SUB)))));
@@ -895,8 +992,10 @@ function init(io) {
     // the right button moves the drawing: no menu there, nor where that ends
     window.addEventListener('contextmenu', (e) => { if (noClick && e.button === 2 || e.target.closest?.('.sc-view')) e.preventDefault(); });
     dom.view.addEventListener('click', onClick);
-    dom.view.addEventListener('dblclick', (e) => { if (e.target.closest('.sc-block') && !e.target.closest('.sc-pin, .acc-toggle')) rename(); });
+    dom.view.addEventListener('dblclick', (e) => { if (e.target.closest('.sc-block') && !e.target.closest('.sc-pin, .acc-toggle')) rename(); else if (e.target.closest('.sc-wire') && !mode) unlay(); });
     dom.view.addEventListener('wheel', onWheel, { passive: false });
+    // a finger pulls the wire that is selected, it does not scroll. touch-action has no effect on parts of an SVG
+    dom.view.addEventListener('touchstart', (e) => { if (!mode && graph()?.canLay && e.target.closest('.sc-wire.sc-selected')) e.preventDefault(); }, { passive: false });
     document.addEventListener('keydown', onKey);
     new ResizeObserver(() => { if (graph() && !drag) fit(); }).observe(frame);
 

@@ -22,15 +22,14 @@ extern volatile bool g_inNvsSaving;
 /** Optional hook executed inside the same audio-task job right after a preset is applied. */
 typedef void (*PresetPostApplyFn)(void* ctx, DspPipeline& pipeline);
 
+/** Volume and tone of the device itself, in dB. Their range and steps: SystemControl. */
 struct MainMenuParam {
-    int8_t vol;
-    int8_t bass;
-    int8_t mid;
-    int8_t treble;
+    float vol;                          // MENU_VOLUME_MIN_DB = silent
+    float tone[3];                      // bass, mid, treble
 };
-#define MENU_TONE_RANGE_DB 16.0f        // bass, mid, treble: 0..100 = -16..+16 dB
+#define MENU_VOLUME_MIN_DB (-64.0f)
 
-/** The two parts of applyMainMenuParam(). tone: 0 bass, 1 mid, 2 treble. */
+/** The two parts of applyMainMenuParam(). */
 void applyMenuVolume(const MainMenuParam& mm, DspPipeline& pl);
 void applyMenuTone(const MainMenuParam& mm, uint8_t tone, DspPipeline& pl);
 
@@ -97,7 +96,7 @@ public:
     bool hasMainMenuParam();
 
     /**
-     * Load main menu parameter from NVS.
+     * Load main menu parameter from NVS, also as older firmware stored it. 0 dB for everything if there is none.
      * @param param Pointer to MainMenuParam structure to load into
      */
     void loadMainMenuParam(MainMenuParam* param);

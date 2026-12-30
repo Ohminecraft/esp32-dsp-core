@@ -1,7 +1,7 @@
 /**
  * @file sound-file.js
  * @brief The user chooses an audio file; it becomes what the device plays when it switches on or off, or when a Bluetooth device
- *        connects or disconnects, or for the source (sound_player.h): 16-bit PCM at 48 kHz, one or two channels.
+ *        connects or disconnects or is waited for, or for the source (sound_player.h): 16-bit PCM at 48 kHz, one or two channels.
  */
 
 const SOUND_FILE_RATE = 48000;

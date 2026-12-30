@@ -37,10 +37,10 @@
 #include "control/wifi/wifi_manager.h"
 #include "control/wifi/web_server.h"
 #include "control/display/display.h"
-#include "control/display/encoder.h"
 #include "control/display/battery_monitor.h"
 #include "utils/status_led.h"
 #include "utils/audio_cmd_queue.h"
+#include "utils/crash_record.h"
 #include "utils/debug_log.h"
 
 // ============================================================================
@@ -60,8 +60,9 @@ static SettingsManager g_settingsMgr;
 static WiFiManager     g_wifiMgr;
 static DspWebServer    g_webServer;
 static StatusLED       g_statusLED;
+#ifdef HAS_DISPLAY
 static Display         g_display;
-static Encoder         g_encoder;
+#endif
 static BatteryMonitor  g_battery;
 
 #if DSP_DUAL_CORE
@@ -77,7 +78,6 @@ static float __attribute__((aligned(16))) g_auxBuf[DSP_FRAME_SAMPLES];     // se
 static TaskHandle_t g_audioTaskHandle   = NULL;
 static TaskHandle_t g_controlTaskHandle = NULL;
 static TaskHandle_t g_syncTaskHandle    = NULL;
-static TaskHandle_t g_displayTaskHandle = NULL;
 
 // Current sample rate — updated by AudioSync callback, read by controlTask
 static volatile uint32_t g_currentSampleRate = DSP_SAMPLE_RATE_DEFAULT;
@@ -109,7 +109,6 @@ volatile uint32_t           g_shutdownCountdown = 0;
 volatile bool               g_softLatchPinIsAvailable = (POWER_PIN_OUT != -1 && POWER_PIN_OFF != -1);
 
 volatile bool     g_userShutdownRequest = false;
-volatile bool     g_timerShutdownTriggered = false;
 static bool       g_startupSound = false;                   // switched on, and the sound for it was not played yet
 static constexpr uint32_t STARTUP_SOUND_MS = 10000;
 volatile uint8_t  g_offReason = SoftLatch::OFF_BUTTON;      // SoftLatch::OffReason
@@ -148,8 +147,8 @@ static void reinitPipeline(uint32_t newRateHz) {
 #endif
         g_audioIO.reinit(newRateHz);
         if (!g_presetMgr.reinit(g_pipeline, (int32_t)newRateHz, DSP_NUM_CHANNELS)) {        // the preset again instead of what ran
-#if defined(USING_DISPLAY) && !defined(CONFIG_IDF_TARGET_ESP32)
-            g_display.setPipeline(&g_pipeline, &g_presetMgr);   // lays volume and tone of the TFT menu over the preset
+#if defined(HAS_DISPLAY)
+            g_display.overlay();                    // volume and tone of the TFT menu over the preset
 #elif defined(HAS_PANEL)
             Panel::overlay(&g_panel, g_pipeline);
 #endif
@@ -356,19 +355,14 @@ void IRAM_ATTR controlTask(void* param) {
             delay(200);
             ESP.restart();
         }
-        if (g_softLatchPinIsAvailable && !g_userShutdownRequest && !g_timerShutdownTriggered) {
+        if (g_softLatchPinIsAvailable && !g_userShutdownRequest) {
             if (const uint8_t why = g_system.autoOff()) {
                 LOG_INFO("SYS", "No %s for the time set. Initiating shutdown...", why == SoftLatch::OFF_NO_CLOCK ? "clock" : "music");
                 g_offReason = why;
-                #ifndef USING_DISPLAY
                 g_userShutdownRequest = true;
-                #else
-                g_timerShutdownTriggered = true;
-                #endif
             }
         }
-        #ifndef USING_DISPLAY
-        // 1. Long press detection for hard shutdown
+        // 1. Long press detection for hard shutdown. The TFT shows how far it is
         if (g_softLatchPinIsAvailable) {
             bool btnIsPressed = SoftLatch::buttonDown();
 
@@ -384,7 +378,6 @@ void IRAM_ATTR controlTask(void* param) {
                 g_shutdownCountdown = 0;
             }
         }
-        #endif
 
             /*  Unused for now
             // 2. Click & Multi-press detection
@@ -448,9 +441,7 @@ void IRAM_ATTR controlTask(void* param) {
             */
 
         // WiFi on/off from the display menu or the CLI: both store the setting first, apply what is stored
-        const bool wifiFromCli = g_system.takeWifiRequest();
-        if (g_display.wifiOnOffTriggered || wifiFromCli) {
-            g_display.wifiOnOffTriggered = false;
+        if (g_system.takeWifiRequest()) {
             const bool wantWifi = g_settingsMgr.getWifiEnabled();
             if (g_usingWifi && !wantWifi) {
                 LOG_INFO("SYS", "User requested WiFi OFF");
@@ -476,8 +467,11 @@ void IRAM_ATTR controlTask(void* param) {
         BtAt::poll(g_uart);           // BT module -> CLI of the app
         BtAt::watch(g_sounds, heard);      // sounds for a device that connects or disconnects
         #endif
-        #ifdef HAS_PANEL
-        g_panel.poll(g_uart.isSerialConnected() || (g_usingWifi && g_webServer.isWsConnected()), heard);
+        const bool app = g_uart.isSerialConnected() || (g_usingWifi && g_webServer.isWsConnected());
+        #if defined(HAS_PANEL)
+        g_panel.poll(app, heard);
+        #elif defined(HAS_DISPLAY)
+        g_display.setApp(app);
         #endif
         #ifdef USING_AUX_IN
         static SourceCue sourceCue;
@@ -556,6 +550,9 @@ void IRAM_ATTR controlTask(void* param) {
             } else {
                 LOG_INFO("SYS", "WiFi Transceiver already OFF.");
             }
+            #ifdef HAS_DISPLAY
+            g_display.dark();
+            #endif
             g_statusLED.fadeOff();
             LOG_INFO("SYS", "Status LED turned off.");
             delay(300);
@@ -603,16 +600,6 @@ void IRAM_ATTR controlTask(void* param) {
         if (nowMs - lastPerfMonitorMs >= 2000) {
             lastPerfMonitorMs = nowMs;
 
-            #ifdef USING_DISPLAY
-                g_display.setStats(
-                    s_cpu_usage,          // uint16_t tenths (cpu_usage * 10)
-                    s_heapPct,            // uint8_t
-                    s_fs,                 // uint32_t current sample rate
-                    g_uart.isSerialConnected() ? ConnectStatus::SERIAL_CONNECTED : (g_webServer.isWsConnected() ? ConnectStatus::WIFI_WS_CONNECTED : (g_usingWifi ? ConnectStatus::WIFI_ENABLE : ConnectStatus::WIFI_DISABLE)),
-                    g_isclockabsent
-                );
-            #endif
-
             #ifndef DISABLE_PERF_LOG
             if (logStreamProfiling()) {         // `prof on`: printed all the time, these lines push every other log out
                 if (!g_pipeline.getOutputGuard()) {     // switchable from the CLI
@@ -633,6 +620,9 @@ void IRAM_ATTR controlTask(void* param) {
                     (unsigned long)g_audioIO.getRxOverflows());
                 #ifdef USING_AUX_IN
                 LOG_INFO("PERF", "Second input: miss %lu", (unsigned long)g_audioIO.getAuxMisses());
+                #endif
+                #ifdef HAS_DISPLAY
+                LOG_INFO("PERF", "Display: longest pass %lu us, stack never used %lu", (unsigned long)g_display.takeMaxUs(), (unsigned long)g_display.stackFree());
                 #endif
                 #if DSP_DUAL_CORE
                 if (g_split.active() && g_system.dualCore() && !g_isclockabsent) {
@@ -665,28 +655,11 @@ void IRAM_ATTR controlTask(void* param) {
         if (panelLight) g_statusLED.set(rgb);
         else            g_statusLED.update(s_usage, s_heapPct, g_currentSampleRate, g_isclockabsent);
 
-        #if defined(USING_BATTERY_MON) && !defined(USING_DISPLAY)
+        #if defined(USING_BATTERY_MON) && !defined(HAS_DISPLAY)       // with a TFT its task does it: same bus as the touch panel
             if (g_battery.isPresent()) {
                 g_battery.update();
             }
         #endif
-
-        vTaskDelay(1);
-    }
-}
-
-// ============================================================================
-// Display Task (Core 0, Priority 5)
-// ============================================================================
-
-void IRAM_ATTR displayTask(void* param) {
-    LOG_INFO("Display", "Display task started on core %d", xPortGetCoreID());
-
-    while (true) {
-
-        EncoderEvent ev;
-        g_encoder.poll(&ev, g_display.usesDoubleClick());
-        g_display.update(ev);
 
         vTaskDelay(1);
     }
@@ -718,6 +691,9 @@ void setup() {
     DBG_PRINTF("  Frame size: %d samples\n", DSP_FRAME_SIZE);
     DBG_PRINTF("  Channels: %d\n", DSP_NUM_CHANNELS);
     DBG_PRINTLN("=================================");
+
+    CrashRecord::load();                            // what the chip wrote when the firmware crashed: `crash` in the CLI of the app
+    if (CrashRecord::text()[0]) LOG_WARN("INIT", "Crash on record:\n%s", CrashRecord::text());
 
     // 1. Init DSP pipeline at default rate
     //    AudioSync will reinit within ~100ms when QCC5125 clock is detected.
@@ -785,32 +761,23 @@ void setup() {
     #ifdef USING_BATTERY_MON
         g_battery.begin(BATT_SDA, BATT_SCL);
         g_paramCtrl.setBatteryMonitor(&g_battery);
-        #ifndef USING_DISPLAY // display task will handle onCritical callback if USING_DISPLAY is defined
         g_battery.onCritical([]{ g_offReason = SoftLatch::OFF_BATTERY; g_userShutdownRequest = true; });
-        #endif
     #endif
 
-    // 5.1 Load Main Menu Param
-    #if defined(USING_DISPLAY) && !defined(CONFIG_IDF_TARGET_ESP32)
-        g_display.init();
-        g_display.setBattery(&g_battery);
-        g_display.setWifiManager(&g_wifiMgr);
-        g_display.setPipeline(&g_pipeline, &g_presetMgr);
-        g_display.setSettings(&g_settingsMgr);
-        g_encoder.init(ENCODER_A_PIN, ENCODER_B_PIN, ENCODER_BTN_PIN);
+    // 5.1 Display: volume and tone of its menu over the preset, then its task
+    #ifdef HAS_DISPLAY
+    DisplayLinks links;
+    links.pipeline = &g_pipeline;
+    links.presets  = &g_presetMgr;
+    links.settings = &g_settingsMgr;
+    links.params   = &g_paramCtrl;
+    #ifndef ONLY_SERIAL
+    links.wifi     = &g_wifiMgr;
     #endif
-
-    // 5.2 Start Display Task
-    #if defined(USING_DISPLAY) && !defined(CONFIG_IDF_TARGET_ESP32) // Force Turn off display module when using esp32
-    xTaskCreatePinnedToCore(
-        displayTask,
-        "DisplayTask",
-        DISPLAY_TASK_STACK_SIZE,
-        NULL,
-        DISPLAY_TASK_PRIORITY,
-        &g_displayTaskHandle,
-        DISPLAY_TASK_CORE
-    );
+    #ifdef USING_BATTERY_MON
+    links.battery  = &g_battery;
+    #endif
+    g_display.begin(links);
     #endif
 
 #if DSP_DUAL_CORE

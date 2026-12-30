@@ -165,6 +165,11 @@ bool BtLink::answered() {
     return true;
 }
 
+bool BtLink::waiting() {
+    std::lock_guard<std::mutex> lock(_lock);
+    return _shown == NO_DEVICE;
+}
+
 int BtLink::takeEvent() {
     std::lock_guard<std::mutex> lock(_lock);
     const int e = _event;

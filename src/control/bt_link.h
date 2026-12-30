@@ -1,7 +1,7 @@
 /**
  * @file bt_link.h
- * @brief Is a device connected to the Bluetooth module? Found out with an AT command, for the sounds of connecting and
- *        disconnecting.
+ * @brief Is a device connected to the Bluetooth module? Found out with an AT command, for the sounds of connecting,
+ *        disconnecting and waiting for a device.
  *
  * The module says nothing by itself, so it is asked: once per second while no device is connected, and while one is, only as
  * long as no music plays. The command and the text that its answer has when a device is connected are settings, because the
@@ -33,6 +33,7 @@ public:
     bool setText(uint8_t key, const uint8_t* text, size_t n);       // SysText; stored. false: unknown key, empty, too long, control characters
     void defaults();
     void report(UartProtocol& uart);
+    uint8_t shown() const { return _shown; }                                // Shown
 
     // ── control task ──
     bool due(bool wanted, bool quiet);          // time to ask? wanted: somebody wants to know. quiet: no music plays
@@ -41,6 +42,7 @@ public:
     void received(const uint8_t* d, size_t n);  // what the module sent since
     bool answered();                            // true once: the answer is complete, or none came
     int  takeEvent();                           // +1 connected, -1 disconnected, 0 nothing new
+    bool waiting();                             // the module said that no device is there
 
 private:
     enum State : uint8_t { UNKNOWN, NONE, CONNECTED };

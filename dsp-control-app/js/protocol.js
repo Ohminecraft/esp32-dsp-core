@@ -98,6 +98,9 @@ export const CMD = {
     SOUND:        0x65,        // app -> device: [0 list | 1 new | 2 store | 3 play | 4 remove][slot]...; ACK 0 = accepted
     SOUND_DATA:   0x66,        // app -> device: [offset u32][up to 60 bytes]
     SOUND_REPORT: 0x67,        // device -> app: [0][slot][channels][frames u32] | [1][bytes received u32] | [2][result]
+    // What the chip recorded when the firmware crashed, MODULE.SYSTEM. See utils/crash_record.h
+    CRASH:        0x6A,        // app -> device: [0 get | 1 forget]
+    CRASH_REPORT: 0x6B,        // device -> app: [index][count][up to 60 bytes of text]; [0][0] = nothing recorded
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };

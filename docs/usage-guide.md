@@ -32,6 +32,9 @@ The drawing is what the device runs: every block is one effect, the wires are th
 |---|---|
 | add a block | drag it from **Add block** into the drawing. Dropped on a wire, it goes into the signal path. On a phone: tap it, then tap the wire or an empty place |
 | connect | drag from an output (orange) to an input (blue), or click one and then the other block |
+| lay a wire yourself | click it, then drag one of its pieces. On a phone: tap it first, then drag |
+| lay a new wire corner by corner | click the output, click the corners on empty places, then the block it leads to. **Cancel** or Esc stops |
+| let the app route a wire again | double-click it, or select it and press **Auto wire** |
 | swap input and output of a block, choose the side of the output of a mixer | hold one of its pins for half a second |
 | remove a block or a wire | click it, then **Delete** or the Delete key |
 | give a block a name of your own | double-click it, or press F2, and type into **Name** at the top of its panel. Up to 32 letters, fewer with accents |
@@ -45,11 +48,15 @@ The drawing is what the device runs: every block is one effect, the wires are th
 
 New blocks start switched off, so that you can set them up first. Only the gain block starts switched on.
 
+**Wires laid by hand** keep their way when you move a block, only their ends follow. Move the blocks at both ends together, and the way moves along. If the way no longer fits, for example because a block was turned, the app routes that wire itself. Laid by hand, a wire may also run behind other blocks. The way belongs to the drawing: **Apply** sends it to the device, presets and files hold it. A preset with such a wire cannot be read by firmware that is older than this feature. **Arrange** and **Factory** route all wires anew.
+
+Blocks glide to their new place after Undo, Redo and Arrange, and the blocks that changed light up after **Apply**. If your system is set to reduce motion, all this happens at once.
+
 **The way to the sub** can leave the main path after any block. Put an EQ with a low pass or a Crossover into it, otherwise the sub gets the full range. The app warns if there is none.
 
 The sub output has two channels. The factory drawing has a **Mono** block on the way there, so both carry (L+R)/2. Remove it, and the sub output is stereo: left on one channel of the second DAC, right on the other. The classic ESP32 has only one channel there and mixes to mono by itself.
 
-**Mixer** adds signals, so that a part of the music can take another way, for example a strongly compressed branch next to the original. Put the Mixer into a wire, then draw further wires to it, up to four. Its panel has a switch, gain and phase for each input. A new input starts at -6 dB. What you set there is heard at once if the input is on the device already, otherwise after **Apply**. The classic ESP32 cannot run mixers.
+**Mixer** adds signals, so that a part of the music can take another way, for example a strongly compressed branch next to the original. Put the Mixer into a wire, then draw further wires to it, up to four. Its panel has a switch, gain, phase and [Sync delay](./parameter-tuning.md#mixer) for each input. A new input starts at -6 dB. What you set there is heard at once if the input is on the device already, otherwise after **Apply**. The classic ESP32 cannot run mixers.
 
 <a name="aux-in"></a>
 **AUX IN** is the [second input](./getting-started.md#second-input). The list shows it if the firmware has one. To hear both inputs:
@@ -120,7 +127,7 @@ There are 5 presets, stored in the device. A preset holds the drawing and the se
 - Click **1** to **5** to load a preset. Changes that are not saved are lost.
 - **SAVE** stores into the current preset. A right click on a number stores into that one.
 - After a restart the device loads the preset that was used last.
-- A new sample rate loads the preset again, so save before you switch the source to another rate.
+- A new sample rate keeps all settings, also those that are not saved.
 - A drawing that was not applied is not saved.
 
 MM Gain, mute, the settings of `sys` and the WiFi settings are not part of a preset.
@@ -135,7 +142,26 @@ MM Gain, mute, the settings of `sys` and the WiFi settings are not part of a pre
 - A file from a device with a sub output does not fit one without, and the other way round.
 - The file is text (JSON) and can be edited. Values outside their range are limited, and the app lists what it changed or left out.
 
-### 5. CLI tab
+### 5. System tab
+
+![The System tab](./images/system.png)
+
+What belongs to the device and not to a preset. The tab shows only what your device has. Each change is stored on the device at once, and the status line says so. A change made elsewhere, in the CLI or with the encoder, appears by itself.
+
+| Group | Contents |
+|---|---|
+| Input | the [source](#aux-in), the level of each input, and **Quiet below** on the same scale: what is left of the knob counts as silence, for the mute, for switching off by itself and for the [Bluetooth sounds](#bluetooth-sounds) |
+| Mute | when the mute output is used, and for how long. **Output** shows what it does now |
+| Power button, Battery | how long to hold the button, when to switch off without music; cells, capacity and shunt |
+| Sounds | **Load** asks for an audio file and stores its first 5 seconds, then **Play** and **Remove** work too. See [Sounds](#sounds) |
+| Bluetooth | how the module is asked for the connected device, and what it answered |
+| Encoder | what each [gesture](#encoder) does, the steps in dB, the AT commands it can send |
+| Tone controls | how far bass, mid and treble go with a knob of the device or its display |
+| Device | WiFi, both cores, output guard; why the device started and what switched it off before. **Restart** and **Reset settings** want a second click. Reset leaves WiFi, battery and the stored sounds as they are |
+
+The table in the next chapter says what each setting does. The [hidden parameters](./parameter-tuning.md#hidden-parameters) of the effects are only in the CLI.
+
+### 6. CLI tab
 
 Everything can also be done with commands. `help` lists them, `help eq1` shows the parameters of a block and their ranges.
 
@@ -161,6 +187,7 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `get bassenh1.adv`, `set bassenh1.adv.gate -100` | [hidden parameters](./parameter-tuning.md#hidden-parameters) of an effect, which no panel shows. `set bassenh1.adv factory` puts them back |
 | `sys` | show the system settings |
 | `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off, for Bluetooth and for the source |
+| `crash` | what the device recorded when its firmware crashed: the task, the reason and the addresses. `crash forget` erases it |
 | `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
 | `log on`, `prof on` | show the log and the CPU profile of the device |
 
@@ -177,15 +204,18 @@ System settings are applied and stored at once:
 | `sys.power_on_ms` | how long to hold the power button to switch on, 0 to 10000. 0 = at once |
 | `sys.power_off_ms` | how long to hold it to switch off, 1000 to 20000 |
 | `sys.auto_off_min` | switch off after so many minutes without a clock or with an input quieter than `sys.mute_db`, up to 1440. 0 = never |
-| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db`, `sys.source_db` | level of the [sounds](#sounds), -60 to 0 dB |
+| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db`, `sys.pairing_db`, `sys.source_db` | level of the [sounds](#sounds), -60 to 0 dB |
+| `sys.pairing_s` | seconds between two [sounds while no Bluetooth device is connected](#bluetooth-sounds), up to 300. 0 = only once |
 | `sys.bt_query`, `sys.bt_connected` | how the Bluetooth module is asked for the connected device, see [Sounds for Bluetooth](#bluetooth-sounds) |
 | `sys.source` | what is heard: `bt`, `aux` or `mix`. Only with a [second input](#aux-in) |
 | `sys.enc_turn` ... `sys.enc_long`, `sys.at1` ... `sys.at3`, `sys.bt_vol_up`, `sys.bt_vol_down`, `sys.tone_db` | the [encoder](#encoder) of a device without a display |
+| `sys.bass_min`, `sys.bass_max`, `sys.mid_min`, `sys.mid_max`, `sys.treble_min`, `sys.treble_max` | how far bass, mid and treble go with a knob of the device or its display: lowest -24 to 0, highest 0 to 24 dB, at first ±16 |
+| `sys.step_volume`, `sys.step_tone`, `sys.step_sub` | one step of the encoder in dB, 0.1 to 6. At first 2, 1 and 1 |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | battery: cells in series, capacity, shunt of the INA226. Only there when the device has one |
 
 `sys defaults` sets them back, except WiFi and battery. `reboot` restarts the device.
 
-### 6. WiFi
+### 7. WiFi
 
 WiFi needs a firmware without `ONLY_SERIAL`. It is off until you turn it on with `wifi on`.
 
@@ -195,7 +225,7 @@ WiFi needs a firmware without `ONLY_SERIAL`. It is off until you turn it on with
 
 Name and password of its own network can be changed on the same page. Anyone in the network can control the device, there is no login.
 
-### 7. Buttons, light and display
+### 8. Buttons, light and display
 
 These depend on the board, see [pin_config.h](../include/pin_config.h).
 
@@ -204,7 +234,7 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 `sys` also shows why the device started (`sys.last_reset`), what switched it off before that (`sys.last_off`) and how long after the start the first input clock came (`sys.first_clock`).
 
 <a name="sounds"></a>
-**Sounds for switching on and off** (ESP32-S3 with 16 MB flash). In the CLI tab:
+**Sounds for switching on and off** (ESP32-S3 with 16 MB flash). In the System tab under **Sounds**, or in the CLI tab:
 
 | Command | Does |
 |---|---|
@@ -231,21 +261,24 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 - `mix` has no sound, and there is none while the drawing has no AUX IN.
 
 <a name="bluetooth-sounds"></a>
-**Sounds for Bluetooth** (ESP32-S3 with 16 MB flash, and a module that takes AT commands): one for a device that connects, one for a device that disconnects.
+**Sounds for Bluetooth** (ESP32-S3 with 16 MB flash, and a module that takes AT commands): one for a device that connects, one for a device that disconnects, one that repeats while the device waits for a phone.
 
 | Command | Does |
 |---|---|
-| `sound connect load`, `sound disconnect load` | store the first 5 seconds of a file. `play` and `remove` as above |
-| `set sys.connect_db -20`, `set sys.disconnect_db -20` | level, -10 dB at first |
+| `sound connect load`, `sound disconnect load`, `sound pairing load` | store the first 5 seconds of a file. `play` and `remove` as above |
+| `set sys.connect_db -20`, `set sys.disconnect_db -20`, `set sys.pairing_db -20` | level, -10 dB at first |
+| `set sys.pairing_s 10` | seconds from the end of the sound for waiting to its next start, up to 300. 0 = only once |
 | `set sys.bt_query AT+GRBN` | the command that asks for the connected device |
 | `set sys.bt_connected +REMOTE_NAME` | the text that its answer has when a device is connected |
 | `sys` | `sys.bt_device` shows what the module answered last |
 
 The module does not say by itself that a device came or went, so the ESP32 asks it. Each firmware of a module has commands of its own: try yours with `atcmd <command>`, once with a device and once without, and take a text that only comes with a device. Both texts can have up to 48 characters.
 
-- It asks once per second while no device is connected. While one is, it asks only when the input has been quieter than `sys.mute_db` for a second, so never during music. Nothing is asked while neither of the two sounds is stored.
+- It asks once per second while no device is connected. While one is, it asks only when the input has been quieter than `sys.mute_db` for a second, so never during music. Nothing is asked while none of the three sounds is stored.
 - A device that goes away is noticed after two answers without it. No answer at all changes nothing.
 - A second device that connects while the first one is still there has no sound.
+- The sound for waiting starts about 3 seconds after the last device is gone, only while Bluetooth is the source. The music is 20 dB lower under it. It ends at once when a device connects, and after 3 minutes without one. Picking Bluetooth as the source again starts it again.
+- The module only says that no device is connected, not whether a phone can find it now.
 - If connecting changes the sample rate, the sound that was cut off is played again from its start.
 - A device that is connected already after `reboot` has no sound, after switching on it has one.
 - For 3 seconds after an `atcmd` the device does not ask, so that you see the whole answer.
@@ -260,10 +293,30 @@ The module does not say by itself that a device came or went, so the ESP32 asks 
 | turning red | load above 85 % |
 | flashing red | almost no memory left |
 
-**Display and encoder** (ESP32-S3, `USING_DISPLAY`): volume, bass, mid and treble, buttons for the Bluetooth module, brightness and WiFi, presets and a menu of effects. That menu shows the built-in blocks of the drawing in the order they run, with their switches and settings. Blocks you added are not in it, and the drawing itself can only be changed in the app.
+<a name="display"></a>
+**Display** (ESP32-S3, `USING_DISPLAY`, see [Wiring](./getting-started.md#display-wiring)), with an encoder, a touch panel or both:
+
+![Pages of the display](./images/display.png)
+
+| | Encoder | Finger |
+|---|---|---|
+| volume | turn on the first page | drag up or down |
+| bass, mid, treble | click until the one you want is amber, then turn. After 8 s it is the volume again | drag the point on the curve |
+| open the menu | hold | the button with three lines |
+| choose, open, switch on or off | turn, then click | tap |
+| change a value | click, turn, click. Turned fast it goes further | tap the line, then − and +, or hold them |
+| back | hold | tap the title |
+
+- First page: the curve is the tone, as high as the volume is. The filled part follows the music. Where the curve is red, volume and tone together go above 0 dB.
+- The curve, the box around the chosen line and the list glide to their new place. The sound and the numbers change at once, and you can turn on without waiting.
+- **Effects** lists every block that runs, added ones and mixers too, in the order of the drawing and with their names. What only the sub needs is violet. Compressors and limiters show their curve, the level that comes in and how much they reduce it.
+- Hidden parameters and the drawing itself can only be changed in the app.
+- **Presets** loads one, or stores the settings with **Save**. Volume and tone are not part of a preset.
+- **Settings**: brightness, WiFi, battery and what the device says about itself. The WiFi page has a QR code: for the access point of the device it connects a phone, in your own network it opens the control app.
+- The steps of the encoder and the ranges of the tone are in the System tab under **Tone controls**.
 
 <a name="encoder"></a>
-**Encoder without a display** (`USING_ENCODER`, see [Wiring](./getting-started.md#encoder-and-potentiometers)). Every gesture has an action that you can change in the CLI:
+**Encoder without a display** (`USING_ENCODER`, see [Wiring](./getting-started.md#encoder-and-potentiometers)). Every gesture has an action that you can change in the System tab or in the CLI:
 
 | Gesture | Setting | At first |
 |---|---|---|
@@ -275,7 +328,7 @@ The module does not say by itself that a device came or went, so the ESP32 asks 
 
 | Action | What it does |
 |---|---|
-| `volume`, `bass`, `mid`, `treble`, `sub` | only for turning: volume 2 dB per step, the others 1 dB |
+| `volume`, `bass`, `mid`, `treble`, `sub` | only for turning. One step is `sys.step_volume`, `sys.step_tone` or `sys.step_sub` |
 | `bt_volume` | only for turning: the volume of the Bluetooth module, one AT command per step: `sys.bt_vol_up` or `sys.bt_vol_down` |
 | `volume_both` | only for turning: `volume` and `bt_volume` together |
 | `tone` | the knob changes bass, then mid, treble and then what `sys.enc_turn` says again, one further with each click. After 8 s without a turn it is back there, too |
@@ -291,7 +344,7 @@ Example: `set sys enc_click1=at1 enc_hold=tone`. An action that the firmware can
 - Volume, tone and sub level belong to the device: they stay when the preset changes, and are stored 3 s after the last turn. If you set the gain of Sub Gain in the app, that of the presets counts again.
 - Each click for `tone` answers with a short tone: low for bass, middle for mid, high for treble, two for back again. The music is 20 dB lower meanwhile. `sys.tone_db` is their level, -10 dB at first, -60 switches them off.
 - With a double or triple click in use, a single click takes 0.3 s to act. `set sys enc_click2=none enc_click3=none` makes it immediate.
-- With **tone potentiometers** (`USING_TONE_POTS`) bass, mid and treble are where the potentiometers stand, and the middle is 0 dB. The encoder then has no tone, and one click mutes.
+- With **tone potentiometers** (`USING_TONE_POTS`) bass, mid and treble are where the potentiometers stand: the middle is 0 dB, the ends are `sys.bass_min` and `sys.bass_max`, and so on. The encoder then has no tone, and one click mutes.
 
 The status light answers (ESP32-S3):
 
@@ -304,7 +357,7 @@ The status light answers (ESP32-S3):
 | steady red | muted |
 | two red flashes | not possible, for example no other preset saved |
 
-### 8. If something is wrong
+### 9. If something is wrong
 
 | Problem | Try |
 |---|---|
@@ -313,6 +366,8 @@ The status light answers (ESP32-S3):
 | no sub | switch of Sub Gain, drawing applied, way to **OUT SUB** complete |
 | distorted when loud | lower Pre Gain or Post Gain, or add a Limiter between Post Gain and OUT |
 | clicks or gaps | load of the cores near 100 %? Switch off or remove effects. The largest ones are shown by `graph` |
+| the device restarts by itself | `sys.last_reset` in `sys` says why. After a crash, `crash` shows the record; keep it with the `firmware.elf` of that build, which turns the addresses into lines of the source |
+| "The device does not answer" | the connection is there, but nothing comes back. After 15 seconds the app gives it up. Pull the USB cable out and in, or restart the device |
 | settings gone after a restart | press **SAVE** |
 | no sound after a file was interrupted | connect again, the app switches the outputs back on. If it was closed meanwhile, switch off **Mute** in Post Gain and Sub Gain |
 
@@ -346,6 +401,9 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 |---|---|
 | thêm khối | kéo từ cột **Add block** vào hình. Thả lên một dây thì khối chen vào đường tín hiệu đó. Trên điện thoại: chạm vào khối, rồi chạm vào dây hoặc chỗ trống |
 | nối dây | kéo từ ngõ ra (cam) đến ngõ vào (xanh dương), hoặc bấm một đầu rồi bấm khối kia |
+| tự đi một dây | bấm vào dây, rồi kéo một đoạn của nó. Trên điện thoại: chạm vào dây trước, rồi kéo |
+| vẽ dây mới theo từng góc | bấm vào ngõ ra, bấm các góc ở chỗ trống, rồi bấm khối đích. **Cancel** hoặc Esc để thôi |
+| để app tự đi lại một dây | bấm đúp vào dây, hoặc chọn dây rồi bấm **Auto wire** |
 | đổi chỗ ngõ vào và ngõ ra của khối, chọn cạnh cho ngõ ra của Mixer | giữ một đầu nối nửa giây |
 | xoá khối hoặc dây | bấm chọn, rồi **Delete** hoặc phím Delete |
 | đặt tên riêng cho khối | bấm đúp vào khối, hoặc nhấn F2, rồi gõ vào ô **Name** trên đầu bảng chỉnh. Tối đa 32 chữ, có dấu thì ít hơn |
@@ -359,11 +417,15 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 
 Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng khối Gain bật sẵn.
 
+**Dây tự đi** giữ nguyên đường khi bạn di chuyển khối, chỉ hai đầu dây chạy theo. Di chuyển cả hai khối ở hai đầu cùng lúc thì đường đi theo luôn. Nếu đường đó không còn hợp, ví dụ vì khối đã bị đổi chiều, app tự đi dây đó. Dây tự đi cũng có thể chạy phía sau khối khác. Đường đi thuộc về hình vẽ: **Apply** gửi nó đến thiết bị, preset và file đều lưu. Preset có dây như vậy thì firmware cũ hơn không đọc được. **Arrange** và **Factory** đi lại toàn bộ dây.
+
+Các khối trượt đến chỗ mới sau Undo, Redo và Arrange, và khối nào vừa đổi thì sáng lên sau **Apply**. Nếu hệ điều hành đang đặt giảm chuyển động thì mọi thứ đổi ngay lập tức.
+
 **Đường ra sub** có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass hoặc một Crossover trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
 
 Ngõ ra sub có hai kênh. Sơ đồ xuất xưởng có khối **Mono** trên đường này nên cả hai kênh đều là (L+R)/2. Xoá khối đó thì ngõ ra sub thành stereo: trái ra một kênh của DAC thứ hai, phải ra kênh kia. ESP32 đời cũ chỉ có một kênh ở đây và tự trộn thành mono.
 
-**Mixer** cộng các tín hiệu lại, để một phần nhạc đi theo đường khác, ví dụ một nhánh nén mạnh chạy song song với tín hiệu gốc. Đặt Mixer vào một dây rồi kéo thêm dây đến nó, tối đa bốn dây. Bảng chỉnh có công tắc, gain và đảo pha cho từng ngõ vào, ngõ mới để sẵn -6 dB. Ngõ nào đã có trên thiết bị thì chỉnh là nghe thấy ngay, ngõ mới vẽ thì phải bấm **Apply**. ESP32 đời cũ không chạy được Mixer.
+**Mixer** cộng các tín hiệu lại, để một phần nhạc đi theo đường khác, ví dụ một nhánh nén mạnh chạy song song với tín hiệu gốc. Đặt Mixer vào một dây rồi kéo thêm dây đến nó, tối đa bốn dây. Bảng chỉnh có công tắc, gain, đảo pha và [Sync delay](./parameter-tuning.md#mixer) cho từng ngõ vào, ngõ mới để sẵn -6 dB. Ngõ nào đã có trên thiết bị thì chỉnh là nghe thấy ngay, ngõ mới vẽ thì phải bấm **Apply**. ESP32 đời cũ không chạy được Mixer.
 
 <a name="khoi-aux-in"></a>
 **AUX IN** là [ngõ vào thứ hai](./getting-started.md#ngo-vao-thu-hai), chỉ có trong danh sách khi firmware hỗ trợ. Để nghe cả hai ngõ vào:
@@ -434,7 +496,7 @@ Có 5 preset, lưu trong thiết bị. Mỗi preset gồm sơ đồ và thông s
 - Bấm **1** đến **5** để nạp. Những thay đổi chưa lưu sẽ mất.
 - **SAVE** lưu vào preset đang dùng. Bấm chuột phải vào một số để lưu vào số đó.
 - Khởi động lại thì thiết bị nạp preset dùng lần cuối.
-- Khi tần số lấy mẫu đổi, preset được nạp lại, vì vậy hãy lưu trước khi chuyển nguồn sang tần số khác.
+- Đổi tần số lấy mẫu thì mọi thông số còn nguyên, kể cả phần chưa lưu.
 - Hình vẽ chưa bấm Apply thì không được lưu.
 
 MM Gain, mute, các cài đặt `sys` và cài đặt WiFi không nằm trong preset.
@@ -449,9 +511,28 @@ MM Gain, mute, các cài đặt `sys` và cài đặt WiFi không nằm trong pr
 - File của thiết bị có ngõ ra sub không dùng được cho thiết bị không có, và ngược lại.
 - File là văn bản (JSON) nên sửa tay được. Giá trị ngoài phạm vi sẽ bị giới hạn lại, và app liệt kê những gì đã đổi hoặc bỏ qua.
 
-### 5. Tab CLI
+### 5. Tab System
 
-Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `help eq1` cho biết tham số của khối và phạm vi. Các lệnh thường dùng nằm trong [bảng ở phần tiếng Anh](#5-cli-tab).
+![Tab System](./images/system.png)
+
+Tab này chứa những cài đặt của thiết bị, không thuộc preset nào. Tab chỉ hiện những gì thiết bị của bạn có. Mỗi thay đổi được lưu ngay vào thiết bị, dòng trạng thái ở dưới sẽ báo. Cài đặt bị đổi ở chỗ khác, trong CLI hay bằng núm xoay, cũng tự cập nhật ở đây.
+
+| Nhóm | Nội dung |
+|---|---|
+| Input | chọn [nguồn](#khoi-aux-in), mức tín hiệu của từng ngõ vào, và ngưỡng **Quiet below** trên cùng thang đo: phần bên trái nút trượt được coi là im lặng, dùng cho mute, tự tắt nguồn và [âm Bluetooth](#am-bluetooth) |
+| Mute | khi nào dùng ngõ mute và giữ bao lâu. **Output** cho biết lúc này đang mute hay không |
+| Power button, Battery | giữ nút bao lâu, bao lâu không có nhạc thì tự tắt; số cell, dung lượng và điện trở shunt |
+| Sounds | **Load** chọn file âm thanh và lưu 5 giây đầu, sau đó dùng được **Play** và **Remove**. Xem [Âm bật và âm tắt](#am-bat-tat) |
+| Bluetooth | cách hỏi module xem thiết bị nào đang kết nối, và module đã trả lời gì |
+| Encoder | mỗi [thao tác](#num-xoay) làm việc gì, mỗi nấc bao nhiêu dB, các lệnh AT gửi được |
+| Tone controls | giới hạn của bass, mid, treble khi chỉnh bằng núm trên thiết bị hoặc màn hình |
+| Device | WiFi, hai nhân, bảo vệ ngõ ra; vì sao thiết bị khởi động và trước đó cái gì đã tắt nó. **Restart** và **Reset settings** phải bấm hai lần. Reset không động đến WiFi, pin và các âm đã lưu |
+
+Bảng ở mục sau cho biết từng cài đặt có tác dụng gì. [Thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng chỉ có trong CLI.
+
+### 6. Tab CLI
+
+Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `help eq1` cho biết tham số của khối và phạm vi. Các lệnh thường dùng nằm trong [bảng ở phần tiếng Anh](#6-cli-tab).
 
 - `graph add`, `graph connect`... chỉ là bản nháp, phải có `graph apply`.
 - `graph add mix before drc` rồi `graph connect comp mix1` để trộn thêm tín hiệu sau Compander, `set mix1.in2 gain=-3` chỉnh ngõ vào thứ hai, `graph add comp before mix1.in2` đặt thêm khối vào nhánh đó.
@@ -460,6 +541,7 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng.
 - `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat), `sound connect load` nạp [âm Bluetooth](#am-bluetooth), `sound source_aux load` nạp [âm đổi nguồn](#am-doi-nguon).
+- `crash` cho biết thiết bị đã ghi lại gì khi firmware bị crash: task, lý do và các địa chỉ. `crash forget` xoá bản ghi đó.
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
 - `log on` hiện log của thiết bị, `prof on` hiện thêm số đo CPU.
 
@@ -476,15 +558,18 @@ Các cài đặt hệ thống có tác dụng và được lưu ngay:
 | `sys.power_on_ms` | giữ nút nguồn bao lâu để bật, 0 đến 10000. 0 = bật ngay |
 | `sys.power_off_ms` | giữ nút nguồn bao lâu để tắt, 1000 đến 20000 |
 | `sys.auto_off_min` | tự tắt sau bao nhiêu phút mất clock hoặc tín hiệu nhỏ hơn `sys.mute_db`, tối đa 1440. 0 = không tự tắt |
-| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db`, `sys.source_db` | âm lượng của [âm bật, âm tắt](#am-bat-tat), [âm Bluetooth](#am-bluetooth) và [âm đổi nguồn](#am-doi-nguon), -60 đến 0 dB |
+| `sys.startup_db`, `sys.shutdown_db`, `sys.connect_db`, `sys.disconnect_db`, `sys.pairing_db`, `sys.source_db` | âm lượng của [âm bật, âm tắt](#am-bat-tat), [âm Bluetooth](#am-bluetooth) và [âm đổi nguồn](#am-doi-nguon), -60 đến 0 dB |
+| `sys.pairing_s` | số giây giữa hai lần phát [âm chờ kết nối](#am-bluetooth), tối đa 300. 0 = chỉ phát một lần |
 | `sys.bt_query`, `sys.bt_connected` | cách hỏi module Bluetooth xem có thiết bị nào đang kết nối, xem [Âm Bluetooth](#am-bluetooth) |
 | `sys.source` | nghe nguồn nào: `bt`, `aux` hoặc `mix`. Chỉ có khi firmware có [ngõ vào thứ hai](#khoi-aux-in) |
 | `sys.enc_turn` ... `sys.enc_long`, `sys.at1` ... `sys.at3`, `sys.bt_vol_up`, `sys.bt_vol_down`, `sys.tone_db` | [núm xoay](#num-xoay) của thiết bị không có màn hình |
+| `sys.bass_min`, `sys.bass_max`, `sys.mid_min`, `sys.mid_max`, `sys.treble_min`, `sys.treble_max` | giới hạn của bass, mid, treble khi chỉnh bằng núm trên thiết bị hoặc màn hình: thấp nhất -24 đến 0, cao nhất 0 đến 24 dB, ban đầu ±16 |
+| `sys.step_volume`, `sys.step_tone`, `sys.step_sub` | mỗi nấc của núm xoay là bao nhiêu dB, 0.1 đến 6. Ban đầu là 2, 1 và 1 |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | pin: số cell nối tiếp, dung lượng, điện trở shunt của INA226. Chỉ có khi thiết bị gắn INA226 |
 
 `sys defaults` đưa về mặc định, trừ WiFi và pin. `reboot` khởi động lại thiết bị.
 
-### 6. WiFi
+### 7. WiFi
 
 Cần firmware không có `ONLY_SERIAL`. WiFi tắt cho đến khi bật bằng `wifi on`.
 
@@ -494,7 +579,7 @@ Cần firmware không có `ONLY_SERIAL`. WiFi tắt cho đến khi bật bằng 
 
 Tên và mật khẩu của mạng do thiết bị phát đổi được ở cùng trang này. Ai ở trong mạng cũng điều khiển được thiết bị, không có đăng nhập.
 
-### 7. Nút, đèn và màn hình
+### 8. Nút, đèn và màn hình
 
 Tuỳ board, xem [pin_config.h](../include/pin_config.h).
 
@@ -503,7 +588,7 @@ Tuỳ board, xem [pin_config.h](../include/pin_config.h).
 Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_reset`), trước đó cái gì đã tắt nó (`sys.last_off`) và clock ngõ vào đầu tiên đến sau khi khởi động bao lâu (`sys.first_clock`).
 
 <a name="am-bat-tat"></a>
-**Âm bật và âm tắt** (ESP32-S3 có flash 16 MB). Trong tab CLI:
+**Âm bật và âm tắt** (ESP32-S3 có flash 16 MB). Trong tab System, nhóm **Sounds**, hoặc trong tab CLI:
 
 | Lệnh | Tác dụng |
 |---|---|
@@ -530,21 +615,24 @@ Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_res
 - `mix` không có âm, và khi hình vẽ không có AUX IN thì cũng không có.
 
 <a name="am-bluetooth"></a>
-**Âm Bluetooth** (ESP32-S3 có flash 16 MB, và module nhận lệnh AT): một âm khi có thiết bị kết nối, một âm khi thiết bị ngắt kết nối.
+**Âm Bluetooth** (ESP32-S3 có flash 16 MB, và module nhận lệnh AT): một âm khi có thiết bị kết nối, một âm khi thiết bị ngắt kết nối, một âm lặp lại trong lúc chờ điện thoại kết nối.
 
 | Lệnh | Tác dụng |
 |---|---|
-| `sound connect load`, `sound disconnect load` | lưu 5 giây đầu của file. `play` và `remove` như trên |
-| `set sys.connect_db -20`, `set sys.disconnect_db -20` | âm lượng, ban đầu là -10 dB |
+| `sound connect load`, `sound disconnect load`, `sound pairing load` | lưu 5 giây đầu của file. `play` và `remove` như trên |
+| `set sys.connect_db -20`, `set sys.disconnect_db -20`, `set sys.pairing_db -20` | âm lượng, ban đầu là -10 dB |
+| `set sys.pairing_s 10` | số giây từ lúc hết âm chờ kết nối tới lần phát sau, tối đa 300. 0 = chỉ phát một lần |
 | `set sys.bt_query AT+GRBN` | lệnh dùng để hỏi thiết bị đang kết nối |
 | `set sys.bt_connected +REMOTE_NAME` | đoạn chữ có trong câu trả lời khi có thiết bị kết nối |
 | `sys` | `sys.bt_device` cho biết module trả lời gì lần gần nhất |
 
 Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 phải hỏi. Mỗi firmware của module có lệnh riêng: thử lệnh của bạn bằng `atcmd <lệnh>`, một lần khi có thiết bị và một lần khi không có, rồi lấy đoạn chữ chỉ xuất hiện khi có thiết bị. Mỗi đoạn dài tối đa 48 ký tự.
 
-- Khi chưa có thiết bị nào, mỗi giây hỏi một lần. Khi đã có, chỉ hỏi lúc tín hiệu nhỏ hơn `sys.mute_db` được một giây, nên không bao giờ hỏi trong lúc phát nhạc. Nếu chưa nạp âm nào trong hai âm này thì không hỏi.
+- Khi chưa có thiết bị nào, mỗi giây hỏi một lần. Khi đã có, chỉ hỏi lúc tín hiệu nhỏ hơn `sys.mute_db` được một giây, nên không bao giờ hỏi trong lúc phát nhạc. Nếu chưa nạp âm nào trong ba âm này thì không hỏi.
 - Thiết bị được coi là đã ngắt sau hai lần trả lời liên tiếp không có thiết bị. Không trả lời thì không thay đổi gì.
 - Thiết bị thứ hai kết nối trong lúc thiết bị thứ nhất vẫn còn thì không có âm.
+- Âm chờ kết nối phát sau khi không còn thiết bị nào khoảng 3 giây, chỉ khi nguồn đang chọn là Bluetooth. Nhạc nhỏ đi 20 dB trong lúc âm phát. Âm dừng ngay khi có thiết bị kết nối, hoặc sau 3 phút không có ai. Chọn lại nguồn Bluetooth thì âm phát lại.
+- Module chỉ cho biết là không có thiết bị nào kết nối, không cho biết lúc này điện thoại có tìm thấy nó hay không.
 - Nếu lúc kết nối bị đổi tần số lấy mẫu, âm bị ngắt giữa chừng sẽ được phát lại từ đầu.
 - Thiết bị đã kết nối sẵn thì không có âm sau `reboot`, nhưng có âm sau khi bật máy.
 - Trong 3 giây sau một lệnh `atcmd` thì không hỏi, để bạn thấy trọn câu trả lời.
@@ -559,10 +647,28 @@ Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 
 | ngả sang đỏ | tải trên 85 % |
 | nháy đỏ | gần hết bộ nhớ |
 
-**Màn hình và núm xoay** (ESP32-S3, `USING_DISPLAY`): âm lượng, bass, mid, treble, các nút cho module Bluetooth, độ sáng và WiFi, preset và danh sách hiệu ứng. Danh sách này gồm các khối có sẵn đang nằm trong hình vẽ, theo thứ tự chạy, kèm công tắc và thông số. Khối bạn thêm vào không có ở đây, và hình vẽ chỉ sửa được trong app.
+<a name="man-hinh"></a>
+**Màn hình** (ESP32-S3, `USING_DISPLAY`, cách nối dây ở [Nối dây](./getting-started.md#noi-man-hinh)), dùng với núm xoay, cảm ứng hoặc cả hai. Ảnh các trang: [phần tiếng Anh](#display).
+
+| | Núm xoay | Ngón tay |
+|---|---|---|
+| âm lượng | vặn ở trang đầu | kéo lên hoặc xuống |
+| bass, mid, treble | nhấn tới khi dải cần chỉnh có màu cam rồi vặn. Sau 8 giây sẽ về lại âm lượng | kéo điểm trên đường cong |
+| mở menu | giữ | nút ba gạch |
+| chọn, mở, bật tắt | vặn rồi nhấn | chạm |
+| đổi một giá trị | nhấn, vặn, nhấn. Vặn nhanh thì nhảy xa hơn | chạm vào dòng, rồi chạm hoặc giữ − và + |
+| quay lại | giữ | chạm vào tiêu đề |
+
+- Trang đầu: đường cong là bass, mid, treble, cao thấp theo âm lượng. Phần tô màu chạy theo nhạc. Đoạn màu đỏ là chỗ âm lượng cộng với tone vượt 0 dB.
+- Đường cong, khung quanh dòng đang chọn và danh sách trượt đến chỗ mới. Âm thanh và con số thì đổi ngay, và cứ vặn tiếp mà không cần chờ.
+- **Effects** gồm mọi khối đang chạy, cả khối bạn thêm và mixer, theo thứ tự trong hình vẽ và đúng tên bạn đặt. Khối chỉ dùng cho sub có màu tím. Trang của compressor và limiter có đường cong, mức đang vào và mức đang giảm.
+- Thông số ẩn và hình vẽ chỉ sửa được trong app.
+- **Presets** nạp preset, hoặc lưu bằng **Save**. Âm lượng và tone không nằm trong preset.
+- **Settings**: độ sáng, WiFi, pin và thông tin của thiết bị. Trang WiFi có mã QR: khi thiết bị tự phát WiFi thì quét để kết nối, khi thiết bị ở trong mạng nhà bạn thì quét để mở app.
+- Bậc của núm xoay và giới hạn của tone chỉnh trong tab System, mục **Tone controls**.
 
 <a name="num-xoay"></a>
-**Núm xoay không cần màn hình** (`USING_ENCODER`, cách nối dây ở [Nối dây](./getting-started.md#num-xoay-va-chiet-ap)). Mỗi thao tác được gán một việc, đổi được trong CLI:
+**Núm xoay không cần màn hình** (`USING_ENCODER`, cách nối dây ở [Nối dây](./getting-started.md#num-xoay-va-chiet-ap)). Mỗi thao tác được gán một việc, đổi được trong tab System hoặc trong CLI:
 
 | Thao tác | Cài đặt | Ban đầu |
 |---|---|---|
@@ -574,7 +680,7 @@ Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 
 
 | Việc | Tác dụng |
 |---|---|
-| `volume`, `bass`, `mid`, `treble`, `sub` | chỉ gán được cho thao tác vặn: âm lượng mỗi nấc 2 dB, các mục còn lại 1 dB |
+| `volume`, `bass`, `mid`, `treble`, `sub` | chỉ gán được cho thao tác vặn. Mỗi nấc là `sys.step_volume`, `sys.step_tone` hoặc `sys.step_sub` |
 | `bt_volume` | chỉ gán được cho thao tác vặn: âm lượng của module Bluetooth, mỗi nấc gửi một lệnh AT: `sys.bt_vol_up` hoặc `sys.bt_vol_down` |
 | `volume_both` | chỉ gán được cho thao tác vặn: `volume` và `bt_volume` cùng lúc |
 | `tone` | mỗi lần nhấn, núm chuyển sang chỉnh bass, mid, treble rồi về lại việc đặt ở `sys.enc_turn`. Không vặn trong 8 giây thì cũng tự về |
@@ -590,7 +696,7 @@ Ví dụ: `set sys enc_click1=at1 enc_hold=tone`. Việc nào firmware không l�
 - Âm lượng, bass, mid, treble và mức sub thuộc về thiết bị: đổi preset vẫn giữ nguyên, và được lưu 3 giây sau lần vặn cuối. Nếu chỉnh gain của Sub Gain trong app thì mức sub lại theo preset.
 - Mỗi lần nhấn để đổi `tone` có một tiếng ngắn báo lại: trầm là bass, vừa là mid, cao là treble, hai tiếng là đã về lại như cũ. Trong lúc đó nhạc nhỏ đi 20 dB. `sys.tone_db` là âm lượng của các tiếng này, ban đầu -10 dB, đặt -60 là tắt.
 - Khi có dùng nhấn 2 hoặc 3 lần, nhấn 1 lần phải chờ 0.3 giây mới có tác dụng. `set sys enc_click2=none enc_click3=none` thì có tác dụng ngay.
-- Có **chiết áp bass, mid, treble** (`USING_TONE_POTS`) thì ba mức này theo vị trí chiết áp, chính giữa là 0 dB. Khi đó núm xoay không chỉnh âm sắc nữa, và nhấn 1 lần là mute.
+- Có **chiết áp bass, mid, treble** (`USING_TONE_POTS`) thì ba mức này theo vị trí chiết áp: chính giữa là 0 dB, hai đầu là `sys.bass_min` và `sys.bass_max`, mid và treble cũng vậy. Khi đó núm xoay không chỉnh âm sắc nữa, và nhấn 1 lần là mute.
 
 Đèn trạng thái báo lại (ESP32-S3):
 
@@ -603,7 +709,7 @@ Ví dụ: `set sys enc_click1=at1 enc_hold=tone`. Việc nào firmware không l�
 | sáng đỏ | đang mute |
 | nháy đỏ hai lần | không làm được, ví dụ chưa lưu preset nào khác |
 
-### 8. Khi có vấn đề
+### 9. Khi có vấn đề
 
 | Vấn đề | Thử |
 |---|---|
@@ -612,5 +718,7 @@ Ví dụ: `set sys enc_click1=at1 enc_hold=tone`. Việc nào firmware không l�
 | sub không có tiếng | công tắc của Sub Gain, đã bấm Apply chưa, đường đến **OUT SUB** có liền không |
 | méo khi mở lớn | giảm Pre Gain hoặc Post Gain, hoặc thêm Limiter vào giữa Post Gain và OUT |
 | tiếng lách tách hoặc bị ngắt | tải của nhân có gần 100 % không? Tắt hoặc bỏ bớt hiệu ứng, lệnh `graph` cho biết khối nào nặng nhất |
+| thiết bị tự khởi động lại | `sys.last_reset` trong lệnh `sys` cho biết vì sao. Nếu là crash thì lệnh `crash` hiện bản ghi; hãy giữ nó cùng file `firmware.elf` của đúng bản build đó để đổi các địa chỉ ra dòng code |
+| "The device does not answer" | cổng vẫn mở nhưng thiết bị không trả lời. Sau 15 giây app sẽ bỏ kết nối. Rút cáp USB rồi cắm lại, hoặc khởi động lại thiết bị |
 | mất thông số sau khi khởi động lại | bấm **SAVE** |
 | mất tiếng sau khi việc áp dụng file bị ngắt giữa chừng | kết nối lại, app sẽ bật ngõ ra trở lại. Nếu lúc đó app đã bị đóng thì tắt **Mute** trong Post Gain và Sub Gain |

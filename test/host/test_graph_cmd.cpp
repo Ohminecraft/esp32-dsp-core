@@ -139,10 +139,10 @@ static void commands() {
     check(sendGraph(mix) && same(reported(), mix) && idle(), "mixer: taken over and reported");
     auto input = [&](uint8_t param, float v, uint8_t id = 0x90) { send(CMD_SET_PARAM, id, Bytes{ param } + f32({ v })); q.fence(); pc.flushResults(); return last() == Bytes{ 0 }; };
     const int n = mix.nWires - 1;                           // the direct wire into input 1
-    check(input(0x01, -9.5f) && input(0x11, 1) && input(0x20, 0), "mixer: gain of input 1, its polarity, input 0 off");
-    mix.wire[n].gainQ88 = -2432; mix.wire[n].flags = GRAPH_WIRE_INVERT; for (int i = 0; i < n; i++) if (mix.wire[i].dst == 0x90) mix.wire[i].flags = GRAPH_WIRE_OFF;
+    check(input(0x01, -9.5f) && input(0x11, 1) && input(0x20, 0) && input(0x31, 0), "mixer: gain of input 1, its polarity, that it does not wait, input 0 off");
+    mix.wire[n].gainQ88 = -2432; mix.wire[n].flags = GRAPH_WIRE_INVERT | GRAPH_WIRE_EARLY; for (int i = 0; i < n; i++) if (mix.wire[i].dst == 0x90) mix.wire[i].flags = GRAPH_WIRE_OFF;
     send(CMD_GET_GRAPH); check(same(reported(), mix) && !pl->graphBusy(), "mixer: the graph has them, the sound goes on");
-    check(!input(0x02, 0) && !input(0x01, 25) && !input(0x01, NAN) && !input(0x11, 2) && !input(0x31, 0) && !input(0x01, 0, 0x91) && !input(0, 0, 0x81), "mixer: free input, value out of range, no mixer");
+    check(!input(0x02, 0) && !input(0x01, 25) && !input(0x01, NAN) && !input(0x11, 2) && !input(0x31, 2) && !input(0x41, 0) && !input(0x01, 0, 0x91) && !input(0, 0, 0x81), "mixer: free input, value out of range, no mixer");
     send(CMD_SET_PARAM, 0x90, { 1, 0 }); q.fence(); pc.flushResults(); check(last() == Bytes{ 1 } && same(now(), mix), "mixer: nothing changed by those");
     sendGraph(factory); idle();
 

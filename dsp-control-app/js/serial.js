@@ -10,6 +10,8 @@ class SerialPortManager {
         this._errorCallback = null;
         this._disconnectCallback = null;
         this._SerialPort = null;
+        this.sendMs = 2000;
+        this.closeMs = 1500;
     }
 
     async _loadSerialPort() {
@@ -38,7 +40,7 @@ class SerialPortManager {
         }
 
         return new Promise((resolve, reject) => {
-            this._port = new this._SerialPort({
+            const port = this._port = new this._SerialPort({
                 path: portPath,
                 baudRate: baudRate,
                 dataBits: 8,
@@ -47,22 +49,23 @@ class SerialPortManager {
                 autoOpen: false
             });
 
-            this._port.open((err) => {
+            port.open((err) => {
                 if (err) {
                     reject(err.message);
                     return;
                 }
 
-                this._port.on('data', (data) => {
-                    if (this._dataCallback) this._dataCallback(data);
+                // A port that was given up may close much later: it must not speak for the one opened since
+                port.on('data', (data) => {
+                    if (this._port === port && this._dataCallback) this._dataCallback(data);
                 });
 
-                this._port.on('error', (err) => {
-                    if (this._errorCallback) this._errorCallback(err);
+                port.on('error', (err) => {
+                    if (this._port === port && this._errorCallback) this._errorCallback(err);
                 });
 
-                this._port.on('close', () => {
-                    if (this._disconnectCallback) this._disconnectCallback();
+                port.on('close', () => {
+                    if (this._port === port && this._disconnectCallback) this._disconnectCallback();
                 });
 
                 resolve(true);
@@ -71,23 +74,30 @@ class SerialPortManager {
     }
 
     async disconnect() {
-        if (this._port && this._port.isOpen) {
+        const port = this._port;
+        if (port && port.isOpen) {
             return new Promise((resolve) => {
-                this._port.close(() => resolve(true));
+                // Windows may hold the port until the device has read everything
+                const timer = setTimeout(() => { if (this._port === port) this._port = null; resolve(true); }, this.closeMs);
+                port.close(() => { clearTimeout(timer); resolve(true); });
             });
         }
         return true;
     }
 
+    /**
+     * Ends when the device has taken the bytes. A device that crashed keeps its USB port open but reads nothing, and
+     * Windows waits for it without a limit. No drain(): it does the same on one of the four threads all files of the app need.
+     */
     async send(buffer) {
-        if (!this._port || !this._port.isOpen) return false;
+        const port = this._port;
+        if (!port || !port.isOpen) return false;
         return new Promise((resolve, reject) => {
-            this._port.write(buffer, (err) => {
-                if (err) { reject(err.message); return; }
-                this._port.drain((err2) => {
-                    if (err2) reject(err2.message);
-                    else resolve(true);
-                });
+            const timer = setTimeout(() => reject(new Error(`The device at ${port.path} does not read from its port`)), this.sendMs);
+            port.write(buffer, (err) => {
+                clearTimeout(timer);
+                if (err) reject(err.message);
+                else resolve(true);
             });
         });
     }

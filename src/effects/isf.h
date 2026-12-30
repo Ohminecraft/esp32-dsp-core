@@ -59,7 +59,7 @@ struct ISFPreset {
 class IndexSelectableFilter : public DspModule {
     friend class PresetManager;
     friend class ParamController;
-    friend class Display;
+    friend struct MenuTable;
     friend struct BlockParams;
 
 public:

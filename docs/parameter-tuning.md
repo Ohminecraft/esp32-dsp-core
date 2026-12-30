@@ -43,9 +43,10 @@ Adds up to four signals (`mix1`, ...). Every connected input has:
 | On | `mix1.in2.enabled` | on / off | on |
 | Gain | `mix1.in2.gain` | -60 to 24 dB | -6 |
 | Phase invert | `mix1.in2.invert` | on / off | off |
+| Sync delay | `mix1.in2.sync` | on / off | on |
 
 - Two equal signals add up to 6 dB more. With -6 dB each, the sum is as loud as one of them.
-- Branches with different lookahead are kept in time by the device.
+- An effect with a lookahead puts its sound out later by that time. The device therefore delays the inputs that come earlier, so that all of them arrive together. With **Sync delay** off an input does not wait: it is heard earlier than the others, and two inputs with the same music then cancel out parts of the range (comb filter). That suits an input with a sound of its own, such as AUX IN.
 - Filters shift the phase. If one input went through an EQ, a DRC with several bands, or a bass effect and the other did not, parts of the range can cancel out, most around the frequency of the filter. The app warns about it. A Compander, an Exciter or a DRC with one band does not shift it.
 
 ### EQ
@@ -377,7 +378,7 @@ Các bảng ở phần tiếng Anh cho biết tên trên bảng chỉnh, tên tr
 
 - Cộng tối đa bốn tín hiệu, mỗi ngõ vào có bật/tắt, gain và đảo pha riêng.
 - Cộng hai tín hiệu giống nhau thì to thêm 6 dB. Ngõ mới để sẵn -6 dB nên tổng vẫn to bằng một tín hiệu.
-- Các nhánh khác lookahead được thiết bị tự giữ cho khớp thời gian.
+- Hiệu ứng có lookahead đưa tiếng ra trễ đúng bằng thời gian đó. Vì vậy thiết bị làm trễ các ngõ đến sớm hơn để mọi ngõ đến cùng lúc. Tắt **Sync delay** (`mix1.in2.sync`) thì ngõ đó không chờ: nó ra sớm hơn các ngõ kia, và nếu hai ngõ cùng một bài nhạc thì một phần dải tần sẽ triệt nhau (comb filter). Chỉ nên tắt cho ngõ có âm thanh riêng, ví dụ AUX IN.
 - Filter làm lệch pha. Một ngõ đã qua EQ, DRC nhiều dải hoặc hiệu ứng bass mà ngõ kia chưa qua thì có thể triệt tiêu một phần dải tần, rõ nhất quanh tần số của filter; app sẽ cảnh báo. Compander, Exciter và DRC một dải không làm lệch pha.
 
 ### [EQ](#eq)
@@ -513,7 +514,7 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 - `get bassenh1.adv` xem tất cả, `get bassenh1` chỉ hiện những thông số ẩn đã khác giá trị xuất xưởng.
 - `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
 - `set bassenh1.adv factory` trả cả khối về giá trị xuất xưởng, `set bassenh1.adv.gate factory` trả một thông số.
-- Ở giá trị xuất xưởng, hiệu ứng nghe y như trước. EQ, Left/Right EQ, ISF, DRC, Gain và Mixer không có thông số ẩn.
+- Ở giá trị xuất xưởng, hiệu ứng nghe y như trước. EQ, Left/Right EQ, DRC, DC Blocker, Limiter, Crossover, Delay, Gain và Mixer không có thông số ẩn.
 
 **Compander**
 

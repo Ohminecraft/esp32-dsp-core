@@ -8,7 +8,7 @@
  * Switching off: pin low, brownout reset off, then light sleep until the voltage is gone. With the brownout reset on, the falling
  * voltage would reset the chip, a reset gives the pin its pull-up back (GPIO39 of the ESP32-S3), that switches the transistor on
  * again, and so on. If the chip is reset all the same, begin() finds the mark in RTC memory and goes back to sleep.
- * If the voltage stays (USB), the button switches the device on again.
+ * If the voltage stays (USB), the button switches the device on again. Until then the USB port of the S3 is gone for a computer.
  *
  * After a full loss of power there is no mark and the pull-up is back: only a pull-down at the base of the transistor keeps it off.
  */

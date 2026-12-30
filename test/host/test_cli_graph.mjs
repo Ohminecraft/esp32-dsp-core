@@ -175,17 +175,18 @@ await run('graph factory');
 o = await run('graph add mix before drc', 'graph connect comp mix1', 'graph add eq before mix1.in2');
 check(has(o, 'main: in > [menu_gain] > [pre_eq] > pre_gain > comp > exciter > dynbass > dyneq > isf1 > eq1 > eq2 > lreq > mix1 > drc > [post_gain] > out', 'mix1.in2: comp > eq3 > mix1', 'levels: mix1.in1 -6 dB, mix1.in2 -6 dB', 'draft'), 'mixer: a parallel branch', o);
 o = await run('get mix1'); check(has(o, 'unknown group "mix1"'), 'mixer: on the device after apply only', o);
-o = await run('graph apply', 'get', 'get mix1'); check(has(o, 'ok', '# Mixer 1', 'mix1.in1  gain=-6 dB  invert=off  from lreq', 'mix1.in2  gain=-6 dB  invert=off  from eq3') && o.some(l => l.startsWith('groups:') && / mix1( |$)/.test(l)), 'mixer: applied', o);
+o = await run('graph apply', 'get', 'get mix1'); check(has(o, 'ok', '# Mixer 1', 'mix1.in1  gain=-6 dB  invert=off  sync=on  from lreq', 'mix1.in2  gain=-6 dB  invert=off  sync=on  from eq3') && o.some(l => l.startsWith('groups:') && / mix1( |$)/.test(l)), 'mixer: applied', o);
 o = await run('set mix1.in2 gain=-3.5 invert=on', 'set mix1.in1 off', 'get mix1', 'get mix1.in2.gain', 'graph');
 check(has(o, 'ok  mix1.in2.gain = -3.5 dB', 'ok  mix1.in2.invert = on', 'ok  mix1.in1.enabled = off', 'mix1.in1  off', 'mix1.in2.gain = -3.5 dB', 'levels: mix1.in1 off, mix1.in2 -3.5 dB inverted') && !has(o, 'draft'), 'mixer: inputs are set at once', o);
+o = await run('set mix1.in2 sync=off', 'get mix1.in2', 'graph', 'set mix1.in2.sync on', 'graph'); check(has(o, 'ok  mix1.in2.sync = off', 'mix1.in2  gain=-3.5 dB  invert=on  sync=off  from eq3', 'mix1.in2 -3.5 dB inverted without sync', 'ok  mix1.in2.sync = on') && !o.at(-1).includes('sync') && !has(o, 'draft'), 'mixer: an input that does not wait for the others', o);
 o = await run('graph add comp before drc', 'set mix1.in1 on', 'graph'); check(has(o, 'mix1 > comp2 > drc', 'levels: mix1.in1 -6 dB, mix1.in2 -3.5 dB inverted', 'draft:') && !has(o, 'dropped'), 'mixer: a draft stays when an input is set', o);
 o = await run('graph revert', 'set mix1.in3 gain=0', 'set mix1.in2 gain=30', 'set mix1.gain 3', 'set mix1.in2.freq 3', 'enable mix1', 'set mix1 on', 'get mix1.in4', 'get mix1.in7', 'set mix1.in1.gain.x 1', 'set mix1.filter svf');
 check(o.length >= 10 && has(o, 'nothing is connected to mix1.in3', 'outside -60..24 dB', 'unknown parameter mix1.gain', 'unknown parameter mix1.in2.freq') && !o.some(l => l.startsWith('ok') || l.includes('internal')), 'mixer: wrong lines are refused', o);
 await everyParameter('mix1', 'mixer');
 o = await run('graph cut lreq mix1.in1', 'graph connect isf1 mix1.in1', 'graph remove mix1', 'graph apply'); check(has(o, 'isf1 > drc', 'ok', 'not used: eq1, eq2, lreq, eq3'), 'mixer: removed, its first input goes on', o);
 await run('graph factory'); await run('graph add mix before drc', 'graph connect comp mix1', 'graph apply', 'get');
-check(cli.complete('set mix1.in2.').join() === 'mix1.in2.enabled,mix1.in2.gain,mix1.in2.invert' && cli.complete('graph add eq before mix1').join() === 'mix1,mix1.in1,mix1.in2' && cli.complete('graph add mi').join() === 'mix', 'mixer: completion', [cli.complete('set mix1.in2.').join(), cli.complete('graph add eq before mix1').join()]);
-o = await run('set mix1.in2 gain=-9 invert=on', 'save 3', 'graph factory', 'load 3', 'get mix1'); check(has(o, 'mix1.in2  gain=-9 dB  invert=on  from comp'), 'mixer: comes back with the preset', o);
+check(cli.complete('set mix1.in2.').join() === 'mix1.in2.enabled,mix1.in2.gain,mix1.in2.invert,mix1.in2.sync' && cli.complete('graph add eq before mix1').join() === 'mix1,mix1.in1,mix1.in2' && cli.complete('graph add mi').join() === 'mix', 'mixer: completion', [cli.complete('set mix1.in2.').join(), cli.complete('graph add eq before mix1').join()]);
+o = await run('set mix1.in2 gain=-9 invert=on sync=off', 'save 3', 'graph factory', 'load 3', 'get mix1'); check(has(o, 'mix1.in2  gain=-9 dB  invert=on  sync=off  from comp'), 'mixer: comes back with the preset', o);
 
 // More than the device can hold
 await run('graph factory');
@@ -271,6 +272,9 @@ o = await noBatt.run('sys'); check(has(o, 'sys.enc_turn = volume', 'sys.enc_push
 o = await noBatt.run('set sys enc_click1=at2 enc_turn=bass', 'set sys.at2 AT+NEXT 1', 'get sys.enc_click1 sys.enc_turn sys.at2'); check(has(o, 'ok  sys.enc_click1 = at2', 'ok  sys.enc_turn = bass', 'ok  sys.at2 = AT+NEXT 1') && o.includes('sys.enc_click1 = at2'), 'encoder: other actions, another AT command', o);
 o = await noBatt.run('set sys enc_turn=bt_volume enc_push_turn=volume_both', 'set sys.bt_vol_up AT+VOL=+1', 'get sys.bt_vol_up'); check(has(o, 'ok  sys.enc_turn = bt_volume', 'ok  sys.enc_push_turn = volume_both') && o.includes('sys.bt_vol_up = AT+VOL=+1'), 'encoder: volume of the Bluetooth module', o);
 o = await noBatt.run('set sys.enc_long wifi', 'set sys.enc_turn mute', 'get sys.enc_long'); check(!has(o, 'ok  ') && has(o, 'sys.enc_long = none', 'refused'), 'encoder: what this device cannot do is refused', o);
+o = await noBatt.run('sys'); check(has(o, ...['bass', 'mid', 'treble'].flatMap(n => [`sys.${n}_min = -16 dB`, `sys.${n}_max = 16 dB`]), 'sys.step_volume = 2 dB', 'sys.step_tone = 1 dB', 'sys.step_sub = 1 dB'), 'knob: range of each tone and the steps', o);
+o = await noBatt.run('set sys bass_min=-6 bass_max=9 step_volume=0.5', 'set sys.bass_min 3', 'set sys.mid_max -1', 'set sys.step_tone 0', 'set sys.step_sub 7', 'get sys.bass_min sys.step_volume', 'help sys');
+check(has(o, 'ok  sys.bass_min = -6 dB', 'ok  sys.bass_max = 9 dB', 'ok  sys.step_volume = 0.5 dB', 'sys.treble_min') && o.filter(l => l.startsWith('ok  ')).length === 3 && o.includes('sys.step_volume = 0.5 dB'), 'knob: set, only what is possible', o);
 o = await noBatt.run('sys defaults', 'get sys.enc_click1 sys.at2', 'help sys'); check(has(o, 'sys.enc_click1 = tone', 'sys.at2 = AT+DISB', 'sys.enc_hold', 'sys.tone_db') && !has(o, 'bt_aux'), 'encoder: sys defaults, help', o);
 o = await noBatt.run('set sys power_on_ms=0 power_off_ms=3000', 'set sys.auto_off_min 0');
 check(has(o, 'ok  sys.power_on_ms = 0 ms', 'ok  sys.power_off_ms = 3000 ms', 'ok  sys.auto_off_min = 0 min'), 'power button and automatic off are set', o);
@@ -278,12 +282,20 @@ o = await noBatt.run('set sys.power_off_ms 500', 'set sys.auto_off_min 1441'); c
 o = await noBatt.run('set sys.batt_cells 3'); check(has(o, 'no battery monitor') && !has(o, 'ok  '), 'no battery monitor: said so', o);
 noBatt.close();
 
+// ── A line for another tab: what it prints goes there ──
+const tab = connect({ args: ['system'] }), told = [];
+o = await tab.run();
+await Promise.all([tab.cli.exec('set sys.mute_source level', (t, c) => told.push(`${c}|${t}`)), tab.cli.exec('get sys.mute_source'), tab.cli.exec('bla', (t, c) => told.push(`${c}|${t}`)), tab.cli.exec('get sys.source')]);
+o = await tab.run('get sys.source_db');
+check(told.length === 2 && told[0] === 'cli-ok|ok  sys.mute_source = level' && told[1].startsWith('cli-err|unknown command') && o.length === 1 && o[0] === 'sys.source_db = -10 dB', 'a line of another tab: its output and its error go there, not that of the lines around it', [...told, ...o]);
+tab.close();
+
 // ── Sounds for switching on and off ──
 const pcm = (n, seed) => Int16Array.from({ length: n }, (_, i) => Math.round(9000 * Math.sin(i * seed) + 300 * Math.sin(i * i)));
 let chosen = { name: 'hello.wav', channels: 2, pcm: pcm(2 * 36000, 0.01), cut: false }, lost = 0, pieces = 0;
 let seconds = 0;
 const snd = connect({ args: ['system'], pickSound: async (s) => { seconds = s; if (chosen instanceof Error) throw chosen; return chosen; }, lose: (b) => b[2] === CMD.SOUND_DATA && ++pieces % 701 === 0 && ++lost > 0 });
-o = await snd.run('sound'); check(has(o, 'startup: none', 'shutdown: none', 'connect: none', 'disconnect: none', 'source_bt: none', 'source_aux: none'), 'sound: none at first', o);
+o = await snd.run('sound'); check(has(o, 'startup: none', 'shutdown: none', 'connect: none', 'disconnect: none', 'source_bt: none', 'source_aux: none', 'pairing: none'), 'sound: none at first', o);
 o = await snd.run('sound startup load', 'sound'); check(has(o, 'hello.wav', 'ok  startup: 0.75 s, stereo', 'startup: 0.75 s, stereo, -10 dB', 'shutdown: none') && lost >= 3, `sound: sent and stored, ${lost} lost pieces are sent again`, o);
 chosen = { name: 'bye.mp3', channels: 1, pcm: pcm(24000, 0.02), cut: true };
 o = await snd.run('sound shutdown load'); check(has(o, 'only the first 5 s', 'ok  shutdown: 0.5 s, mono'), 'sound: the other one', o);
@@ -300,6 +312,8 @@ chosen = { name: 'ding.wav', channels: 1, pcm: pcm(12000, 0.03), cut: true };
 o = await snd.run('sound connect load', 'sound disconnect load', 'sound'); check(seconds === 5 && has(o, 'only the first 5 s', 'ok  connect: 0.25 s, mono', 'ok  disconnect: 0.25 s', 'connect: 0.25 s, mono, -10 dB'), 'Bluetooth sounds: sent and stored', o);
 o = await snd.run('set sys.connect_db -4', 'set sys disconnect_db=-5', 'sound'); check(has(o, 'ok  sys.connect_db = -4 dB', 'connect: 0.25 s, mono, -4 dB', 'disconnect: 0.25 s, mono, -5 dB'), 'Bluetooth sounds: level', o);
 o = await snd.run('sound source_aux load', 'set sys.source_db -6', 'sound source_aux play', 'sound source_bt play', 'sound'); check(has(o, 'ok  source_aux: 0.25 s, mono', 'ok  sys.source_db = -6 dB', 'playing the source_aux sound', 'there is no source_bt sound', 'source_aux: 0.25 s, mono, -6 dB', 'source_bt: none'), 'sounds for the source: sent, stored, level', o);
+o = await snd.run('sound pairing load', 'set sys.pairing_db -3', 'set sys.pairing_s 0', 'set sys.pairing_s 301', 'sound pairing play', 'sound', 'get sys.pairing_s'); check(has(o, 'ok  pairing: 0.25 s, mono', 'ok  sys.pairing_db = -3 dB', 'ok  sys.pairing_s = 0 s', 'playing the pairing sound', 'pairing: 0.25 s, mono, -3 dB') && !has(o, 'pairing_s = 301') && o.includes('sys.pairing_s = 0 s'), 'sound for pairing: sent, stored, level, time', o);
+o = await snd.run('sound pairing remove', 'help'); check(has(o, 'ok  pairing: none', 'sys.pairing_s') && snd.cli.complete('sound p').join() === 'pairing', 'sound for pairing: removed, help', o);
 o = await snd.run('sound source_aux remove', 'set sys.source_db 1', 'help sys'); check(has(o, 'ok  source_aux: none', 'sys.source_db') && !has(o, 'ok  sys.source_db = 1'), 'sounds for the source: removed', o);
 o = await snd.run('sys'); check(has(o, 'sys.bt_query = AT+GRBN', 'sys.bt_connected = +REMOTE_NAME', 'sys.bt_device = '), 'Bluetooth: command, text and state are shown', o);
 o = await snd.run('set sys.bt_query AT+Stat=? 1', 'get sys.bt_query'); check(has(o, 'ok  sys.bt_query = AT+Stat=? 1') && o.includes('sys.bt_query = AT+Stat=? 1'), 'Bluetooth: a command with capitals, = and a space', o);
@@ -309,12 +323,12 @@ o = await snd.run('sys defaults', 'get sys.bt_query sys.bt_connected'); check(ha
 check(snd.cli.complete('set sys.bt_').join() === 'sys.bt_query,sys.bt_connected,sys.bt_vol_up,sys.bt_vol_down', 'Bluetooth: completion', [snd.cli.complete('set sys.bt_').join()]);
 o = await snd.run('help sys', 'help'); check(has(o, 'sys.bt_query', 'sys.connect_db', 'connect|disconnect'), 'Bluetooth: help', o);
 snd.close();
-const two = connect({ args: ['system'], filter: (f) => f.cmd !== CMD.SYS_TEXT_REPORT && !(f.cmd === CMD.SOUND_REPORT && f.data[0] === 0 && f.data[1] > 1) && !(f.cmd === CMD.SYS_REPORT && (f.data[0] === 16 || f.data[0] === 17 || f.data[0] === 0x89)) });
-o = await two.run('sound', 'sys', 'sound connect load', 'set sys.connect_db -3', 'set sys.bt_query AT', 'get sys.bt_query');
-check(has(o, 'startup: none', 'mute_source') && !has(o, 'connect: none') && !o.some(l => l.startsWith('sys.bt_')) && !has(o, 'ok  ') && o.filter(l => l.includes('update the firmware')).length === 4, 'Bluetooth: firmware without it', o);
+const two = connect({ args: ['system'], filter: (f) => f.cmd !== CMD.SYS_TEXT_REPORT && !(f.cmd === CMD.SOUND_REPORT && f.data[0] === 0 && f.data[1] > 1) && !(f.cmd === CMD.SYS_REPORT && (f.data[0] === 16 || f.data[0] === 17 || f.data[0] === 28 || f.data[0] === 29 || f.data[0] === 0x89)) });
+o = await two.run('sound', 'sys', 'sound pairing load', 'set sys.pairing_s 3', 'sound connect load', 'set sys.connect_db -3', 'set sys.bt_query AT', 'get sys.bt_query');
+check(has(o, 'startup: none', 'mute_source') && !has(o, 'connect: none') && !o.some(l => l.startsWith('sys.bt_')) && !has(o, 'ok  ') && o.filter(l => l.includes('update the firmware')).length === 6, 'Bluetooth: firmware without it', o);
 two.close();
-const table = connect({ args: ['system'], filter: (f) => !(f.cmd === CMD.SOUND_REPORT && f.data[0] === 0 && f.data[1] > 3) && !(f.cmd === CMD.SYS_REPORT && f.data[0] === 27) });
-o = await table.run('sound', 'sound source_bt load', 'set sys.source_db -3'); check(has(o, 'disconnect: none') && !has(o, 'source_bt: none') && !has(o, 'ok  ') && o.filter(l => l.includes('second input')).length === 2, 'sounds for the source: a device without a second input', o);
+const table = connect({ args: ['system'], filter: (f) => !(f.cmd === CMD.SOUND_REPORT && f.data[0] === 0 && (f.data[1] === 4 || f.data[1] === 5)) && !(f.cmd === CMD.SYS_REPORT && f.data[0] === 27) });
+o = await table.run('sound', 'sound source_bt load', 'set sys.source_db -3'); check(has(o, 'disconnect: none', 'pairing: none') && !has(o, 'source_bt: none') && !has(o, 'ok  ') && o.filter(l => l.includes('second input')).length === 2, 'sounds for the source: a device without a second input', o);
 table.close();
 
 // The USB port of the ESP32-S3: what does not fit into its buffer is gone, and the control task takes one frame after another
@@ -343,6 +357,14 @@ for (const size of [4096, 256]) {
     port.stop(); dev.close();
 }
 const bare = connect(); o = await bare.run('sound'); bare.close(); check(has(o, 'cannot store sounds'), 'sound: a device without room for them', o);
+
+// The record of a crash
+const crashed = connect({ args: ['crash'] });
+o = await crashed.run('crash');
+check(has(o, 'crash.task = ControlTask', 'crash.reason = write to a bad address (0x00000010)', 'crash.firmware = a1b2c3d4e', 'crash.at = 0x42012345 0x42000000', '0x4200000f') && !has(o, 'not the firmware'), 'crash: which task, why and where', o);
+o = await crashed.run('crash forget', 'crash'); check(has(o, 'forgotten', 'no crash recorded'), 'crash forget', o);
+crashed.close();
+const sound = connect(); o = await sound.run('crash', 'crash now'); sound.close(); check(has(o, 'no crash recorded', 'usage: crash'), 'crash: nothing recorded', o);
 
 const old = connect({ filter: (f) => f.cmd !== CMD.REPORT_GRAPH });
 o = await old.run('graph', 'get eq1'); check(has(o, 'no effect graph', 'Parametric EQ 1'), 'older firmware: graph refused, the rest works', o);

@@ -130,16 +130,41 @@
 
 #define MUTE_PIN 8
 #elif defined(CONFIG_IDF_TARGET_ESP32)
-// -1 = not connected. 38, 39 and 8 cannot be used here: inputs only and SPI flash
+// 38, 39 and 8 cannot be used here: inputs only and SPI flash. -1 = not connected
 #define POWER_PIN_OUT 33
 #define POWER_PIN_OFF 27
 
-#define MUTE_PIN -1
+#define MUTE_PIN 13
 #endif
 
 // ============================================================================
 // TFT Display & Encoder
 // ============================================================================
+
+// TFT, ST7789 with 320 x 240 pixels on SPI. The other build switches of it: TFT_BGR and TFT_INVERTED if colours are wrong
+#ifndef TFT_CS_PIN
+#define TFT_CS_PIN   10
+#define TFT_DC_PIN   9
+#define TFT_RST_PIN  46         // -1 = not connected
+#define TFT_MOSI_PIN 11
+#define TFT_SCLK_PIN 12
+#endif
+#ifndef TFT_BGR
+#define TFT_BGR 1               // 0: red and blue are exchanged
+#endif
+#ifndef TFT_INVERTED
+#define TFT_INVERTED 0          // 1: the picture is a negative (IPS panels)
+#endif
+#ifndef TFT_UPSIDE_DOWN
+#define TFT_UPSIDE_DOWN 0       // 1: turned by 180 degrees, with its touch panel
+#endif
+// Touch panel (CST816, FT6x36 or GT911) on BATT_SDA and BATT_SCL. 1: it counts from the other side
+#ifndef TOUCH_FLIP_X
+#define TOUCH_FLIP_X 0
+#endif
+#ifndef TOUCH_FLIP_Y
+#define TOUCH_FLIP_Y 0
+#endif
 
 // TFT Backlight (PWM control for brightness)
 #if defined(CONFIG_IDF_TARGET_ESP32S3)

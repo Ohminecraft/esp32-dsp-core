@@ -87,8 +87,9 @@ void BtAt::poll(UartProtocol& uart) {
 
 void BtAt::watch(SoundPlayer& sounds, bool running) {
     static SoundCue cue;
+    static PairingCue pairing;
     if (sounds.writing()) return;
-    const bool wanted = sounds.has(SOUND_CONNECT) || sounds.has(SOUND_DISCONNECT);
+    const bool wanted = sounds.has(SOUND_CONNECT) || sounds.has(SOUND_DISCONNECT) || sounds.has(SOUND_PAIRING);
     g_system.needLevel(wanted);
     if (s_started && g_btLink.due(wanted, !g_system.musicPlaying())) {
         char line[BtLink::MAX_TEXT + 3];
@@ -106,6 +107,8 @@ void BtAt::watch(SoundPlayer& sounds, bool running) {
         LOG_INFO(TAG, "Bluetooth device %s", e > 0 ? "connected" : "disconnected");
         cue.set(e > 0 ? SOUND_CONNECT : SOUND_DISCONNECT);
     }
+    const bool waiting = sounds.has(SOUND_PAIRING) && g_btLink.waiting() && g_system.bluetoothHeard();
+    if (pairing.due(waiting, running && cue.idle() && !sounds.playing(), g_system.pairingS() * 1000UL)) cue.set(SOUND_PAIRING);
     cue.service(sounds, running);
 }
 

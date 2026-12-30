@@ -484,7 +484,7 @@ DspModule* createMixInput(const GraphStep& s) {
     void* mem = heap_caps_malloc(sizeof(MixInput), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!mem) return nullptr;
     MixInput* m = new (mem) MixInput();
-    if (m->begin(s.block, s.late, s.gain) && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= BLOCK_HEAP_RESERVE) return m;
+    if (m->begin(s.block, s.late, s.gain, !s.early) && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= BLOCK_HEAP_RESERVE) return m;
     destroyBlock(m);
     return nullptr;
 }

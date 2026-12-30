@@ -1,6 +1,5 @@
 // The command dispatcher of the firmware (ParamController, PresetManager, GraphControl) with the real pipeline: blocks the
 // user added take the same commands as the built-in ones, by their ID.
-// Built twice: as it is, and with USING_DISPLAY (volume and tone of the TFT menu are laid over every preset).
 #include <algorithm>
 #include "fake_control.h"
 #include "edit_graph.h"
@@ -387,23 +386,39 @@ static void presetHead() {
     send(CMD_SAVE_PRESET, MODULE_ID_SYSTEM, { 1 });
     param(MODULE_ID_PRE_GAIN, 0, 2);
     for (uint8_t i = 0; i < 3; i++) band(MODULE_ID_PRE_EQ, i, EQ_FILTER_TYPE_PEAKING, 500, 0, 1);
-    MainMenuParam menu = { 24, 75, 50, 25 }; pm.saveMainMenuParam(&menu);       // -16 dB, tone +8, 0, -8 dB
     send(CMD_LOAD_PRESET, MODULE_ID_SYSTEM, { 1 });
     const auto gain = [](int i) { return pl->getPreEq().getBandParams(i).gain / 256.0f; };
     check(pl->getPreGain().getGainDb() == -6 * 256 && !pl->getPreGain().isMuted(), "load preset: Pre Gain of the preset");
     check(pl->getPreEq().getBandParams(2).f0 == 300, "load preset: Pre EQ bands of the preset");
-#ifdef USING_DISPLAY
-    check(pl->getMMParamGain().getGainDb() == -16 * 256, "load preset, TFT: menu volume on MM Param Gain");
-    check(gain(0) == 8 && gain(1) == 0 && gain(2) == -8, "load preset, TFT: menu tone on the Pre EQ");
-#else
     check(pl->getMMParamGain().getGainDb() == 0, "load preset: MM Param Gain untouched");
     check(gain(0) == 3 && gain(1) == 4 && gain(2) == 5, "load preset: Pre EQ gains of the preset");
-#endif
+    MainMenuParam menu = { -16, { 8, 0, -8 } };
+    pc.setOverlay(&applyMainMenuParam, &menu);
+    send(CMD_LOAD_PRESET, MODULE_ID_SYSTEM, { 1 });
+    pc.setOverlay(nullptr, nullptr);
+    check(pl->getMMParamGain().getGainDb() == -16 * 256 && gain(0) == 8 && gain(1) == 0 && gain(2) == -8 && pl->getPreGain().getGainDb() == -6 * 256, "load preset, TFT: volume and tone of its menu over it");
+}
+
+/** Volume and tone of the menu in flash: also as firmware up to December 2026 wrote them. */
+static void menuRecord() {
+    auto load = [] { MainMenuParam m = { 1, { 1, 1, 1 } }; pm.loadMainMenuParam(&m); return m; };
+    auto is = [](const MainMenuParam& m, float v, float b, float mi, float t) { return m.vol == v && m.tone[0] == b && m.tone[1] == mi && m.tone[2] == t; };
+    Bytes& rec = g_nvs["main_menu_param"]["blob"];
+    MainMenuParam menu = { -12.5f, { 20, -0.5f, -24 } }; pm.saveMainMenuParam(&menu);
+    check(is(load(), -12.5f, 20, -0.5f, -24) && pm.hasMainMenuParam(), "menu: volume and tone in flash");
+    rec = { 24, 75, 50, 0 }; check(is(load(), -16, 8, 0, -16) && pm.hasMainMenuParam(), "menu: the record of older firmware, volume 0..32 and tone 0..100");
+    rec = { 0, 100, 50, 50 }; check(is(load(), -64, 16, 0, 0), "menu: ... silent");
+    rec = { 1, 2 }; check(is(load(), 0, 0, 0, 0) && !pm.hasMainMenuParam(), "menu: a damaged record gives 0 dB");
+    const float bad[4] = { NAN, 500, -500, 3 }; rec.assign((const uint8_t*)bad, (const uint8_t*)bad + 16); check(is(load(), 0, 24, -24, 3), "menu: nonsense in it does not get out");
+    menu = { -64, { 0, 0, 0 } }; pm.saveMainMenuParam(&menu); applyMainMenuParam(&menu, *pl); const bool off = pl->getMMParamGain().isMuted(); menu.vol = 0; applyMainMenuParam(&menu, *pl);
+    check(off && !pl->getMMParamGain().isMuted(), "menu: the lowest volume is silent");
+    pm.saveMainMenuParam(&menu);
 }
 
 int main() {
     startDevice();
     presetHead();
+    menuRecord();
     twins();
     forms();
     hidden();

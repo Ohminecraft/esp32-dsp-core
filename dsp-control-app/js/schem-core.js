@@ -1,7 +1,7 @@
 /**
  * @file schem-core.js
  * @brief What the Schematic tab decides without the page: titles, ways through the graph, automatic drawing, warnings, inputs
- *        and outputs, the course of a wire, and the draft with undo and redo. No DOM; the graph itself and its edits are in
+ *        and outputs, the course of a wire, found or laid by hand, and the draft with undo and redo. No DOM; the graph itself and its edits are in
  *        graph-core.js.
  *
  * Coordinates of a block (x, y in the graph) are steps of UNIT pixels, at 100 % zoom.
@@ -122,6 +122,7 @@ function arrange(g) {
         const col = Math.floor(i / LOOSE_ROWS);
         place(n.id, col < head - 1 ? col : col - head + 1 + beside, under + i % LOOSE_ROWS);
     });
+    g.wires.forEach(w => { delete w.course; });
 }
 
 /** The factory graph, as DspPipeline::factoryGraph() of the firmware builds it. */
@@ -233,6 +234,10 @@ function spread(g) {
     }
 }
 
+/** The blocks that are new in g, or get their signal from somewhere else than in `was`. */
+const changed = (g, was) => g.nodes.filter(n => { const from = (v) => graphCore.inputsOf(v, n.id).map(w => `${w.pin} ${w.src}`).join();
+    return !was?.nodes.some(b => b.id === n.id && b.kind === n.kind) || from(g) !== from(was); }).map(n => n.id);
+
 /** Moves blocks together, as far as the drawing goes. */
 function shift(g, ids, dx, dy) {
     const own = g.nodes.filter(n => ids.includes(n.id));
@@ -312,14 +317,17 @@ function shortest(a, b, others, past, taken, apart) {
     return best;
 }
 
-/** The course of every wire: a Map. at: a Map with the place of every block, see rect(). */
-function routes(g, at) {
+/** The course of every wire: a Map. at: a Map with the place of every block, see rect(). away: a Map with { x, y }, how many pixels a block
+ *  is from its place in the graph. */
+function routes(g, at, away) {
     const out = new Map(), all = [...at.entries()];
     for (const n of g.nodes) {
         const taken = [];
         for (const w of graphCore.inputsOf(g, n.id)) {
             if (!at.has(w.src)) continue;
-            const r = route(at.get(w.src), at.get(w.dst), { others: all.filter(([id]) => id !== w.src && id !== w.dst).map(([, r]) => r), taken, apart: [0, 0, -6, 6][w.pin] });
+            const [s, d] = [w.src, w.dst].map(id => away?.get(id)), together = s && d && Math.abs(s.x - d.x) + Math.abs(s.y - d.y) < 0.01;
+            const course = w.course && together ? carry(w.course, s.x, s.y) : w.course;
+            const r = course && laid(at.get(w.src), at.get(w.dst), course) || route(at.get(w.src), at.get(w.dst), { others: all.filter(([id]) => id !== w.src && id !== w.dst).map(([, r]) => r), taken, apart: [0, 0, -6, 6][w.pin] });
             taken.push(r.to);
             out.set(w, r);
         }
@@ -336,6 +344,98 @@ function distance(way, x, y) {
         min = Math.min(min, Math.hypot(x - nx, y - ny));
     }
     return min;
+}
+
+// ─── Wires that are laid by hand ─────────────────────────────────────────────
+//
+// A course is { from, to, at }: the sides it begins and ends at, and the coordinates of the pieces between the first and the last one, x
+// and y by turns. The first and the last piece have those of their pins, so the ends of a wire follow its blocks.
+
+const GRID = 10, PIN = 4;                               // pieces lie on lines; every pin is on one of them: 4, 14, 24 ...
+const MIN_STUB = 6;                                     // pixels a wire at least goes straight on from a block
+const put = (v) => Math.round((v - PIN) / GRID) * GRID + PIN;
+const flat = (side) => OUTWARD[side].x !== 0, sign = (side) => OUTWARD[side].x + OUTWARD[side].y;
+/** The next line that is at least d pixels away from the pin p, outwards. */
+const outward = (p, side, d) => sign(side) * Math.ceil((sign(side) * ((flat(side) ? p.x : p.y) - PIN) + d) / GRID) * GRID + PIN;
+const linesOf = (way) => way.slice(1).map((q, i) => q.y === way[i].y ? q.y : q.x);
+
+/** Two pieces on one line with a jump of nothing between them are one. */
+function tidy(lines) {
+    const c = [...lines];
+    for (let k = 0; k + 2 < c.length;) if (c[k] === c[k + 2]) { c.splice(k + 1, 2); k = Math.max(0, k - 2); } else k++;
+    return c;
+}
+
+/** As route(), for a course. null: it does not fit any more, a block has been turned or is where the wire would have to be. */
+function laid(a, b, { from, to, at }) {
+    if (!a.out.includes(from) || !b.in.includes(to) || at.length % 2 !== Number(flat(from) === flat(to))) return null;
+    const s = pinAt(a, from), e = pinAt(b, to), u = sign(from), v = sign(to), out = outward(s, from, MIN_STUB), back = outward(e, to, MIN_STUB);
+    let c = [flat(from) ? s.y : s.x, ...at, flat(to) ? e.y : e.x];
+    for (let before = ''; c.join() !== before;) {       // away from both blocks before the first corner
+        c = tidy(c);
+        before = c.join();
+        if (c.length < 3) break;
+        c[1] = u * Math.max(u * c[1], u * out);
+        c[c.length - 2] = v * Math.max(v * c.at(-2), v * back);
+        if (u * (c[1] - out) < 0) return null;
+    }
+    if (c.length === 1 ? u !== -v || u * (flat(from) ? e.x - s.x : e.y - s.y) <= 0 : c.length === 2 && (u * (c[1] - out) < 0 || v * (c[0] - back) < 0)) return null;
+    const way = [s, ...c.slice(1).map((q, i) => (i % 2 === 0) === flat(from) ? { x: q, y: c[i] } : { x: c[i], y: q }), e];
+    return { way, d: rounded(way), from, to };
+}
+
+/** The course of a wire that goes along as its blocks do. */
+const carry = ({ from, to, at }, dx, dy) => ({ from, to, at: at.map((v, i) => v + ((i % 2 === 0) === flat(from) ? dx : dy)) });
+
+/** After an edit of `was`: wires whose blocks have both gone the same way go with them. */
+function follow(g, was) {
+    const by = (id) => { const [n, o] = [g, was].map(v => v.nodes.find(b => b.id === id)); return n && o ? [n.x - o.x, n.y - o.y] : [0, 0]; };
+    for (const w of g.wires) {
+        if (!w.course || !was.wires.some(v => v.course === w.course)) continue;
+        const [x, y] = by(w.src);
+        if ((x || y) && by(w.dst).join() === [x, y].join()) w.course = carry(w.course, x * UNIT, y * UNIT);
+    }
+}
+
+/** Number of the piece of a wire that is closest to a point, and whether it lies flat. */
+function pieceAt(way, x, y) {
+    const far = way.slice(1).map((q, i) => distance([way[i], q], x, y)), piece = far.indexOf(Math.min(...far));
+    return { piece, flat: way[piece].y === way[piece + 1].y };
+}
+
+/** The course of a wire, see route(), when one of its pieces is pulled to the line v. The first and the last piece stay at their pins, a new
+ *  one comes beside them. undefined: it is straight. */
+function pull({ way, from, to }, piece, v) {
+    const c = linesOf(way), [s, e] = [way[0], way.at(-1)], [p, q] = [way[piece], way[piece + 1]], at = c.slice(1, -1).map(put);
+    const stub = Math.abs(p.x - q.x) + Math.abs(p.y - q.y) >= 2 * STUB + GRID ? STUB : MIN_STUB, first = piece === 0, last = piece === c.length - 1;
+    if (first || last) at.splice(first ? 0 : at.length, 0, ...(first ? [outward(s, from, stub)] : []), put(v), ...(last ? [outward(e, to, stub)] : []));
+    else at[piece - 1] = put(v);
+    const line = tidy([c[0], ...at, c.at(-1)]);
+    return line.length > 1 ? { from, to, at: line.slice(1, -1) } : undefined;
+}
+
+/** A wire that is laid corner by corner goes on to p: it turns at each corner. way: so far, from the pin on. null: not possible. */
+function onward(way, side, p) {
+    const [a, b] = [way.at(-1), way.at(-2)], q = { x: put(p.x), y: put(p.y) };
+    if (b) return corners([...way, a.y === b.y ? { x: a.x, y: q.y } : { x: q.x, y: a.y }, q]);
+    const line = flat(side) ? q.x : q.y, near = outward(a, side, MIN_STUB), ahead = sign(side) * (line - near) >= 0, to = ahead ? line : outward(a, side, STUB);
+    return corners([...way, ...(flat(side) ? [{ x: to, y: a.y }, { x: to, y: q.y }] : [{ x: a.x, y: to }, { x: q.x, y: to }]), q]);
+}
+
+/** The course of such a wire when it ends at the block b, see rect(); undefined: there is none. */
+function finish(way, side, b) {
+    let best = { cost: Infinity };
+    const a = way.at(-1);
+    for (const to of b.in) for (const d of [STUB, MIN_STUB]) {
+        const e = pinAt(b, to), line = outward(e, to, d), e1 = flat(to) ? { x: line, y: e.y } : { x: e.x, y: line };
+        for (const middle of [{ x: a.x, y: e1.y }, { x: e1.x, y: a.y }]) {
+            const all = corners([...way, middle, e1, e]);
+            if (!all) continue;
+            const cost = linesOf(all).reduce((sum, _, i) => sum + Math.abs(all[i + 1].x - all[i].x) + Math.abs(all[i + 1].y - all[i].y) + 100, 0) + 3000 * through(b, all) + (all.includes(a) ? 0 : 1000);        // it turns at the last corner too
+            if (cost < best.cost) best = { cost, course: { from: side, to, at: linesOf(all).slice(1, -1) } };
+        }
+    }
+    return best.course;
 }
 
 // ─── Draft ───────────────────────────────────────────────────────────────────
@@ -370,7 +470,7 @@ function createDraft(steps = 100) {
          *  to undo; it is up to the caller to send it. false: nothing has happened, it takes an edit. */
         input(mixer, pin, change) {
             const at = (g) => g.nodes.some(n => n.id === mixer && n.kind === KIND.MIXER) && g.wires.find(w => w.dst === mixer && w.pin === pin);
-            const own = base && at(base), drawn = at(draft.graph), is = (w) => [w.src, w.invert, w.gain, w.off ?? 0].join();
+            const own = base && at(base), drawn = at(draft.graph), is = (w) => [w.src, w.invert, w.gain, w.off ?? 0, w.early ?? 0].join();
             if (!own || !drawn || is(own) !== is(drawn)) return false;
             const now = clone(base);
             Object.assign(at(now), change);
@@ -402,5 +502,6 @@ function createDraft(steps = 100) {
     return draft;
 }
 
-return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, overload, sides, turn, rect, settle, spread, shift, pinAt, route, routes, distance, createDraft };
+return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, overload, sides, turn, rect, settle, spread, changed, shift, pinAt, rounded, route, routes, distance,
+         laid, follow, pieceAt, pull, onward, finish, createDraft };
 })();

@@ -325,6 +325,7 @@ struct Compiler {
             if (!s) return false;
             s->pin  = g.wire[w].pin;
             s->gain = graphWireGain(g.wire[w]);
+            s->early = g.wire[w].flags & GRAPH_WIRE_EARLY;
             s->late = lateBlocks(mix, n);
             if (s->late) {
                 if (p.nLines >= lim.lines) return fail(GRAPH_ERR_BUFFERS, mix);
@@ -618,7 +619,8 @@ static uint16_t graphCrc(const uint8_t* b, size_t len) { return blobCrc(b + 8, l
 size_t graphPack(const DspGraph& g, uint8_t* out) {
     uint8_t* b = out;
     memset(b, 0, 8);
-    b[0] = g.namesSize ? 3 : 2; b[1] = g.nNodes; b[2] = g.nWires; b[3] = GRAPH_FLAG_STEREO_SUB;
+    b[0] = g.coursesSize ? 4 : g.namesSize ? 3 : 2; b[1] = g.nNodes; b[2] = g.nWires; b[3] = GRAPH_FLAG_STEREO_SUB | GRAPH_FLAG_COURSES;
+    b[4] = (uint8_t)(g.coursesSize & 0xFF); b[5] = (uint8_t)(g.coursesSize >> 8);
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += 5) {
         const GraphNode& n = g.node[i];
@@ -626,11 +628,12 @@ size_t graphPack(const DspGraph& g, uint8_t* out) {
     }
     for (uint8_t i = 0; i < g.nWires; i++, b += 5) {
         const GraphWire& w = g.wire[i];
-        b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.flags & GRAPH_WIRE_INVERT ? 0x80 : 0) | (w.flags & GRAPH_WIRE_OFF ? 0x40 : 0));
+        b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.flags & GRAPH_WIRE_INVERT ? 0x80 : 0) | (w.flags & GRAPH_WIRE_OFF ? 0x40 : 0) | (w.flags & GRAPH_WIRE_EARLY ? 0x20 : 0));
         b[3] = (uint8_t)(w.gainQ88 & 0xFF); b[4] = (uint8_t)((uint16_t)w.gainQ88 >> 8);
     }
     memcpy(b, g.names, g.namesSize);
-    const size_t   n   = (size_t)(b - out) + g.namesSize;
+    memcpy(b + g.namesSize, g.courses, g.coursesSize);
+    const size_t   n   = (size_t)(b - out) + g.namesSize + g.coursesSize;
     const uint16_t crc = graphCrc(out, n);
     out[6] = (uint8_t)(crc & 0xFF); out[7] = (uint8_t)(crc >> 8);
     return n;
@@ -651,16 +654,19 @@ bool graphUnpack(const uint8_t* b, size_t len, DspGraph& g) {
     if (len < 8 || b[0] < 1 || b[0] > GRAPH_BLOB_VERSION || b[1] > GRAPH_MAX_NODES || b[2] > GRAPH_MAX_WIRES) return false;
     const bool   old  = b[0] == 1, stereoSub = b[3] & GRAPH_FLAG_STEREO_SUB;
     const size_t node = old ? 4 : 5, bare = 8u + node * b[1] + 5u * b[2];
-    if ((b[0] < 3 ? len != bare : len < bare || len - bare > GRAPH_NAMES_MAX) || graphCrc(b, len) != (uint16_t)(b[6] | (b[7] << 8))) return false;
+    const size_t courses = b[0] < 4 ? 0 : (size_t)(b[4] | (b[5] << 8)), named = bare + courses;        // without the names
+    if ((b[0] < 3 ? len != bare : courses > GRAPH_COURSES_MAX || len < named || len - named > GRAPH_NAMES_MAX) || graphCrc(b, len) != (uint16_t)(b[6] | (b[7] << 8))) return false;
     g.nNodes = b[1]; g.nWires = b[2];
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += node) g.node[i] = { b[0], b[1], b[2], b[3], old ? (uint8_t)0 : b[4] };
     for (uint8_t i = 0; i < g.nWires; i++, b += 5)
-        g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x3F), (uint8_t)((b[2] >> 7) | ((b[2] >> 5) & GRAPH_WIRE_OFF)), (int16_t)(b[3] | (b[4] << 8)) };
+        g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x1F), (uint8_t)((b[2] >> 7) | ((b[2] >> 5) & GRAPH_WIRE_OFF) | ((b[2] >> 3) & GRAPH_WIRE_EARLY)), (int16_t)(b[3] | (b[4] << 8)) };
     if (old) fromVersion1(g);
-    if (!areNames(b, len - bare, g)) return false;
-    g.namesSize = (uint16_t)(len - bare);
+    if (!areNames(b, len - named, g)) return false;
+    g.namesSize = (uint16_t)(len - named);
     memcpy(g.names, b, g.namesSize);
+    g.coursesSize = (uint16_t)courses;
+    memcpy(g.courses, b + g.namesSize, courses);
     dropVirtualBass(g);
     if (!stereoSub) addSubMono(g);
     return true;

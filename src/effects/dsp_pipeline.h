@@ -94,6 +94,7 @@ public:
     SharedScratchpad scratchpad;
 
     void init(int32_t sampleRate, int32_t numChannels);
+    int32_t getSampleRate() const { return _rate; }
 
 #if DSP_PLAIN_PATH
     /** One core: run the graph on one block. Returns the buffer that holds the main output (`samples` itself for two
@@ -231,7 +232,7 @@ public:
     bool     isSilent() const  { return _isSilent; }
     /** Only the gains of mixers can be different: useGraph() does not interrupt the sound. */
     bool     isRunning(const GraphUpdate& u) const;
-    /** Audio task: set one input of a mixer in the graph and in what runs. `what`: MIX_GAIN, MIX_INVERT or MIX_ON. false: no such
+    /** Audio task: set one input of a mixer in the graph and in what runs. `what`: MIX_GAIN, MIX_INVERT, MIX_ON or MIX_SYNC. false: no such
      *  mixer, nothing connected there, or a value out of range. */
     bool     setMixerInput(uint8_t mixer, uint8_t pin, uint8_t what, float value);
     /** The graph asked for last (the switch may still be waiting for silence). nullptr: no memory for it at start.

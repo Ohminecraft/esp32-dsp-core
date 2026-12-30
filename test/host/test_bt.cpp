@@ -1,5 +1,8 @@
 // Host test of the question whether a Bluetooth device is connected, and of the sounds for it (src/control/bt_link.cpp, bt_at.cpp,
 // the cue in sound_player.cpp), against a module that only answers when it is asked.
+#define private public
+#include "control/system_control.h"
+#undef private
 #include "fake_control.h"
 #include "audio/sound_player.h"
 #include "control/bt_link.h"
@@ -35,9 +38,9 @@ static struct Module {
 
 // ── The device: what the control task and the audio task do ──
 static bool g_running = true;
-static int  g_heard[4];                                     // how often each sound started where it can be heard
+static int  g_heard[SOUND_SLOTS];                                     // how often each sound started where it can be heard
 static std::string g_shown;                                 // what the app got from the module
-static uint32_t g_startMs[4], g_endMs[4];
+static uint32_t g_startMs[SOUND_SLOTS], g_endMs[SOUND_SLOTS];
 static void loop(uint32_t ms) {
     static int last = -1;
     while (ms--) {
@@ -71,6 +74,9 @@ static void store(int slot, double seconds) {
     send(CMD_SOUND, MODULE_ID_SYSTEM, u32({ 2, (uint8_t)slot }, crc));
     for (int i = 0; i < 1000 && g_sounds.writing(); i++) { g_ms++; g_sounds.service(true, uart); }
 }
+static void removeSound(int slot) { send(CMD_SOUND, MODULE_ID_SYSTEM, { 4, (uint8_t)slot }); for (int i = 0; i < 1000 && g_sounds.writing(); i++) { g_ms++; g_sounds.service(true, uart); } }
+/** Until this sound is heard once more, 30 s at most. */
+static void untilHeard(int slot) { const int n = g_heard[slot]; for (int i = 0; i < 30000 && g_heard[slot] == n; i++) loop(1); }
 
 int main() {
     startDevice();
@@ -79,7 +85,23 @@ int main() {
 
     bt.devices = { "Phone" };
     fresh(); loop(10000); check(bt.asked == 0 && shown() == BtLink::NOT_ASKED, "no sound for it is stored: the module is not asked", bt.asked);
-    bt.devices.clear();
+
+    // ── waiting for a device: only that sound is stored ──
+    int n; uint32_t from;
+    store(SOUND_PAIRING, 0.4); fresh(); loop(20000);
+    check(bt.asked > 0 && g_heard[6] == 0, "pairing: asked for this sound alone, too; a device is there: no sound", g_heard[6]);
+    from = g_ms; bt.devices.clear(); loop(7000);
+    check(g_heard[6] == 1 && g_startMs[6] - from > 3000 && g_startMs[6] - from < 6000, "pairing: the device is gone: heard after a moment, ms", g_startMs[6] - from);
+    from = g_startMs[6]; untilHeard(6); check(g_startMs[6] - from > 10400 && g_startMs[6] - from < 11500, "pairing: again and again, 10 s after its end, ms", g_startMs[6] - from);
+    g_btHeard = false; loop(1000); n = g_heard[6]; loop(40000); check(g_heard[6] == n, "pairing: not with another source"); g_btHeard = true; loop(4500); check(g_heard[6] == n + 1, "pairing: Bluetooth picked again: at once, not after 10 s", g_heard[6] - n);
+    g_running = false; loop(1000); n = g_heard[6]; loop(30000); g_running = true; loop(500); check(g_heard[6] == n, "pairing: nothing piles up while nothing can be heard"); untilHeard(6); check(g_heard[6] == n + 1, "pairing: ... then it goes on");
+    fresh(); loop(170000); from = g_startMs[6]; n = g_heard[6]; loop(60000); const int most = g_heard[6]; loop(200000);
+    check(n >= 14 && most <= 17 && g_heard[6] == most, "pairing: nobody comes: it stops after 3 minutes", most);
+    g_btHeard = false; loop(1000); g_btHeard = true; loop(4500); check(g_heard[6] == most + 1, "pairing: ... until Bluetooth is picked again");
+    g_system._pairingS = 0; fresh(); loop(100000); check(g_heard[6] == 1, "pairing: 0 s = only once", g_heard[6]); g_system._pairingS = 10;
+    bt.silent = true; fresh(); loop(20000); check(g_heard[6] == 0, "pairing: the module does not answer: nobody knows, no sound"); bt.silent = false;
+    removeSound(SOUND_PAIRING); fresh(); loop(10000); check(bt.asked == 0 && g_heard[6] == 0, "pairing: removed: not asked any more", bt.asked);
+
     store(SOUND_STARTUP, 1.0); store(SOUND_CONNECT, 0.5); store(SOUND_DISCONNECT, 0.5);
 
     // ── the usual day ──
@@ -89,7 +111,7 @@ int main() {
     check(g_shown.empty(), "the app does not see these answers", (double)g_shown.size());
     g_music = true; loop(3000); g_music = false; loop(5000);
     check(g_heard[2] + g_heard[3] == 0 && shown() == BtLink::NO_DEVICE, "no device was there: music that stops, of a cable perhaps, has no sound either");
-    uint32_t from = g_ms; bt.devices = { "Phone of T\xC3\xA2m" }; loop(4000);
+    from = g_ms; bt.devices = { "Phone of T\xC3\xA2m" }; loop(4000);
     check(g_heard[2] == 1 && g_heard[3] == 0 && shown() == BtLink::DEVICE, "a device connects: its sound, once", g_heard[2]);
     check(g_startMs[2] - from < 2500, "... ms until it is heard", g_startMs[2] - from);
     g_music = true; loop(1500); bt.asked = 0; loop(60000);
@@ -120,6 +142,15 @@ int main() {
     bt.devices.clear(); loop(5000); check(g_heard[3] == 1, "... but when it disconnects", g_heard[3]);
     fresh(); g_sounds.play(SOUND_STARTUP); bt.devices = { "Phone" }; loop(6000);
     check(g_heard[0] == 1 && g_heard[2] == 1 && g_startMs[2] > g_endMs[0], "the sound for switching on ends first");
+
+    // ── waiting for a device, with the other sounds ──
+    store(SOUND_PAIRING, 4.0); bt.devices = { "Phone" }; fresh(); loop(4000); bt.devices.clear(); untilHeard(6);
+    check(g_heard[3] == 1 && g_startMs[6] - g_endMs[3] > 2900 && g_startMs[6] - g_endMs[3] < 4500, "pairing: a moment after the sound for disconnecting, ms", g_startMs[6] - g_endMs[3]);
+    loop(300); from = g_ms; n = g_heard[2]; bt.devices = { "Phone" }; untilHeard(2);
+    check(g_heard[2] == n + 1 && g_startMs[2] - from < 2500 && g_endMs[6] < g_startMs[2], "pairing: a device connects: its sound does not wait for the end, ms", g_startMs[2] - from);
+    n = g_heard[6]; loop(40000); check(g_heard[6] == n && g_heard[2] == 2, "pairing: ... and that was it", g_heard[6] - n);
+    bt.devices.clear(); fresh(); g_sounds.play(SOUND_STARTUP); untilHeard(6); check(g_heard[0] == 1 && g_startMs[6] - g_endMs[0] > 2900, "pairing: a moment after the sound for switching on, ms", g_startMs[6] - g_endMs[0]);
+    removeSound(SOUND_PAIRING);
 
     // ── the sample rate changes ──
     auto rateChange = [](uint32_t muted) { g_running = false; loop(2000); g_sounds.abort(); loop(muted); g_running = true; };

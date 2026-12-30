@@ -228,7 +228,12 @@ void DspPipeline::useGraph(GraphUpdate& u) {
     if (isRunning(u)) {                             // blocks only moved in the drawing, or gains of mixers changed: nothing to switch
         _next = _active;
         const GraphProgram& p = _prog[_active];
-        for (size_t i = 0; i < p.nSteps; i++) if (isMix(p.step[i])) static_cast<MixInput*>(p.step[i].m)->setGain(u.prog.step[i].gain);
+        for (size_t i = 0; i < p.nSteps; i++) {
+            if (!isMix(p.step[i])) continue;
+            MixInput& m = *static_cast<MixInput*>(p.step[i].m);
+            m.setGain(u.prog.step[i].gain);
+            m.setSync(!u.prog.step[i].early);
+        }
         while (u.freshMix) { DspModule* m = u.freshMix; u.freshMix = m->nextBlock; m->nextBlock = _retired; _retired = m; }
     } else {
         retireMixers(_prog[_active ^ 1]);
@@ -268,16 +273,18 @@ bool DspPipeline::setMixerInput(uint8_t mixer, uint8_t pin, uint8_t what, float 
     for (size_t i = 0; i < _graph->nWires; i++) {
         GraphWire& w = _graph->wire[i];
         if (w.dst != mixer || w.pin != pin) continue;
-        const uint8_t bit = what == MIX_INVERT ? GRAPH_WIRE_INVERT : GRAPH_WIRE_OFF;
+        const uint8_t bit = what == MIX_INVERT ? GRAPH_WIRE_INVERT : what == MIX_ON ? GRAPH_WIRE_OFF : GRAPH_WIRE_EARLY;
         if (dB) w.gainQ88 = (int16_t)lroundf(value * 256.0f);
-        else if (what == MIX_INVERT || what == MIX_ON) w.flags = (value != 0.0f) == (what == MIX_INVERT) ? w.flags | bit : w.flags & ~bit;
+        else if (what == MIX_INVERT || what == MIX_ON || what == MIX_SYNC) w.flags = (value != 0.0f) == (what == MIX_INVERT) ? w.flags | bit : w.flags & ~bit;
         else return false;
         if (what == MIX_ON) noteInputs();
         // Also in a graph that still waits for silence
         for (const GraphProgram& p : _prog)
             for (size_t k = 0; k < p.nSteps; k++) {
                 const GraphStep& s = p.step[k];
-                if (isMix(s) && s.m && s.block == mixer && s.pin == pin) static_cast<MixInput*>(s.m)->setGain(graphWireGain(w));
+                if (!isMix(s) || !s.m || s.block != mixer || s.pin != pin) continue;
+                static_cast<MixInput*>(s.m)->setGain(graphWireGain(w));
+                static_cast<MixInput*>(s.m)->setSync(!(w.flags & GRAPH_WIRE_EARLY));
             }
         return true;
     }

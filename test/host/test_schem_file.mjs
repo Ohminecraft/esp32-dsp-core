@@ -145,17 +145,17 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
 
 // ── Mixers: their settings are those of the wires ──
 {
-    await c.use(g => { graphCore.add(g, 'mix', 'drc'); graphCore.connect(g, 'comp', 'mix1'); graphCore.connect(g, 'pre_gain', 'mix1'); Object.assign(graphCore.inputsOf(g, g.nodes.at(-1).id)[1], { gain: -4.25, invert: 1, off: 1 }); graphCore.cut(g, 'lreq', 'mix1'); });
+    await c.use(g => { graphCore.add(g, 'mix', 'drc'); graphCore.connect(g, 'comp', 'mix1'); graphCore.connect(g, 'pre_gain', 'mix1'); Object.assign(graphCore.inputsOf(g, g.nodes.at(-1).id)[1], { gain: -4.25, invert: 1, off: 1, early: 1 }); graphCore.cut(g, 'lreq', 'mix1'); });
     const text = await c.write(), f = JSON.parse(text), base = c.graph(), r = schemFile.read(text, schemCore.factory(true));
-    check(text.includes('{ "from": "comp", "to": "mix1", "input": 2, "enabled": false, "gain": -4.25, "invert": true }') && text.includes('{ "from": "pre_gain", "to": "mix1", "input": 3, "enabled": true, "gain": -6, "invert": false }') && !('settings' in f.blocks.mix1),
-          'a wire to a mixer has its input, level, polarity and whether it is on', f.wires.filter(w => w.to === 'mix1'));
+    check(text.includes('{ "from": "comp", "to": "mix1", "input": 2, "enabled": false, "gain": -4.25, "invert": true, "sync": false }') && text.includes('{ "from": "pre_gain", "to": "mix1", "input": 3, "enabled": true, "gain": -6, "invert": false, "sync": true }') && !('settings' in f.blocks.mix1),
+          'a wire to a mixer has its input, level, polarity, whether it is on and waits for the others', f.wires.filter(w => w.to === 'mix1'));
     check(graphCore.same(r.graph, base) && !r.notes.length && schemFile.write(r.graph, blockSettings.ofGraph(c.device.model, r.graph)) === text, 'mixer: and back', r.notes);
     const read = (...wires) => schemFile.read(JSON.stringify({ ...f, wires: [...f.wires.filter(w => w.to !== 'mix1'), ...wires.map(w => ({ to: 'mix1', ...w }))] }), base);
-    const list = (r) => graphCore.inputsOf(r.graph, r.graph.nodes.find(n => nameOf(r.graph, n.id) === 'mix1').id).map(w => [w.pin, nameOf(r.graph, w.src), w.gain, w.invert, w.off].join(' ')).join();
-    check(list(read({ from: 'comp' }, { from: 'eq1', input: 1 }, { from: 'eq2' })) === '0 eq1 -6 0 0,1 comp -6 0 0,2 eq2 -6 0 0', 'mixer: what is missing is the usual', list(read({ from: 'comp' }, { from: 'eq1', input: 1 }, { from: 'eq2' })));
-    const far = read({ from: 'comp', gain: 99, colour: 'red' }); check(list(far) === '0 comp 24 0 0' && far.notes.length === 2 && far.notes.some(n => /gain: 99 is not possible, 24 is used/.test(n)), 'mixer: a level outside the range is limited', far.notes);
+    const list = (r) => graphCore.inputsOf(r.graph, r.graph.nodes.find(n => nameOf(r.graph, n.id) === 'mix1').id).map(w => [w.pin, nameOf(r.graph, w.src), w.gain, w.invert, w.off, w.early].join(' ')).join();
+    check(list(read({ from: 'comp' }, { from: 'eq1', input: 1 }, { from: 'eq2' })) === '0 eq1 -6 0 0 0,1 comp -6 0 0 0,2 eq2 -6 0 0 0', 'mixer: what is missing is the usual', list(read({ from: 'comp' }, { from: 'eq1', input: 1 }, { from: 'eq2' })));
+    const far = read({ from: 'comp', gain: 99, colour: 'red' }); check(list(far) === '0 comp 24 0 0 0' && far.notes.length === 2 && far.notes.some(n => /gain: 99 is not possible, 24 is used/.test(n)), 'mixer: a level outside the range is limited', far.notes);
     const bad = [[/mix1: two wires on input 2/, { from: 'comp', input: 2 }, { from: 'eq1', input: 2 }], [/mix1: more than 4 wires/, ...['comp', 'eq1', 'eq2', 'drc', 'lreq'].map(from => ({ from }))], [/input: one of 1 to 4 expected/, { from: 'comp', input: 5 }],
-        [/input: one of 1 to 4/, { from: 'comp', input: '1' }], [/gain: a number expected/, { from: 'comp', gain: '3' }], [/invert: true or false expected/, { from: 'comp', invert: 1 }]].map(([want, ...wires]) => [want, throws(() => read(...wires))]).filter(([want, got]) => !want.test(got));
+        [/input: one of 1 to 4/, { from: 'comp', input: '1' }], [/gain: a number expected/, { from: 'comp', gain: '3' }], [/invert: true or false expected/, { from: 'comp', invert: 1 }], [/sync: true or false expected/, { from: 'comp', sync: 'off' }]].map(([want, ...wires]) => [want, throws(() => read(...wires))]).filter(([want, got]) => !want.test(got));
     check(!bad.length, 'mixer: refused, and where', bad);
 
     // To the device: levels alone are a change of the graph
@@ -163,6 +163,18 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
     check(await c.apply(file.graph, file.settings) === '' && await c.write() === text, 'mixer: a file goes to the device with it', c.graph().wires);
     const other = edited(file.graph, g => { graphCore.inputsOf(g, g.nodes.find(n => nameOf(g, n.id) === 'mix1').id)[0].gain = 1; });
     check(await c.apply(other, file.settings) === '' && graphCore.same(c.graph(), other) && !c.device.model.flat[MODULE.POST_GAIN][1], 'mixer: only a level is different');
+    await c.request(buildLoadPreset(0));
+}
+
+// ── Wires that are laid by hand ──
+{
+    await c.use(g => { graphCore.lay(g, g.wires[3], { from: 'right', to: 'left', at: [354, 104, -16] }); graphCore.lay(g, g.wires[5], { from: 'bottom', to: 'left', at: [] }); });
+    const text = await c.write(), f = JSON.parse(text), base = c.graph(), r = schemFile.read(text, base), courses = (r) => r.graph.wires.map(w => w.course).filter(Boolean).length;
+    check(text.includes('"course": "right 354 104 -16 left" }') && text.includes('"course": "bottom left" }') && graphCore.same(r.graph, base) && courses(r) === 2 && !r.notes.length, 'laid wires: there and back', f.wires.filter(w => w.course));
+    const with3 = (course) => schemFile.read(JSON.stringify({ ...f, wires: f.wires.map((w, i) => i === 3 ? { ...w, course } : w) }), base);
+    check(['right left 3', 'right 1.5 left', 'up 4 left', 7, null, 'right 4  left', `right${' 4'.repeat(13)} left`].every(v => { const r = with3(v); return courses(r) === 1 && r.notes.length === 1 && /wire 4\.course/.test(r.notes[0]); }), 'laid wires: what cannot be used is left out', with3('up 4 left').notes);
+    const old = schemFile.read(text, { ...base, canLay: false }); check(courses(old) === 0 && old.notes.length === 1, 'laid wires: a device that does not keep them', old.notes);
+    await c.request(buildLoadPreset(0)); check(courses({ graph: c.graph() }) === 0 && await c.apply(r.graph, r.settings) === '' && await c.write() === text, 'laid wires: a file goes to the device with them');
     await c.request(buildLoadPreset(0));
 }
 

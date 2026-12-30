@@ -1,7 +1,7 @@
 /**
  * @file sound_player.h
- * @brief The user's own sounds for switching on and off, for a Bluetooth device that connects or disconnects, and for the source that
- *        was picked (sys.source): stored in the partition "sounds", played into the input of the DSP. And short tones that the firmware
+ * @brief The user's own sounds for switching on and off, for a Bluetooth device that connects or disconnects or is waited for, and for
+ *        the source that was picked (sys.source): stored in the partition "sounds", played into the input of the DSP. And short tones that the firmware
  *        makes itself: they say what the encoder changes now.
  *
  * They go through the effects like music, so a crossover and a Limiter hold for them as well. The music goes on under them,
@@ -43,8 +43,9 @@ struct UartCommand;
 
 enum SoundSlot : uint8_t { SOUND_STARTUP = 0, SOUND_SHUTDOWN = 1, SOUND_CONNECT = 2, SOUND_DISCONNECT = 3,
                            SOUND_SOURCE = 4,        // Bluetooth, 5 = AUX
-                           SOUND_SLOTS = 6,         // up to here they are stored, from here on made by the firmware
-                           SOUND_BASS = 6, SOUND_MID = 7, SOUND_TREBLE = 8, SOUND_VOLUME = 9, SOUND_COUNT = 10 };
+                           SOUND_PAIRING = 6,       // no Bluetooth device is there: again and again until one comes
+                           SOUND_SLOTS = 7,         // up to here they are stored, from here on made by the firmware
+                           SOUND_BASS = 7, SOUND_MID = 8, SOUND_TREBLE = 9, SOUND_VOLUME = 10, SOUND_COUNT = 11 };
 enum SoundResult : uint8_t { SOUND_OK = 0, SOUND_BAD_CRC = 1, SOUND_BAD_FLASH = 2 };
 
 constexpr uint32_t SOUND_RATE      = 48000;
@@ -54,8 +55,8 @@ constexpr uint32_t SOUND_MAX_FRAMES = 5 * SOUND_RATE;
 class SoundPlayer {
 public:
     bool begin(bool secondInput);           // false: there is no room for sounds on this device
-    bool available() const { return _slots > 0; }
-    bool forSource() const { return _slots > SOUND_SOURCE; }        // there are two sources
+    bool available() const { return _available; }
+    bool forSource() const { return _forSource; }                   // there are two sources
     bool has(uint8_t slot) const { return slot < SOUND_SLOTS && _sound[slot].pcm; }
 
     // ── any task of core 0 ──
@@ -78,15 +79,16 @@ private:
     struct Header { uint32_t magic; uint16_t version, channels; uint32_t frames, crc; };
     struct Sound { const int16_t* pcm = nullptr; uint32_t frames = 0; uint8_t channels = 0; esp_partition_mmap_handle_t map = 0; };
 
+    bool exists(uint8_t slot) const { return slot < SOUND_SLOTS && (_forSource || (slot != SOUND_SOURCE && slot != SOUND_SOURCE + 1)); }
     void open(uint8_t slot);
     void close(uint8_t slot);
     void dropUpload();
     void finish(SoundResult r, UartProtocol& uart);
 
     const esp_partition_t* _part = nullptr;
-    uint8_t _slots = 0;
+    bool _available = false, _forSource = false;
     Sound _sound[SOUND_SLOTS];
-    volatile float _level[SOUND_COUNT] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    volatile float _level[SOUND_COUNT] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     float _levelDb[SOUND_COUNT] = {};
 
     // a new sound
@@ -116,13 +118,25 @@ extern SoundPlayer g_sounds;
  *  is played again, from its start, when the output is back. Control task. */
 class SoundCue {
 public:
-    void set(uint8_t slot);                         // replaces one that is still waiting
+    void set(uint8_t slot);                         // replaces one that is still waiting, and SOUND_PAIRING also while it plays
+    bool idle() const { return _slot < 0; }
     void service(SoundPlayer& sounds, bool running);        // running: the output is not muted and the audio not being restarted
 
 private:
     int      _slot = -1;
     bool     _started = false, _again = false;
     uint32_t _setMs = 0, _runsMs = 0;
+};
+
+/** When SOUND_PAIRING is due: a moment after a device is missing and nothing else is heard any more, then again and again. Nobody comes
+ *  within 3 minutes: no more until the next time, or the sound would go on for days and keep the automatic off away. Control task. */
+class PairingCue {
+public:
+    bool due(bool waiting, bool free, uint32_t everyMs);    // free: the output is running and no sound is playing; everyMs from its end to its next start, 0 = once
+
+private:
+    bool     _played = false, _over = false;
+    uint32_t _sinceMs = 0, _busyMs = 0;
 };
 
 /** Plays the sound of the source that was picked, whoever picked it: app, CLI or encoder. None for both together. Control task. */

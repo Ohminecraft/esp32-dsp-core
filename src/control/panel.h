@@ -5,7 +5,7 @@
  * USING_ENCODER    every gesture of the encoder has an action that can be changed (sys.enc_* in the CLI). Volume and tone are those
  *                  of the TFT menu: MM Param Gain and the three bands of Pre EQ, laid over every preset and stored apart from them.
  * USING_TONE_POTS  one potentiometer each for bass, mid and treble; then the encoder does not change the tone.
- * With a TFT (ESP32-S3) both are ignored: the encoder belongs to the menu.
+ * With a TFT (ESP32-S3) both are ignored: the encoder belongs to the menu, which shares only KnobGestures.
  *
  * Runs on the control task. set(), setText(), report() and defaults() also on the other tasks of core 0.
  */
@@ -35,11 +35,12 @@ class KnobGestures {
 public:
     enum Gesture : uint8_t { NONE, TURN, PUSH_TURN, CLICK1, CLICK2, CLICK3, HOLD, LONG };
     struct Event { Gesture what; int steps; };
-    static constexpr uint32_t BOUNCE_MS = 20, CLICKS_MS = 300, HOLD_MS = 1000, LONG_MS = 5000;
+    static constexpr uint32_t BOUNCE_MS = 20, CLICKS_MS = 300, LONG_MS = 5000;
 
     uint8_t clicks   = 3;       // the most clicks that mean something: more are not waited for
     bool    longHold = true;    // a hold is then only known when the button comes up
     bool    pushTurn = true;    // false: turned by accident while pressed, still a click
+    uint16_t holdMs  = 1000;
 
     /** steps: turned since the last call. */
     Event update(bool pressed, int steps, uint32_t now);
@@ -51,7 +52,7 @@ private:
     uint32_t _edgeMs = 0, _downMs = 0;
 };
 
-/** Potentiometer (linear, between 3.3 V and GND) to 0..100 as in MainMenuParam: its ends and its middle are easy to find, noise does not move it. */
+/** Potentiometer (linear, between 3.3 V and GND) to 0..100: its ends and its middle are easy to find, noise does not move it. */
 class TonePot {
 public:
     int8_t update(float mv);
@@ -105,8 +106,8 @@ private:
 
     volatile uint8_t _action[SLOTS] = {};
     char          _at[TEXTS][MAX_TEXT + 1] = {};
-    MainMenuParam _mm = { 32, 50, 50, 50 };
-    volatile int8_t _subDb = 0;
+    MainMenuParam _mm = {};
+    volatile float _subDb = 0.0f;
     volatile int8_t _toneDb = -10;              // SYS_KEY_TONE_DB
     volatile bool _subSet = false;              // the sub level was set here: it counts for every preset
     bool     _muted = false;

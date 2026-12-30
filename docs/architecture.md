@@ -18,7 +18,7 @@
 │                                  │        │          block n-1               │
 │ Control      USB / WiFi commands,│        │          fades, I2S write        │
 │              reports, mute       ├───────►│          applies the commands    │
-│ Display      TFT, encoder        │ queue  │                                  │
+│ Display      TFT, encoder, touch │ queue  │                                  │
 │ Sync         clock detection     │        │                                  │
 └──────────────────────────────────┘        └──────────────────────────────────┘
 ```
@@ -28,7 +28,7 @@
 | Audio | 1 | highest (`configMAX_PRIORITIES - 1`) | read a block, process, write it |
 | DspWorker | 0 | 20 | first stage of the split chain (ESP32-S3 only) |
 | Control | 0 | 12 | commands, telemetry, mute, power button, encoder and potentiometers without a display |
-| Display | 0 | 8 | TFT and encoder, only in builds with `USING_DISPLAY` for the ESP32-S3 |
+| Display | 0 | 8 | TFT, encoder, touch panel and battery monitor, only in builds with `USING_DISPLAY` for the ESP32-S3 |
 | Sync | 0 | 5 | watches the I2S clock, starts the restart at another rate |
 
 On the ESP32-S3 the graph is cut in two stages. Core 0 runs the first one on the new block while core 1 runs the second one on the block before it. Each core then has a whole block period for its part, and the output is one block later. The place of the cut follows the measured load of the blocks. `set sys.dualcore off` in the CLI goes back to one core. The classic ESP32 always processes on core 1 alone.
@@ -51,7 +51,7 @@ What the app draws is a list of blocks and wires. The device checks it and compi
 - Where the subwoofer path leaves the main path it is delayed, to match the lookahead of the main path. It is stereo, or (L+R)/2 if there is a Mono block on it, as in the factory graph. On the classic ESP32 it is always mono.
 - A block has a type (what it does) and an ID (its address in commands and presets). Built-in blocks have fixed IDs, added ones get an ID from 0x20 on. A name that the user gives it is stored with the graph and only shown by the app.
 - Loops, open inputs and two wires on one input are refused, and the answer names the block.
-- A Mixer adds up to four signals, each with its own gain and polarity (`mix_input.*`). Branches with less lookahead than the others are delayed in front of it, so that all of them arrive at the same time. The delays follow every change of a lookahead. The ESP32-S3 can hold a few branches at once (4 buffers, 3 without a sub output) and delay 8 inputs; the classic ESP32 has no PSRAM for this and refuses mixers.
+- A Mixer adds up to four signals, each with its own gain and polarity (`mix_input.*`). Branches with less lookahead than the others are delayed in front of it, so that all of them arrive at the same time, except an input whose sync is off. The delays follow every change of a lookahead. The ESP32-S3 can hold a few branches at once (4 buffers, 3 without a sub output) and delay 8 inputs; the classic ESP32 has no PSRAM for this and refuses mixers.
 - AUX IN is a second source, for the ADC at `I2S_NUM_1`. Its port is open only while the graph has this block, as its DMA buffers take 17 KB of internal RAM. All ports restart together then (`followSecondInput()` in `main.cpp`), so that the subwoofer stays in step with the mains.
 - Which of the two inputs is heard (`sys.source`) is decided in front of the graph: `SystemControl::pickSource()` fades the block of the other one to silence. The graph and the presets do not change. The sounds of the device come in behind that, so every source lets them through.
 
@@ -88,7 +88,7 @@ Two missing blocks in a row (30 ms without a clock) mute at once, because the so
 | What | Where |
 |---|---|
 | 5 presets: graph and all parameters | partition `nvs2`, one namespace per slot, with version and CRC-16 |
-| sounds for switching on and off, for Bluetooth and for the source | partition `sounds`, 1 MB for each, 16-bit PCM at 48 kHz |
+| sounds for switching on and off, for Bluetooth and for the source | partition `sounds`, 7 places of 1 MB, 16-bit PCM at 48 kHz |
 | System settings of the CLI | `nvs`, only the values that were changed |
 | Selected preset, WiFi, display settings | `nvs` |
 
@@ -131,7 +131,7 @@ Thứ app vẽ ra là một danh sách khối và dây. Thiết bị kiểm tra 
 - Tại chỗ rời đường chính, đường sub được làm trễ cho khớp lookahead của đường chính. Đường này là stereo, hoặc là (L+R)/2 nếu trên đó có khối Mono, như sơ đồ xuất xưởng. Trên ESP32 đời cũ nó luôn là mono.
 - Mỗi khối có loại (làm gì) và ID (địa chỉ trong lệnh và preset). Khối có sẵn có ID cố định, khối thêm vào nhận ID từ 0x20. Tên do người dùng đặt được lưu cùng sơ đồ và chỉ để app hiển thị.
 - Vòng lặp, ngõ vào hở và hai dây vào một ngõ đều bị từ chối, câu trả lời chỉ rõ khối nào.
-- Mixer cộng tối đa bốn tín hiệu, mỗi ngõ có gain và cực tính riêng (`mix_input.*`). Nhánh nào có lookahead ngắn hơn thì được làm trễ trước khi vào Mixer, để mọi nhánh đến cùng lúc; đổi lookahead thì độ trễ tự đổi theo. ESP32-S3 giữ được vài nhánh cùng lúc (4 buffer, bản không có sub là 3) và làm trễ được 8 ngõ vào. ESP32 đời cũ không có PSRAM cho việc này nên từ chối Mixer.
+- Mixer cộng tối đa bốn tín hiệu, mỗi ngõ có gain và cực tính riêng (`mix_input.*`). Nhánh nào có lookahead ngắn hơn thì được làm trễ trước khi vào Mixer, để mọi nhánh đến cùng lúc, trừ ngõ đã tắt sync; đổi lookahead thì độ trễ tự đổi theo. ESP32-S3 giữ được vài nhánh cùng lúc (4 buffer, bản không có sub là 3) và làm trễ được 8 ngõ vào. ESP32 đời cũ không có PSRAM cho việc này nên từ chối Mixer.
 - AUX IN là nguồn thứ hai, lấy từ ADC trên `I2S_NUM_1`. Cổng này chỉ mở khi sơ đồ có khối đó, vì buffer DMA tốn 17 KB RAM nội. Lúc mở và đóng, tất cả các cổng khởi động lại cùng nhau (`followSecondInput()` trong `main.cpp`) để sub không lệch với đường chính.
 - Nghe ngõ vào nào (`sys.source`) được quyết định trước sơ đồ: `SystemControl::pickSource()` cho block của ngõ kia nhỏ dần về im lặng. Sơ đồ và preset không thay đổi. Âm báo của thiết bị được trộn vào sau bước này nên chọn nguồn nào cũng nghe được.
 
@@ -161,7 +161,7 @@ Thiếu hai block liên tiếp (30 ms không có clock) thì mute ngay, vì ngu�
 | Nội dung | Nơi lưu |
 |---|---|
 | 5 preset: sơ đồ và mọi tham số | partition `nvs2`, mỗi slot một namespace, có phiên bản và CRC-16 |
-| âm bật, âm tắt, âm Bluetooth và âm đổi nguồn | partition `sounds`, mỗi âm 1 MB, PCM 16 bit 48 kHz |
+| âm bật, âm tắt, âm Bluetooth và âm đổi nguồn | partition `sounds`, 7 chỗ, mỗi chỗ 1 MB, PCM 16 bit 48 kHz |
 | Cài đặt hệ thống của CLI | `nvs`, chỉ những giá trị đã đổi |
 | Preset đang chọn, WiFi, cài đặt màn hình | `nvs` |
 

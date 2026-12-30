@@ -34,7 +34,8 @@ struct CompanderKnee {
 class Compander : public DspModule {
     friend class PresetManager;
     friend class ParamController;
-    friend class Display;
+    friend struct MenuTable;
+    friend class MenuCurve;
     friend struct BlockParams;
 public:
     ~Compander() override { PSRAM_FREE(_laDelayBuf); }

@@ -49,10 +49,10 @@ The project is experimental.
 - **Subwoofer output**: a second DAC with its own chain, taken from any place in the main path, mono or stereo.
 - **Both cores**: on the ESP32-S3 the chain is split over both cores, which costs one more block of latency. It can be switched off while running.
 - **Follows the source**: the ESP32 is an I2S slave by default. It measures the clock of the source and restarts at 44.1, 48 or 96 kHz, muted meanwhile.
-- **Control over USB or WiFi**: the same app runs in Electron and in the browser, where the device serves it itself. A CLI tab reaches every parameter.
+- **Control over USB or WiFi**: the same app runs in Electron and in the browser, where the device serves it itself. A System tab holds the settings of the device, a CLI tab reaches every parameter.
 - **5 presets** in the device, each with its own graph. A graph with all its settings can also be exported to a file and imported again.
-- **Sounds for switching on and off, for Bluetooth and for changing the source** (ESP32-S3): your own audio files, stored in the device. Those for a phone that connects or disconnects need a module with AT commands.
-- **Optional hardware**: INA226 battery monitor, a soft power button and AT commands to the Bluetooth module. On the ESP32-S3 also an ST7789 display with rotary encoder and a mute output.
+- **Sounds for switching on and off, for Bluetooth and for changing the source** (ESP32-S3): your own audio files, stored in the device. Those for a phone that connects, disconnects or is waited for need a module with AT commands.
+- **Optional hardware**: INA226 battery monitor, a soft power button, a mute output and AT commands to the Bluetooth module. On the ESP32-S3 also an [ST7789 display](docs/usage-guide.md#display) with rotary encoder or touch panel.
 
 ### Specifications
 
@@ -95,11 +95,12 @@ npm start
 | | |
 |---|---|
 | [Getting Started](docs/getting-started.md) | wiring, build, flashing, first test |
-| [Usage Guide](docs/usage-guide.md) | the app: Schematic, CLI, presets, WiFi |
+| [Usage Guide](docs/usage-guide.md) | the app: Schematic, System, CLI, presets, WiFi |
 | [Parameters](docs/parameter-tuning.md) | what every effect does, ranges and factory values |
 | [Architecture](docs/architecture.md) | tasks, cores, effect graph, storage |
 | [Protocol](docs/protocol.md) | binary protocol for your own controller |
 | [Firmware Development](docs/firmware-development.md) | build options, logs, tests |
+| [Hardware](hardware/README.md) | KiCad projects of a 2.1 amplifier board with BTM395 and ESP32-S3, not built yet |
 | [Adding Effects](docs/adding-effects.md) | how to write a new block |
 
 ### Licence
@@ -123,10 +124,10 @@ Dự án đang ở giai đoạn thử nghiệm.
 - **Ngõ ra subwoofer**: DAC thứ hai với chuỗi xử lý riêng, lấy tín hiệu từ bất kỳ chỗ nào trên đường chính, mono hoặc stereo.
 - **Dùng cả hai nhân**: trên ESP32-S3 chuỗi xử lý được chia cho hai nhân, đổi lại trễ thêm một block. Tắt được khi đang chạy.
 - **Chạy theo nguồn phát**: mặc định ESP32 là I2S slave. Nó đo clock của nguồn, tự khởi động lại ở 44.1, 48 hoặc 96 kHz và mute trong lúc đó.
-- **Điều khiển qua USB hoặc WiFi**: cùng một app chạy trong Electron và trong trình duyệt (do chính thiết bị phục vụ). Tab CLI chỉnh được mọi tham số.
+- **Điều khiển qua USB hoặc WiFi**: cùng một app chạy trong Electron và trong trình duyệt (do chính thiết bị phục vụ). Tab System chứa cài đặt của thiết bị, tab CLI chỉnh được mọi tham số.
 - **5 preset** lưu trong thiết bị, mỗi preset có sơ đồ riêng. Sơ đồ kèm mọi thông số cũng có thể xuất ra file rồi nạp lại.
-- **Âm bật, âm tắt, âm Bluetooth và âm đổi nguồn** (ESP32-S3): dùng file âm thanh của bạn, lưu trong thiết bị. Âm khi điện thoại kết nối hoặc ngắt kết nối cần module có lệnh AT.
-- **Phần cứng tuỳ chọn**: đo pin INA226, nút nguồn mềm, gửi lệnh AT cho module Bluetooth. Trên ESP32-S3 có thêm màn hình ST7789 và núm xoay, chân mute.
+- **Âm bật, âm tắt, âm Bluetooth và âm đổi nguồn** (ESP32-S3): dùng file âm thanh của bạn, lưu trong thiết bị. Âm khi điện thoại kết nối, ngắt kết nối hoặc trong lúc chờ kết nối cần module có lệnh AT.
+- **Phần cứng tuỳ chọn**: đo pin INA226, nút nguồn mềm, chân mute, gửi lệnh AT cho module Bluetooth. Trên ESP32-S3 có thêm [màn hình ST7789](docs/usage-guide.md#man-hinh) với núm xoay hoặc cảm ứng.
 
 ### Thông số
 
@@ -152,11 +153,12 @@ Kiểm tra chân trong [pin_config.h](include/pin_config.h) và các tuỳ chọ
 | | |
 |---|---|
 | [Bắt đầu](docs/getting-started.md#tiếng-việt) | nối dây, build, nạp firmware, thử lần đầu |
-| [Hướng dẫn sử dụng](docs/usage-guide.md#tiếng-việt) | dùng app: Schematic, CLI, preset, WiFi |
+| [Hướng dẫn sử dụng](docs/usage-guide.md#tiếng-việt) | dùng app: Schematic, System, CLI, preset, WiFi |
 | [Tham số](docs/parameter-tuning.md#tiếng-việt) | tác dụng, phạm vi và giá trị xuất xưởng của từng hiệu ứng |
 | [Kiến trúc](docs/architecture.md#tiếng-việt) | các task, hai nhân, sơ đồ hiệu ứng, lưu trữ |
 | [Giao thức](docs/protocol.md#tiếng-việt) | giao thức nhị phân để tự viết bộ điều khiển |
 | [Phát triển firmware](docs/firmware-development.md#tiếng-việt) | tuỳ chọn build, log, test |
+| [Phần cứng](hardware/README.vi.md) | project KiCad của mạch amp 2.1 với BTM395 và ESP32-S3, chưa làm thử |
 | [Thêm hiệu ứng](docs/adding-effects.md#tiếng-việt) | cách viết một khối mới |
 
 ### Giấy phép

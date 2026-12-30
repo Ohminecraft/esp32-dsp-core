@@ -22,6 +22,8 @@ constexpr uint32_t LET_GO_MS  = 50;             // the audio task looks at writi
 constexpr uint32_t GIVE_UP_MS = 30000;          // a transfer that stopped
 constexpr uint32_t CUE_WAIT_MS = 300;           // a phone that connects may change the sample rate at once
 constexpr uint32_t CUE_LATE_MS = 15000;         // nobody knows any more what a sound belongs to
+constexpr uint32_t PAIRING_AFTER_MS = 3000;     // a phone that was there before comes back by itself
+constexpr uint32_t PAIRING_END_MS   = 180000;
 constexpr uint32_t EDGE       = SOUND_RATE / 200;   // 5 ms fade at both ends of a sound
 constexpr float    CUT_PER_S  = 100.0f;         // 10 ms: a sound that the next one replaces
 constexpr float    DUCKED     = 0.1f;           // the music under the sounds from SOUND_SOURCE on: -20 dB
@@ -33,6 +35,9 @@ constexpr Tone TONES[SOUND_COUNT - SOUND_SLOTS] = { { 250, 240, 1, 1.0f }, { 100
 
 static_assert(PCM_AT + SOUND_MAX_FRAMES * 4 <= SLOT_BYTES, "the longest sound does not fit into a slot");
 
+// The partition grew downwards for the last one: the others stay where they were in the flash
+constexpr uint32_t placeOf(uint8_t slot) { return (slot + 1) % SOUND_SLOTS * SLOT_BYTES; }
+
 uint32_t u32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }      // little-endian on both ends
 }
 
@@ -41,19 +46,20 @@ uint32_t u32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }      
 bool SoundPlayer::begin(bool secondInput) {
     _part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "sounds");
     if (!_part || SOUND_SLOTS * SLOT_BYTES > _part->size) return false;
-    _slots = secondInput ? SOUND_SLOTS : SOUND_SOURCE;
-    for (uint8_t s = 0; s < _slots; s++) open(s);
-    return available();
+    _available = true;
+    _forSource = secondInput;
+    for (uint8_t s = 0; s < SOUND_SLOTS; s++) if (exists(s)) open(s);
+    return true;
 }
 
 /** Makes a stored sound readable like memory, if there is one. */
 void SoundPlayer::open(uint8_t slot) {
     Header h;
-    if (esp_partition_read(_part, slot * SLOT_BYTES, &h, sizeof(h)) != ESP_OK) return;
+    if (esp_partition_read(_part, placeOf(slot), &h, sizeof(h)) != ESP_OK) return;
     if (h.magic != MAGIC || h.version != 1 || h.channels < 1 || h.channels > 2 || !h.frames || h.frames > SOUND_MAX_FRAMES) return;
     const void* p = nullptr;
     Sound& s = _sound[slot];
-    if (esp_partition_mmap(_part, slot * SLOT_BYTES, PCM_AT + h.frames * h.channels * 2, ESP_PARTITION_MMAP_DATA, &p, &s.map) != ESP_OK) return;
+    if (esp_partition_mmap(_part, placeOf(slot), PCM_AT + h.frames * h.channels * 2, ESP_PARTITION_MMAP_DATA, &p, &s.map) != ESP_OK) return;
     s.pcm      = (const int16_t*)((const uint8_t*)p + PCM_AT);
     s.frames   = h.frames;
     s.channels = (uint8_t)h.channels;
@@ -86,7 +92,7 @@ void SoundPlayer::service(bool silent, UartProtocol& uart) {
     }
     if (!silent || millis() - _lastMs < LET_GO_MS) return;
 
-    const uint32_t at = _slot * SLOT_BYTES;
+    const uint32_t at = placeOf(_slot);
     if (_state == ERASE) {
         if (_done == 0) {
             if (_buf && esp_rom_crc32_le(0, _buf, _bytes) != _head.crc) return finish(SOUND_BAD_CRC, uart);
@@ -120,7 +126,8 @@ void SoundPlayer::service(bool silent, UartProtocol& uart) {
 // ── Commands ────────────────────────────────────────────────────────────────
 
 void SoundPlayer::report(UartProtocol& uart) {
-    for (uint8_t i = 0; i < _slots; i++) {
+    for (uint8_t i = 0; i < SOUND_SLOTS && _available; i++) {
+        if (!exists(i)) continue;
         uint8_t p[7] = { 0, i, _sound[i].channels };
         memcpy(&p[3], &_sound[i].frames, 4);
         uart.sendFrame(CMD_SOUND_REPORT, MODULE_ID_SYSTEM, p, sizeof(p));
@@ -155,7 +162,7 @@ void SoundPlayer::command(const UartCommand& cmd, UartProtocol& uart) {
 
     const uint8_t op = cmd.dataLen ? d[0] : 0xFF;
     const uint8_t slot = cmd.dataLen >= 2 ? d[1] : 0xFF;
-    bool ok = available() && (op == 0 || (slot < _slots && _state == IDLE));
+    bool ok = available() && (op == 0 || (exists(slot) && _state == IDLE));
     if (ok) switch (op) {
         case 0: break;
         case 1: {
@@ -303,8 +310,9 @@ void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate, float* 
 // ── Cue ─────────────────────────────────────────────────────────────────────
 
 void SoundCue::set(uint8_t slot) {
+    _again   = _started && _slot == SOUND_PAIRING;  // over it
     _slot    = slot;
-    _started = _again = false;
+    _started = false;
     _setMs   = millis();
 }
 
@@ -323,6 +331,16 @@ void SoundCue::service(SoundPlayer& sounds, bool running) {
     if (!_again && sounds.playing()) return;        // another sound comes to its end first
     if (sounds.play((uint8_t)_slot)) _started = true;
     else _slot = -1;
+}
+
+bool PairingCue::due(bool waiting, bool free, uint32_t everyMs) {
+    const uint32_t now = millis();
+    if (!waiting) { _played = _over = false; _sinceMs = _busyMs = now; return false; }
+    if (now - _sinceMs > PAIRING_END_MS) _over = true;
+    if (!free) _busyMs = now;
+    if (!free || _over || (_played && !everyMs) || now - _busyMs < (_played ? everyMs : PAIRING_AFTER_MS)) return false;
+    _played = true;
+    return true;
 }
 
 void SourceCue::service(SoundPlayer& sounds, uint8_t source, bool heard) {

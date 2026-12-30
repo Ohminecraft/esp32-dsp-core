@@ -86,7 +86,7 @@ void PresetManager::init() {
         err = nvs_flash_init_partition("nvs2");
     }
     if (!hasMainMenuParam()) {
-        MainMenuParam mm = { 32, 50, 50, 50 };
+        MainMenuParam mm = {};
         saveMainMenuParam(&mm);
     }
 }
@@ -286,20 +286,22 @@ void applyMainMenuParam(void* ctx, DspPipeline& pl) {
 }
 
 void applyMenuVolume(const MainMenuParam& mm, DspPipeline& pl) {
-    const float db = -64.0f + mm.vol * 64.0f / 32.0f;
-    pl.getMMParamGain().setGainDb(FLOAT_TO_DB_Q8(db));
-    pl.getMMParamGain().setMute(mm.vol <= 0);
+    pl.getMMParamGain().setGainDb(FLOAT_TO_DB_Q8(mm.vol));
+    pl.getMMParamGain().setMute(mm.vol <= MENU_VOLUME_MIN_DB);
 }
 
 void applyMenuTone(const MainMenuParam& mm, uint8_t tone, DspPipeline& pl) {
     EQFilterParams p = pl.getPreEq().getBandParams(tone);
-    const float gainDb = ((float)(tone == 0 ? mm.bass : tone == 1 ? mm.mid : mm.treble) / 100.0f) * (MENU_TONE_RANGE_DB * 2.0f) - MENU_TONE_RANGE_DB;
-    p.gain = FLOAT_TO_DB_Q8(gainDb);
+    p.gain = FLOAT_TO_DB_Q8(mm.tone[tone]);
     pl.getPreEq().setBand(tone, p);
 }
 
+// Up to December 2026: volume 0..32 = silent..0 dB, bass, mid, treble 0..100 = -16..+16 dB
+constexpr size_t OLD_MENU_BYTES = 4;
+
 void PresetManager::loadMainMenuParam(MainMenuParam* param) {
     if (!param) return;
+    *param = {};
     nvs_handle_t nvsload;
     esp_err_t openErr = nvs_open("main_menu_param", NVS_READONLY, &nvsload);
     if (openErr != ESP_OK) {
@@ -307,14 +309,23 @@ void PresetManager::loadMainMenuParam(MainMenuParam* param) {
         return;
     }
 
-    size_t len = sizeof(MainMenuParam);  // buffer capacity, input to nvs_get_blob
-    esp_err_t getErr = nvs_get_blob(nvsload, "blob", param, &len);
+    union { MainMenuParam now; int8_t old[OLD_MENU_BYTES]; } b;
+    size_t len = sizeof(b);  // buffer capacity, input to nvs_get_blob
+    esp_err_t getErr = nvs_get_blob(nvsload, "blob", &b, &len);
     nvs_close(nvsload);
 
-    if (getErr != ESP_OK || len != sizeof(MainMenuParam)) {
+    if (getErr == ESP_OK && len == OLD_MENU_BYTES) {
+        const int8_t* o = b.old;
+        const MainMenuParam was = { MENU_VOLUME_MIN_DB + 2.0f * o[0], { 0.32f * (o[1] - 50), 0.32f * (o[2] - 50), 0.32f * (o[3] - 50) } };
+        b.now = was;
+    } else if (getErr != ESP_OK || len != sizeof(MainMenuParam)) {
         LOG_WARN(TAG, "main_menu_param read failed (err=%d, got %u, expected %u)",
             getErr, (unsigned)len, (unsigned)sizeof(MainMenuParam));
+        return;
     }
+    auto inside = [](float v, float low, float high) { return v == v ? constrain(v, low, high) : 0.0f; };
+    param->vol = inside(b.now.vol, MENU_VOLUME_MIN_DB, 0.0f);
+    for (int i = 0; i < 3; i++) param->tone[i] = inside(b.now.tone[i], -24.0f, 24.0f);
 }
 
 void PresetManager::saveMainMenuParam(MainMenuParam* param) {
@@ -338,7 +349,7 @@ bool PresetManager::hasMainMenuParam() {
     if (nvs_open("main_menu_param", NVS_READONLY, &nvsload) != ESP_OK) return false;
     nvs_get_blob(nvsload, "blob", NULL, &len);
     nvs_close(nvsload);
-    return len == sizeof(MainMenuParam);
+    return len == sizeof(MainMenuParam) || len == OLD_MENU_BYTES;
 }
 
 String PresetManager::getSlotKey(uint8_t slot) {

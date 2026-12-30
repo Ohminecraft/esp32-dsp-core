@@ -57,7 +57,7 @@ int main() {
     startDevice();
     g_flash.there = false; { SoundPlayer none; check(!none.begin(true) && !none.available() && !none.play(0), "no partition: no sounds"); }
     g_flash.there = true;
-    {   SoundPlayer one; one.begin(false); pc.setSounds(&one); check(frames(3) == 0 && frames(4) == 99 && !begin(4, 1, 100) && begin(3, 1, 100) && !one.forSource(), "no second input: none for the source"); send(CMD_SOUND, MODULE_ID_SYSTEM, { 4, 3 }); }
+    {   SoundPlayer one; one.begin(false); pc.setSounds(&one); check(frames(3) == 0 && frames(4) == 99 && frames(5) == 99 && !begin(4, 1, 100) && begin(3, 1, 100) && !one.forSource(), "no second input: none for the source"); check(frames(6) == 0 && begin(6, 1, 100), "no second input: one for pairing all the same"); send(CMD_SOUND, MODULE_ID_SYSTEM, { 4, 3 }); }
     check(g_sounds.begin(true) && g_sounds.forSource(), "there is room");
     pc.setSounds(&g_sounds);
     check(frames(0) == 0 && frames(1) == 0 && !g_sounds.play(0) && !cmd(3, 0), "nothing stored at first");
@@ -67,11 +67,11 @@ int main() {
     check(upload(1, b, 1) == 0 && frames(1) == 28800 && frames(0) == 48000, "the other one too, in mono", frames(1));
     { Restarted again; again.begin(true); check(again.play(0) && again.play(1), "both are there after a restart"); }
     int dumped = 0; for (const Frame& f : send(CMD_GET_ALL_STATE)) dumped += f.cmd == CMD_SOUND_REPORT;
-    check(dumped == 6, "part of a state dump", dumped);
+    check(dumped == 7, "part of a state dump", dumped);
 
     // ── refused ──
-    check(!begin(6, 2, 1000) && !begin(0, 3, 1000) && !begin(0, 2, 0) && !begin(0, 2, 240001) && begin(0, 2, 240000), "wrong slot, channels or length are refused");
-    check(!begin(5, 1, 240001) && begin(5, 1, 240000), "5 s for all of them");
+    check(!begin(7, 2, 1000) && !begin(0, 3, 1000) && !begin(0, 2, 0) && !begin(0, 2, 240001) && begin(0, 2, 240000), "wrong slot, channels or length are refused");
+    check(!begin(6, 1, 240001) && begin(6, 1, 240000), "5 s for all of them");
     check(!cmd(9) && !cmd(1) && !cmd(3, 7) && !cmd(4, 7), "wrong commands are refused");
     const uint8_t some[60] = { 1, 2, 3 };
     begin(0, 2, 1000);
@@ -103,11 +103,11 @@ int main() {
 
     {   // as long as they may be, all of them: none reaches into the next
         std::vector<std::vector<int16_t>> full;
-        for (int s = 0; s < 6; s++) { full.emplace_back(SOUND_MAX_FRAMES * 2, (int16_t)(1000 + s)); check(upload(s, full[s], 2) == 0, "longest sound stored", s); }
+        for (int s = 0; s < 7; s++) { full.emplace_back(SOUND_MAX_FRAMES * 2, (int16_t)(1000 + s)); check(upload(s, full[s], 2) == 0, "longest sound stored", s); }
         Restarted again; again.begin(true); bool same = true;
-        for (int s = 0; s < 6; s++) same = same && again.has(s) && g_flash.data[s * 0x100000 + 256] == (uint8_t)(1000 + s);
+        for (int s = 0; s < 7; s++) same = same && again.has(s) && g_flash.data[(s + 1) % 7 * 0x100000 + 256] == (uint8_t)(1000 + s);        // the partition grew downwards: the first six lie where they were in the flash
         check(same, "all of them are there after a restart"); }
-    for (int s = 4; s < 6; s++) check(cmd(4, s) && service() == 0 && frames(s) == 0, "removed", s);
+    for (int s = 4; s < 7; s++) check(cmd(4, s) && service() == 0 && frames(s) == 0, "removed", s);
     check(cmd(4, 2) && service() == 0 && cmd(4, 3) && service() == 0 && upload(0, a, 2) == 0 && upload(1, b, 1) == 0, "two of them again");
 
     // ── playing ──

@@ -65,6 +65,18 @@ enum SysKey : uint8_t {
     SYS_KEY_ENC_LONG      = 25,     // 5 s
     SYS_KEY_TONE_DB      = 26,      // level of the tones that say what the encoder changes now, -60 = none
     SYS_KEY_SOURCE_DB    = 27,      // level of the sounds for the source; only reported when there is room for them (sound_player.h)
+    SYS_KEY_PAIRING_DB   = 28,      // level of the sound while no Bluetooth device is connected; this and the next one only reported when there is room for sounds
+    SYS_KEY_PAIRING_S    = 29,      // seconds from its end until it comes again, 0..300, 0 = once
+    // volume and tone of the device itself (TFT menu, encoder, potentiometers): only reported when it has one of them
+    SYS_KEY_BASS_MIN     = 30,      // gain at the lower end, -24..0, whole dB
+    SYS_KEY_BASS_MAX     = 31,      // ... at the upper end, 0..24
+    SYS_KEY_MID_MIN      = 32,
+    SYS_KEY_MID_MAX      = 33,
+    SYS_KEY_TREBLE_MIN   = 34,
+    SYS_KEY_TREBLE_MAX   = 35,
+    SYS_KEY_STEP_VOLUME  = 36,      // dB of one step of the knob, 0.1..6: volume. Only with a knob, 37 only if it changes the tone
+    SYS_KEY_STEP_TONE    = 37,
+    SYS_KEY_STEP_SUB     = 38,
     // actions (value ignored)
     SYS_KEY_REBOOT       = 0x70,
     SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard/power/source settings (WiFi and battery are left as they are)

@@ -10,6 +10,7 @@
  *   view.pregain()     dB
  *   view.curves()      optional, total curves drawn instead of that of bands(): [{ bands, pregain, color, label, style }]
  *                      style: 'main' thick | 'edit' dashed | undefined = in the background
+ *   view.key()         optional, the same for a graph that takes the place of this one: its curves glide from here to there
  *   view.fixedGain     true: only frequency and Q can be changed here
  *   view.onEdit(i)     band i was changed or switched on
  *   view.onSelect(i)   band i was selected, -1: none
@@ -27,6 +28,7 @@ const DB_RANGES = { 3: 1, 6: 2, 12: 3, 18: 6, 24: 6, 36: 12, 48: 12 };      // Â
 const DB_RANGE_KEY = 'dspEqRange';
 const NODE_REACH = 15;                      // px, how far from its node a band can be taken
 const NUM_POINTS = 512;
+const GLIDE_MS = 200, GONE_MS = 1500;       // a panel is built again when settings were loaded: so long after the old one the curves glide
 
 const FREQ_MARKERS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
 const FREQ_LABELS = ['20', '50', '100', '200', '500', '1k', '2k', '5k', '10k', '20k'];
@@ -50,6 +52,8 @@ export const BAND_COLORS = [
     '#f472b6', '#fb923c'
 ];
 
+let goneGraph = null;                       // the graph that was destroyed last: { key, at: time, shown, dots }
+
 const eqBandKey = (b) => `${b.type}|${b.freq}|${b.gain}|${b.q}`;
 
 export class EQGraph {
@@ -67,6 +71,10 @@ export class EQGraph {
         this._dirty = true;
         this._cache = new Map();        // what it belongs to -> { key, curve }
         this._xLut = null;              // x position of every point of a curve
+        this._shown = new Map();        // what it belongs to -> curve as it was drawn
+        this._dots = [];                // band -> { freq, gain } as it was drawn
+        const from = goneGraph;
+        this._glide = from && from.key === view.key?.() && performance.now() - from.at < GONE_MS && !matchMedia('(prefers-reduced-motion: reduce)').matches ? { ...from, at: undefined } : null;
         this._addRange();
         this._listen();
         this._resize();
@@ -95,6 +103,7 @@ export class EQGraph {
 
     destroy() {
         cancelAnimationFrame(this._raf);
+        goneGraph = { key: this.view.key?.(), at: performance.now(), shown: this._shown, dots: this._dots };
         this._observer.disconnect();
         this._listeners.forEach(([target, name, fn]) => target.removeEventListener(name, fn));
     }
@@ -136,6 +145,10 @@ export class EQGraph {
         if (w < 10 || h < 10) return;
         if (!this._xLut) this._xLut = Float32Array.from({ length: NUM_POINTS }, (_, i) => this.freqToX(freqAtIndex(i, NUM_POINTS)));
 
+        if (this._glide) {
+            const now = performance.now(), t = (now - (this._glide.at ??= now)) / GLIDE_MS;
+            if (t < 1) { this._way = 1 - (1 - t) ** 3; this._dirty = true; } else this._glide = null;
+        }
         const ctx = this.ctx;
         ctx.save();
         ctx.fillStyle = COLORS.bg;
@@ -158,6 +171,13 @@ export class EQGraph {
         return curve;
     }
 
+    /** A curve on its way from the graph before. */
+    _onWay(owner, curve) {
+        const from = this._glide?.shown.get(owner), now = from ? curve.map((v, i) => from[i] + (v - from[i]) * this._way) : curve;
+        this._shown.set(owner, now);
+        return now;
+    }
+
     _trace(ctx, curve) {
         for (let i = 0; i < NUM_POINTS; i++) {
             if (i === 0) ctx.moveTo(this._xLut[i], this.dbToY(curve[i])); else ctx.lineTo(this._xLut[i], this.dbToY(curve[i]));
@@ -166,7 +186,7 @@ export class EQGraph {
 
     _drawTotal(ctx, owner, { bands, pregain, color, style }) {
         const on = bands.filter(b => b && b.enabled);
-        const curve = this._curve(owner, [pregain, ...on.map(eqBandKey)].join(), () => computeCombinedCurve(on, DSP_SAMPLE_RATE, NUM_POINTS, pregain || 0));
+        const curve = this._onWay(owner, this._curve(owner, [pregain, ...on.map(eqBandKey)].join(), () => computeCombinedCurve(on, DSP_SAMPLE_RATE, NUM_POINTS, pregain || 0)));
         const zeroY = this.dbToY(0);
         ctx.save();
         ctx.beginPath();
@@ -242,7 +262,7 @@ export class EQGraph {
         ctx.clip();
         this.view.bands().forEach((band, i) => {
             if (!band.enabled) return;
-            const curve = this._curve(`band${i}`, eqBandKey(band), () => computeBandCurve(band, DSP_SAMPLE_RATE, NUM_POINTS));
+            const curve = this._onWay(`band${i}`, this._curve(`band${i}`, eqBandKey(band), () => computeBandCurve(band, DSP_SAMPLE_RATE, NUM_POINTS)));
             const color = BAND_COLORS[i % BAND_COLORS.length];
             ctx.strokeStyle = i === this.selectedBand ? color : `${color}44`;
             ctx.lineWidth   = i === this.selectedBand ? 1.5 : 1;
@@ -256,8 +276,12 @@ export class EQGraph {
     _drawNodes(ctx) {
         ctx.font = 'bold 9px Inter, sans-serif';
         ctx.textAlign = 'center';
-        this.view.bands().forEach((band, i) => {
-            if (!band.enabled) return;
+        this._dots = this.view.bands().map((b, i) => {
+            const from = this._glide?.dots[i];
+            return !b.enabled ? null : !from ? { freq: b.freq, gain: b.gain } : { freq: from.freq * (b.freq / from.freq) ** this._way, gain: from.gain + (b.gain - from.gain) * this._way };
+        });
+        this._dots.forEach((band, i) => {
+            if (!band) return;
             const x = this.freqToX(band.freq), y = this.nodeY(band), beyond = Math.abs(band.gain) > dbRange ? Math.sign(band.gain) : 0;
             const color = BAND_COLORS[i % BAND_COLORS.length], selected = i === this.selectedBand;
             if (selected) { ctx.shadowColor = color; ctx.shadowBlur = 16; }
@@ -328,6 +352,7 @@ export class EQGraph {
 
     _down(e) {
         const { x, y } = this._pos(e);
+        this._glide = null;                     // what is taken is at its place
         this.dragBand = this._bandAt(x, y);
         this.selectBand(this.dragBand);
         if (this.dragBand < 0) return;
@@ -382,6 +407,7 @@ export class EQGraph {
     }
 
     _change(i, changes) {
+        this._glide = null;
         Object.assign(this.view.bands()[i], changes);
         this.markDirty();
         this.view.onEdit(i);

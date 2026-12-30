@@ -119,10 +119,13 @@ struct GraphNode { uint8_t id, kind, x, y, num; };
 struct GraphWire { uint8_t src, dst, pin, flags; int16_t gainQ88; };    // node IDs; flags and gain (dB*256): mixer inputs only
 #define GRAPH_WIRE_INVERT 1
 #define GRAPH_WIRE_OFF    2
+#define GRAPH_WIRE_EARLY  4             // does not wait for the inputs that come later because of a lookahead
 
 // What the user calls the blocks, one after another: [ID][length 1..GRAPH_NAME_MAX][UTF-8], not in every graph and not for every
 // block. Only the app shows them.
 #define GRAPH_NAMES_MAX      (GRAPH_MAX_NODES * (2 + GRAPH_NAME_MAX))
+// How the user has laid wires by hand. Only the app reads it: packCourses() in graph-core.js.
+#define GRAPH_COURSES_MAX    512
 
 struct DspGraph {
     uint8_t   nNodes, nWires;
@@ -130,6 +133,8 @@ struct DspGraph {
     GraphNode node[GRAPH_MAX_NODES];
     GraphWire wire[GRAPH_MAX_WIRES];
     uint8_t   names[GRAPH_NAMES_MAX];
+    uint16_t  coursesSize;
+    uint8_t   courses[GRAPH_COURSES_MAX];
 };
 
 enum GraphError : uint8_t {
@@ -178,6 +183,7 @@ struct GraphStep {
     uint8_t    late;             // mixer: another input can have up to this many blocks with a lookahead more; 0: no delay line
     uint8_t    line;             // number of the delay line, if late
     float      gain;
+    bool       early;       // mixer: GRAPH_WIRE_EARLY. Like the gain it can change while the program runs
     DspModule* m;                // filled in by the pipeline
 };
 
@@ -208,19 +214,21 @@ void graphFromChains(const uint8_t* mainIds, size_t nMain, const uint8_t* subIds
 bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* subIds, size_t& nSub, size_t& tap);
 
 // Storage and transfer format, little-endian:
-//   header 8 bytes  [version][nodes][wires][flags][0][0][CRC-16 of all other bytes]
+//   header 8 bytes  [version][nodes][wires][flags][size of the courses u16][CRC-16 of all other bytes]
 //   node   5 bytes  [id][kind][x][y][num]
-//   wire   5 bytes  [source][destination][input pin, bit 7 = inverted, bit 6 = off][gain int16, dB*256]
-//   names           see DspGraph, up to the end: version 3. A graph without names is written as version 2, which has none.
+//   wire   5 bytes  [source][destination][input pin, bit 7 = inverted, bit 6 = off, bit 5 = early][gain int16, dB*256]
+//   names           see DspGraph, up to the courses or the end: version 3. A graph without names is written as version 2, which has none.
+//   courses         see DspGraph, up to the end: version 4, only written if there are any
 // A Virtual Bass, which older firmware had, is left out by graphUnpack(): what fed it feeds what it fed.
 // Version 1 is still read. Firmware without added blocks wrote it: nodes of 4 bytes, where the ID is only the place in
 // the list and a kind below 0x80 is a module ID.
 // Without the flag GRAPH_FLAG_STEREO_SUB the graph is from before the sub output had two channels. The sub was mono then
 // with any drawing, so graphUnpack() adds the Mono block that a sub path without one was played with.
-#define GRAPH_BLOB_VERSION 3
+#define GRAPH_BLOB_VERSION 4
 #define GRAPH_FLAG_STEREO_SUB 1
-#define GRAPH_BLOB_BARE    (8 + 5 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)      // without names
-#define GRAPH_BLOB_MAX     (GRAPH_BLOB_BARE + GRAPH_NAMES_MAX)
+#define GRAPH_FLAG_COURSES    2      // written, never read: tells the app that this firmware keeps them
+#define GRAPH_BLOB_BARE    (8 + 5 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)      // without names and courses
+#define GRAPH_BLOB_MAX     (GRAPH_BLOB_BARE + GRAPH_NAMES_MAX + GRAPH_COURSES_MAX)
 size_t graphPack(const DspGraph& g, uint8_t* out);                       // returns the size, at most GRAPH_BLOB_MAX
 bool   graphUnpack(const uint8_t* in, size_t len, DspGraph& g);          // false: damaged. The graph itself is not checked
 

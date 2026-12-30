@@ -7,6 +7,10 @@
 #include <esp_sleep.h>
 #include <esp_system.h>
 #include <nvs.h>
+#if __has_include(<hal/usb_serial_jtag_ll.h>)            // the ESP32-S3; the classic ESP32 has no USB port of its own
+#include <hal/usb_serial_jtag_ll.h>
+#define HAS_USB_PORT
+#endif
 
 #include "config.h"
 #include "pin_config.h"
@@ -54,6 +58,15 @@ bool stays(bool down, uint32_t ms) {
     return pressed() == down;
 }
 
+// A chip that sleeps answers nothing: a computer that still sees the port waits for it for ever. The registers survive a restart.
+void showUsb(bool on) {
+#ifdef HAS_USB_PORT
+    const usb_serial_jtag_pull_override_vals_t none = {};
+    if (on) usb_serial_jtag_ll_phy_disable_pull_override();
+    else    usb_serial_jtag_ll_phy_enable_pull_override(&none);
+#endif
+}
+
 [[noreturn]] void sleepUntilButton() {
     s_mark = OFF_MARK;
     esp_brownout_disable();
@@ -61,6 +74,7 @@ bool stays(bool down, uint32_t ms) {
     gpio_hold_en((gpio_num_t)MUTE_PIN);
 #endif
     drive(false);
+    showUsb(false);
 
     while (!stays(false, DEBOUNCE_MS)) delay(STEP_MS);   // the button itself may supply the board while it is down
     gpio_sleep_sel_dis((gpio_num_t)BUTTON); // keeps its pull-up in light sleep
@@ -73,6 +87,7 @@ bool stays(bool down, uint32_t ms) {
 
     s_mark = 0;
     drive(true);
+    showUsb(true);
     esp_restart();
 }
 
@@ -126,6 +141,7 @@ void begin(uint32_t onHoldMs) {
         }
         s_mark = 0;
         drive(true);
+        showUsb(true);
 #if MUTE_PIN >= 0
         gpio_hold_dis((gpio_num_t)MUTE_PIN);
 #endif

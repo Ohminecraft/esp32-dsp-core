@@ -363,7 +363,7 @@ static void blocks(bool dual) {
         for (int k = r.pick(40); k > 0; k--) {
             if (dual) a.s->waitIdle();
             if (DspModule* m = p.getModuleById(0x01 + r.pick(0x30))) if (m->getModuleId() != MODULE_ID_SUB_GAIN || r.pick(4) == 0) m->setEnabled(r.pick(3) != 0);
-            p.setMixerInput((uint8_t)(0x90 + r.pick(3)), (uint8_t)r.pick(3), (uint8_t)(r.pick(3) << 4), r.pick(2) ? 1.0f : 0.0f);
+            p.setMixerInput((uint8_t)(0x90 + r.pick(3)), (uint8_t)r.pick(3), (uint8_t)(r.pick(4) << 4), r.pick(2) ? 1.0f : 0.0f);
             a.block();
             if (r.pick(2)) p.freeRetired();
         }
@@ -408,6 +408,16 @@ static void mixers(bool dual) {
     check(loudest() < 1e-6, mode, "10 ms", loudest());
     p.getCompander().disable(); a.run(20);
     check(loudest() < 1e-6, mode, "none", loudest());
+    // An input that does not wait for the others
+    late(&p.getCompander(), 5.0f); a.run(20);
+    Player::clear(); check(live(1, MIX_SYNC, 0) && !p.graphBusy(), mode, "sync off: without a break", 0); a.run(20);
+    check(Player::step(0) < 2.5 * step, mode, "sync off: largest step", Player::step(0) / step);
+    check(loudest() > 0.1 && p.getGraph()->wire[p.getGraph()->nWires - 1].flags == (GRAPH_WIRE_INVERT | GRAPH_WIRE_EARLY), mode, "sync off: the direct branch comes 5 ms before the other one", loudest());
+    check(live(0, MIX_SYNC, 0), mode, "sync off for the late one", 0); live(1, MIX_SYNC, 1); a.run(20); check(loudest() < 1e-6, mode, "sync on again: together, the late one never waits", loudest());
+    { DspGraph kept; uint8_t bytes[GRAPH_BLOB_MAX]; check(graphUnpack(bytes, graphPack(*p.getGraph(), bytes), kept) && !memcmp(kept.wire, p.getGraph()->wire, sizeof(kept.wire)), mode, "sync is stored with the graph", 0); }
+    draw([&](DspGraph& g) { g.wire[g.nWires - 1].flags |= GRAPH_WIRE_EARLY; }); check(p.isRunning(*u), mode, "sync is not another graph", 0); use(); a.run(20); check(loudest() > 0.1, mode, "a graph with it", loudest());
+    draw([&](DspGraph& g) { insert(g, 0x20, BLOCK_VOLUME, 0x90); }); use(); calm(); a.run(20); check(loudest() > 0.1, mode, "a new graph with it", loudest());
+    draw([&](DspGraph& g) { removeNode(g, 0x20); for (int i = 0; i < g.nWires; i++) g.wire[i].flags &= ~GRAPH_WIRE_EARLY; }); use(); calm(); a.run(20); check(loudest() < 1e-6, mode, "and one without it", loudest());
     late(&p.getCompander(), 3.3f); a.run(20);
     p.setProfiling(true);
     if (dual) { bool all = true; for (int k = 2; k <= 13; k++) { a.s->waitIdle(); p.setFixedSplit((size_t)k, (size_t)(k % 7)); all = all && loudest() < 1e-6; } check(all, mode, "wherever the split between the cores is", 0); a.s->waitIdle(); p.setFixedSplit(6, 2); }
@@ -423,7 +433,7 @@ static void mixers(bool dual) {
     check(fabs(loudest() / normal - 1.0024) < 1e-3, mode, "two times -6 dB is what it was", loudest() / normal);
     const GraphWire& w = p.getGraph()->wire[p.getGraph()->nWires - 1];
     check(w.src == MODULE_ID_PRE_GAIN && w.gainQ88 == -6 * 256 && w.flags == 0, mode, "the graph has the values, for presets and the app", w.gainQ88);
-    check(!live(2, MIX_GAIN, 0) && !live(0, 0x30, 0) && !live(0, MIX_GAIN, 24.1f) && !live(0, MIX_GAIN, NAN) && !live(0, MIX_GAIN, -61) && !p.setMixerInput(0x91, 0, MIX_GAIN, 0), mode, "no such input, no such mixer, out of range", 0);
+    check(!live(2, MIX_GAIN, 0) && !live(0, 0x40, 0) && !live(0, MIX_GAIN, 24.1f) && !live(0, MIX_GAIN, NAN) && !live(0, MIX_GAIN, -61) && !p.setMixerInput(0x91, 0, MIX_GAIN, 0), mode, "no such input, no such mixer, out of range", 0);
 
     // The same drawing with other gains: also without a break
     check(draw([&](DspGraph& g) { for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == 0x90) g.wire[i].gainQ88 = -12 * 256; }) == GRAPH_OK && p.isRunning(*u), mode, "other gains are not another graph", 0);

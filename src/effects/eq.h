@@ -16,7 +16,7 @@ class ParametricEQ : public DspModule {
     friend class LeftRightEQ;
     friend class IndexSelectableFilter;
     friend class DynamicEQ;
-    friend class Display;
+    friend struct MenuTable;
     friend struct BlockParams;
 public:
     ParametricEQ() : _pregain(1.0f) {

@@ -34,6 +34,8 @@ public:
     /** Wire up the battery monitor instance so CMD_GET_BATTERY_STATUS can report on it. */
     void setSounds(SoundPlayer* s) { _sounds = s; }      // only if the device has room for them
     void setBatteryMonitor(BatteryMonitor* batteryMgr);
+    /** Laid over every preset that a command loads: volume and tone of the TFT menu. */
+    void setOverlay(PresetPostApplyFn post, void* ctx) { _overlay = post; _overlayCtx = ctx; }
 
     /** Call from the control task loop to poll for UART commands. */
     void handleCommand(const UartCommand& cmd);
@@ -76,6 +78,8 @@ private:
     WiFiManager*   _wifiMgr = nullptr;
     BatteryMonitor* _batteryMgr = nullptr;
     SoundPlayer*    _sounds = nullptr;
+    PresetPostApplyFn _overlay = nullptr;
+    void*           _overlayCtx = nullptr;
     GraphControl    _graph;
 
     // ── Existing handlers ─────────────────────────────────────────────────────

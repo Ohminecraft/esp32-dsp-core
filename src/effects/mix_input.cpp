@@ -3,9 +3,10 @@
 #include <string.h>
 #include "../utils/psram.h"
 
-bool MixInput::begin(uint8_t mixer, uint8_t late, float gain) {
+bool MixInput::begin(uint8_t mixer, uint8_t late, float gain, bool sync) {
     _mixer = mixer;
     _gain  = _target = gain;
+    _sync  = _syncTo = sync;
     if (!late) return true;
     _size = (size_t)late * MIX_LATE_MAX + DSP_FRAME_SIZE;
     _ring = (float*)PSRAM_MALLOC(_size * 2 * sizeof(float));
@@ -34,9 +35,12 @@ static void IRAM_ATTR scale(float* d, const float* a, size_t n, bool add, float 
 
 void IRAM_ATTR MixInput::mix(float* dst, const float* src, size_t n, bool add, size_t delay) {
     if (n == 0) return;
-    const float to = _target, step = (to - _gain) / (float)n;
+    const bool  other = _ring && _sync != _syncTo;       // to silence with the delay it had
+    const float to = other ? 0.0f : _target, step = (to - _gain) / (float)n;
     float g = _gain;
     _gain = to;
+    if (!_sync) delay = 0;
+    _sync = _syncTo;
     if (!_ring || n > _size) { scale(dst, src, n, add, g, step); return; }
 
     // The ring is fed even when the delay is 0, so that a new delay reads real history

@@ -301,7 +301,7 @@ function eqPanel(body, ctx, sides, view = {}) {
     };
     if (sides.length > 1) tabs(body, sides.map(s => s.label), now, (k) => { now = ctx.ui.side = k; editor.render(); paint(); });
     const editor = eqEditor(body, {
-        ...view, send,
+        ...view, send, key: () => `${ctx.id} ${now}`,
         bands: () => view.count ? eq().bands.slice(0, view.count) : eq().bands,
         pregain: () => eq().pregain,
         curves: sides.length > 1 ? () => sides.map((s, k) => ({ bands: eq(k).bands, pregain: eq(k).pregain, color: s.color, label: s.label, style: k === now ? 'main' : undefined }))
@@ -585,6 +585,7 @@ function isfPanel(body, ctx) {
 
     const bar = el(body, 'div', 'isf-tab-bar'), meta = el(body, 'div', 'isf-preset-meta');
     const editor = eqEditor(body, {
+        key: () => `${ctx.id} ${now}`,
         bands: () => preset(now).bands, pregain: () => preset(now).pregain,
         curves: () => Array.from({ length: count() }, (_, p) => ({
             bands: preset(p).bands, pregain: preset(p).pregain, color: BAND_COLORS[p % BAND_COLORS.length], label: `P${p + 1}: ${preset(p).threshold.toFixed(0)} dB`,
@@ -634,7 +635,7 @@ function isfPanel(body, ctx) {
 
 // ─── Mixer ───────────────────────────────────────────────────────────────────
 
-/** inputs: [{ pin, name of what feeds it }]. get(pin): its wire in the graph. set(pin, { gain } | { invert } | { off }) */
+/** inputs: [{ pin, name of what feeds it }]. get(pin): its wire in the graph. set(pin, { gain } | { invert } | { off } | { early }) */
 function mixer(body, inputs, get, set) {
     const { min, max } = cliTables.MIX_PARAMS.gain, paints = [];
     if (!inputs.length) el(body, 'p', 'hint', 'No input connected');
@@ -643,7 +644,8 @@ function mixer(body, inputs, get, set) {
         el(part, 'h3', '', `Input ${pin + 1}: ${name}`);
         paints.push(toggle(part, 'On', () => !of('off')(), (on) => set(pin, { off: on ? 0 : 1 })),
                     slider(part, [0, 'Gain', min, max, 0.1, 'dB'], of('gain'), (v) => set(pin, { gain: Math.round(v * 256) / 256 })),
-                    toggle(part, 'Phase invert', () => !!of('invert')(), (on) => set(pin, { invert: on ? 1 : 0 })));
+                    toggle(part, 'Phase invert', () => !!of('invert')(), (on) => set(pin, { invert: on ? 1 : 0 })),
+                    toggle(part, 'Sync delay', () => !of('early')(), (on) => set(pin, { early: on ? 0 : 1 })));
     }
     return { refresh: () => paints.forEach(paint => paint()) };
 }

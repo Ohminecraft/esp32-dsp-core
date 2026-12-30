@@ -163,6 +163,15 @@ An effect with bands or modes of its own also needs an entry in `TREES`, `of()` 
 
 Raise the number after `?v=` in `index.html`.
 
+**The menu of the TFT**, `src/control/display/menu_params.cpp`: the values in the struct `MenuTable`, `case BLOCK_STEREO_WIDTH: return width();` beside the other types there, and `case BLOCK_STEREO_WIDTH: return "Stereo Width";` in `typeName()`. Without them the display lists the effect without a name and with nothing but its switch.
+
+```cpp
+    static List width() {           // name, unit, smallest, largest, step, digits, how the step grows, names, read, write, when it is shown
+        static const MenuParam P[] = { { "Width", "%", 0, 200, 1, 0, EVEN, nullptr, GET(StereoWidth, x.getWidth()), SET(StereoWidth, x.setWidth(v)), nullptr } };
+        return LIST(P);
+    }
+```
+
 ### 6. Tests
 
 - `test/host/test_blocks.cpp`: a line in `edits()` with one call of every setter, and one in `builtin()`. An effect with filters also goes into the list in `filters()`:
@@ -178,7 +187,7 @@ Raise the number after `?v=` in `index.html`.
 - `test/host/test_cli_graph.mjs`: `width: 'width1'` in `TYPES`.
 
 ```bash
-ONLY="blocks cli schematic schem_file" bash test/host/run.sh
+ONLY="blocks cli schematic schem_file menu_params display" bash test/host/run.sh
 pio run -e esp32s3
 pio run -e esp32
 ```
@@ -189,7 +198,7 @@ These tests check that the block can be created and deleted, that every paramete
 
 - `BlockParams`: at the end of `head()` or `item()`, with the value at which the effect sounds as it did before. Never move or remove an entry: older presets are read by position.
 - `param_controller.cpp`: the next free number in `handleSetParam()` and `sendBlock()`.
-- `cli-core.js`, with `grid` if the firmware keeps the value in steps, and `block-panels.js`, as above.
+- `cli-core.js`, with `grid` if the firmware keeps the value in steps, `block-panels.js` and `menu_params.cpp`, as above.
 - `test_blocks.cpp`: a line in `edits()`.
 
 A hidden parameter, which only the CLI has as `<block>.adv.<name>`, needs less: a `float` member with its usual value, a line `f.hidden(w._limit, 0, 24, 6);` (value, smallest, largest, usual) at the end of `head()`, and `static void changed(StereoWidth& w)` beside it if something has to be calculated again. Preset, command and report follow from that line. In the app add it at the end of the `hidden({ ... })` list of the effect in `cli-core.js`, in the same order. For its first one, write `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` into its entry in `TYPE_GROUPS`. In `test_blocks.cpp` add a line to `HIDDEN`.
@@ -237,6 +246,8 @@ Hiệu ứng có band hoặc mode riêng thì cần thêm mục trong `TREES`, `
 
 Nhớ tăng số sau `?v=` trong `index.html`.
 
+Menu trên màn hình cần thêm thông số trong `src/control/display/menu_params.cpp`, code mẫu ở phần tiếng Anh. Thiếu phần này thì trên màn hình hiệu ứng không có tên và chỉ bật tắt được.
+
 ### 6. [Test](#6-tests)
 
 Thêm hai dòng vào `test_blocks.cpp` (effect có filter thì thêm cả vào danh sách trong `filters()`), một mục vào `test_cli_graph.mjs`, rồi chạy test và build cả hai môi trường. Sau đó nghe thử trên board: 44.1, 48 và 96 kHz, một nhân và hai nhân, im lặng và mức tối đa, bật tắt, lưu và nạp preset. So sánh ở cùng độ lớn, vì cái nào to hơn thì luôn nghe có vẻ hay hơn.
@@ -245,6 +256,6 @@ Thêm hai dòng vào `test_blocks.cpp` (effect có filter thì thêm cả vào d
 
 - `BlockParams`: thêm vào **cuối** `head()` hoặc `item()`, với giá trị khiến hiệu ứng nghe như trước đây. Không đổi chỗ, không bỏ mục nào, vì preset cũ được đọc theo vị trí.
 - `param_controller.cpp`: số tiếp theo chưa dùng trong `handleSetParam()` và `sendBlock()`.
-- `cli-core.js` (kèm `grid` nếu firmware lưu theo bậc), `block-panels.js` và một dòng trong `edits()` của `test_blocks.cpp`.
+- `cli-core.js` (kèm `grid` nếu firmware lưu theo bậc), `block-panels.js`, `menu_params.cpp` và một dòng trong `edits()` của `test_blocks.cpp`.
 
 Thông số ẩn (chỉ có trong CLI, `<khối>.adv.<tên>`) thì gọn hơn: một biến `float` với giá trị thường dùng, một dòng `f.hidden(w._limit, 0, 24, 6);` (giá trị, nhỏ nhất, lớn nhất, thường dùng) ở cuối `head()`, và `static void changed(StereoWidth& w)` bên cạnh nếu có gì phải tính lại. Preset, lệnh và báo cáo tự có từ dòng đó. Trong app thêm vào cuối danh sách `hidden({ ... })` của hiệu ứng trong `cli-core.js`, đúng thứ tự. Nếu là thông số ẩn đầu tiên thì ghi `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` vào mục của nó trong `TYPE_GROUPS`. Thêm một dòng vào `HIDDEN` trong `test_blocks.cpp`.

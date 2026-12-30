@@ -110,7 +110,7 @@ Added blocks have no bit. Their state is in the list of blocks (`5F`).
 | `5C` / `5D` | GET / REPORT_GRAPH | the graph in parts like those of `5B` |
 | `5E` / `5F` | GET / REPORT_BLOCKS | `[index][number of parts]` and up to 12 x `[block ID][type][flags][load u16]`. Flags: bit 0 = switched on, bit 1 = running. Load in 0.1 % of one core |
 | `60` / `61` | GET / REPORT_CORE_LOAD | `[core 0 u16][core 1 u16]`, time for one block in 0.1 % of the time there is. `FFFF` = this core does no audio |
-| `65` | SOUND | `[0]` list, `[1][slot][channels][frames u32]` a new sound follows, `[2][slot][CRC-32 u32]` store it, `[3][slot]` play, `[4][slot]` remove. Slot 0 = switching on, 1 = off, 2 = Bluetooth device connected, 3 = disconnected, 4 = source changed to Bluetooth, 5 = to the second input. ACK 0 or 1 |
+| `65` | SOUND | `[0]` list, `[1][slot][channels][frames u32]` a new sound follows, `[2][slot][CRC-32 u32]` store it, `[3][slot]` play, `[4][slot]` remove. Slot 0 = switching on, 1 = off, 2 = Bluetooth device connected, 3 = disconnected, 4 = source changed to Bluetooth, 5 = to the second input, 6 = no Bluetooth device connected. ACK 0 or 1 |
 | `66` | SOUND_DATA | `[offset u32][up to 60 bytes]`, no ACK. At most 1920 bytes ahead of the last report: the receive buffer of the device holds 4096 bytes, and USB drops the rest. 16-bit PCM, 48 kHz, 1 or 2 channels, at most 240000 frames |
 | `67` | SOUND_REPORT | `[0][slot][channels][frames u32]` what is stored, 0 frames = nothing, also in a state dump. Without a second input slots 4 and 5 are missing. `[1][bytes u32]` received without a gap, every 960 bytes and at a gap. `[2][result]` stored or removed: 0 done, 1 wrong checksum, 2 flash error |
 
@@ -126,6 +126,7 @@ After a graph was accepted, the device reports it, the parameters of the blocks 
 | `4C` / `4D` | GET / REPORT_BATTERY | `[present][state][charge % f32][voltage f32][current mA f32][used mAh f32][capacity mAh f32]`, state 0 = normal, 1 = warning, 2 = critical, 3 = charging |
 | `56` / `57` | LOG_CONTROL / LOG_DATA | `[log 0/1][CPU profile 0/1]`, ends by itself after 10 s, so repeat it. The answer is text; an empty `57` in the state dump = supported |
 | `58` / `59` / `5A` | SYS_SET / GET / REPORT | `[key u8][value f32]`, see [System settings](#6-system-settings). `58` is answered with an ACK and all settings |
+| `6A` / `6B` | CRASH / CRASH_REPORT | `[0]` get, `[1]` forget (ACK 0 = erased, then the report). Report: `[index][count][up to 60 bytes of text]`, `[0][0]` = nothing recorded. The text has the lines `task=`, `reason=` (only for an assert or a watchdog), `cause=<EXCCAUSE> <EXCVADDR>`, `at=<program counter> <callers>` and `elf=<first digits of the SHA-256 of firmware.elf> <1 = the firmware that runs now>`. Also part of a state dump if there is a record |
 | `68` / `69` | SYS_TEXT_SET / REPORT | `[key u8][1 to 48 bytes]`, a setting that is a text without control characters. Key 1 = AT command that asks for the connected device, 2 = text that its answer has when there is one. `68` is answered like `58`. Reported with the other settings, only by a device that can ask and store sounds. Keys 3 to 5 = AT commands for the encoder, only reported with keys 19 to 25, without text = none. Keys 6 and 7 = AT commands for one step of the Bluetooth volume up and down, reported with them |
 | `50` | BT_AT_SEND | bytes for the Bluetooth module, unchanged, without ACK. No data = ask for `52` |
 | `51` | BT_AT_RX | `[0][bytes from the Bluetooth module]` |
@@ -166,7 +167,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | DRC, common | 0 mode (0 full, 1 two bands, 2 three bands), 1 crossover (0 Butterworth 1st order, 1 Linkwitz-Riley 2nd, 2 Linkwitz-Riley 4th, 3 Q-controlled 2nd) |
 | DRC, common, SET | 2 frequency 1 Hz, 3 frequency 2 Hz, 4 Q 1, 5 Q 2 |
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
-| Mixer, input i | i gain -60 to 24 dB, `10` + i inverted, `20` + i on, i = 0 to 3. Only for an input with a wire |
+| Mixer, input i | i gain -60 to 24 dB, `10` + i inverted, `20` + i on, `30` + i waits for the inputs that come later because of a lookahead, i = 0 to 3. Only for an input with a wire |
 | Every type with filters | `40` how they are calculated: 0 biquad, 1 SVF. All types but Gain and Compander |
 | Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling. Dynamic EQ `50` rms. ISF `50` hysteresis. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling. Loudness `50` average, `51` gate. Values outside the range are limited, a number that the type does not have is refused |
 | DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
@@ -217,6 +218,10 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | 21 / 22 / 23 / 24 / 25 | encoder: one, two, three clicks, held 1 s, 5 s | 0 none, 1 tone, 2 source, 3 next preset, 4 mute, 5 WiFi, 6 to 8 AT command 1 to 3 |
 | 26 | level of the tones that say what the encoder changes now | -60 to 0 dB, -60 = none. Not with tone potentiometers |
 | 27 | level of the sounds for the source | -60 to 0 dB. Only reported when the device can store them |
+| 28 | level of the sound while no Bluetooth device is connected | -60 to 0 dB. Like 29 only reported when the device can store sounds |
+| 29 | from the end of that sound to its next start | 0 to 300 s, 0 = only once |
+| 30 / 31, 32 / 33, 34 / 35 | lowest and highest gain of bass, mid, treble at a knob of the device | -24 to 0 dB, 0 to 24 dB, whole numbers. Only reported by a device with an encoder, tone potentiometers or a display |
+| 36 / 37 / 38 | one step of the encoder: volume, tone, sub level | 0.1 to 6 dB. Only reported by a device with an encoder or a display |
 | `70` | restart | value ignored |
 | `71` | forget the stored settings, except WiFi and battery | value ignored |
 | `80`-`85` | read only | muted now, input level dBFS, GPIO of the mute output (-1 = none), two cores available, master mode, WiFi available |
@@ -231,20 +236,24 @@ Keys from `70` on are hexadecimal.
 ### 7. Graph format
 
 ```
-header   8 bytes   [version][number of nodes][number of wires][flags][0][0][CRC-16 of all other bytes]
+header   8 bytes   [version][number of nodes][number of wires][flags][size of the courses u16][CRC-16 of all other bytes]
 node     5 bytes   [ID][kind][x][y][number]
-wire     5 bytes   [from ID][to ID][input, bit 6 = off, bit 7 = inverted][gain dB x 256 i16]
+wire     5 bytes   [from ID][to ID][input, bit 5 = does not wait, bit 6 = off, bit 7 = inverted][gain dB x 256 i16]
 name     2 to 34   [ID][length 1-32][UTF-8]
+course   3 + 2n    [to ID][input, bits 2-3 = side it leaves, bits 4-5 = side it arrives at][n][n x i16]
 ```
 
-- Version 2 has no names, version 3 has them behind the wires, up to the end: only for blocks that have one, and each once. The device stores names and sends them back, it does not use them.
+- Version 2 has neither names nor courses. Version 3 has names behind the wires, up to the end. Version 4 has the courses at the end and the names, if any, in front of them; the header says how many bytes the courses take, at most 512. The device writes the lowest version that holds everything, and firmware before courses refuses version 4.
+- Names: only for blocks that have one, and each once. The device stores names and sends them back, it does not use them.
+- A course is the way of a wire that was laid by hand: the lines on which it turns, x and y in turn, in px of the drawing at 100 %. A wire that leaves at the left or right starts with x, one that leaves at the top or bottom with y. Sides: 0 left, 1 right, 2 top, 3 bottom. At most 12 numbers. Wires without one are routed by the app. The device keeps them like names.
+- Bit 1 of the flags is written by the device: it keeps courses. Without it the app does not offer to lay wires.
 - Bit 0 of the flags: the sub is stereo unless a Mono block is on its way. Always set it. Without it the graph counts as one from before the sub output had two channels, and the device adds the Mono block that a sub path without one was played with.
 
 - The CRC-16 is that of `src/utils/crc16.h`.
 - Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker, 13 Limiter, 14 Delay, 15 Crossover, 16 Loudness.
 - Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono, `85` AUX IN. The IDs of mixers, Mono blocks and AUX IN are free ones from `83` on.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
-- Input, off, inversion and gain of a wire only matter for mixers. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.
+- Input, its bits 5 to 7 and the gain of a wire only matter for mixers. Bit 5 is the opposite of parameter `30`. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.
 
 Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice (AUX IN may be missing), 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 no longer used, 11 more parallel branches than the device can run (the classic ESP32: any mixer), 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
 
@@ -296,7 +305,7 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 ### 3. Những chỗ dễ nhầm
 
 - **Số của tham số** từ `10` trở lên trong bảng là số hex. Của Compander: `10`-`14` là detector, thời gian trung bình, attack/release của gain và make-up gain, `20` trở đi là năm điểm của đường cong. Tham số `40` chọn cách tính filter (0 biquad, 1 SVF) cho mọi khối có filter. Từ `50` trở đi là các [thông số ẩn](./parameter-tuning.md#thông-số-ẩn), mỗi loại khối một danh sách riêng.
-- **Mixer**: gain, cực tính và bật/tắt của từng ngõ vào thuộc về dây trong sơ đồ. Lệnh `01` đổi được ngay khi đang phát, còn giá trị hiện tại thì đọc trong sơ đồ (`5D`), không có báo cáo riêng.
+- **Mixer**: gain, cực tính, bật/tắt và sync của từng ngõ vào thuộc về dây trong sơ đồ. Lệnh `01` đổi được ngay khi đang phát, còn giá trị hiện tại thì đọc trong sơ đồ (`5D`), không có báo cáo riêng.
 - **Band EQ**: gửi đi thì gain là dB x 256, Q là Q x 1024; thiết bị báo về thì là giá trị thật.
 - **Ratio**: của Compander luôn là x 100. Của DRC gửi đi x 100, báo về giá trị thật.
 - **Tham số chung của DRC**: số 3 và 4 khi gửi và khi báo về khác nhau, xem [bảng tham số](#4-parameters-of-command-01).
@@ -310,7 +319,7 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 
 1. Ghép header, các node và các wire theo [định dạng](#7-graph-format), tính CRC-16.
    - Luôn đặt bit 0 của byte flags. Thiếu nó thì thiết bị coi đây là sơ đồ từ thời ngõ ra sub chỉ có một kênh, và tự thêm khối Mono nếu đường sub chưa có.
-   - Khối có tên thì version là 3 và bảng tên nằm sau các dây, không có tên thì là 2. Thiết bị chỉ lưu tên rồi gửi trả lại.
+   - Khối có tên thì version là 3 và bảng tên nằm sau các dây, không có tên thì là 2. Có dây do người dùng tự đi thì version là 4, đường đi của các dây nằm ở cuối, sau bảng tên, và header ghi số byte của phần đó. Thiết bị chỉ lưu tên và đường đi rồi gửi trả lại. Firmware cũ hơn từ chối version 4.
 2. Chia thành phần tối đa 60 byte, gửi lần lượt bằng `5B`, chờ ACK của từng phần.
 3. Phần cuối có ACK 0 là sơ đồ được nhận. Sau đó thiết bị báo lại sơ đồ, tham số của các khối mới và danh sách khối.
 4. Bị từ chối thì ACK là `[1][mã lỗi][ID khối, FF = không có]`, sơ đồ đang chạy giữ nguyên.

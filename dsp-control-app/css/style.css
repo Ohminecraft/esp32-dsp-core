@@ -1422,12 +1422,48 @@ body {
 }
 
 /* ═══ Tab bar ═══ */
-.out-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+.out-tabs { position: sticky; top: -8px; z-index: 6; display: flex; gap: 6px; margin: -8px 0 0; padding: 8px 0; background: var(--bg-body); }
 .out-tab {
     padding: 6px 16px; border: 1px solid var(--border); border-radius: var(--radius-md);
     background: var(--bg-card); color: var(--text-secondary); cursor: pointer; font-size: 12px; font-weight: 600;
 }
 .out-tab.active { background: var(--bg-graph); color: #fff; border-color: var(--bg-graph); }
+/* ═══ System tab ═══ */
+.sy-root { min-width: 0; border: 0; columns: 2 400px; column-gap: 10px; }
+.sy-root:disabled { opacity: 0.75; }
+.sy-group { break-inside: avoid; margin-bottom: 10px; padding: 10px 14px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.sy-title { margin-bottom: 4px; font-size: 14px; font-weight: 700; }
+.sy-row { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 12px; }
+.sy-label { flex: 0 0 150px; font-weight: 600; color: var(--text-secondary); }
+.sy-number { display: inline-flex; align-items: center; gap: 5px; }
+.sy-number .num-input { width: 62px; padding: 4px 6px; text-align: right; }
+.sy-unit, .sy-to { font-size: 11px; color: var(--text-secondary); }
+.sy-word { font-size: 12px; font-weight: 600; }
+.sy-value { font: 600 12px var(--font-mono); }
+.sy-text { flex: 1; min-width: 0; padding: 4px 8px; font: 600 12px var(--font-mono); color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border); border-radius: 4px; }
+.sy-row .drc-select { min-width: 0; max-width: 280px; }
+.sy-row :is(input, select, button):focus-visible, .sy-actions button:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 2px; }
+/* The levels and the threshold under them have one scale: what is left of the knob counts as quiet */
+.sy-side { flex: 0 0 104px; }
+.sy-track { position: relative; flex: 1; height: 8px; border-radius: 4px; background: #e5e7eb; overflow: hidden; }
+.sy-fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--accent-green); transition: width 0.3s ease; }
+.sy-fill.sy-quiet { background: var(--text-dim); }
+.sy-length { flex: 1; min-width: 44px; font: 600 12px var(--font-mono); }
+.sy-length.sy-busy { color: var(--accent-dark); }
+.sy-row[data-kind=sound] .num-input { width: 46px; }
+.sy-buttons, .sy-actions { display: flex; gap: 4px; }
+.sy-buttons .btn { padding: 4px 8px; }
+.sy-actions { gap: 8px; margin-top: 10px; }
+.sy-again { background: var(--accent-red); border-color: var(--accent-red); color: #fff; }
+.sy-again:hover { color: #fff; border-color: #dc2626; background: #dc2626; }
+@media (max-width: 760px) {
+    .sy-label { flex-basis: 130px; }
+    .sy-row[data-kind=sound] { flex-wrap: wrap; padding: 4px 0; }
+    .sy-row[data-kind=sound] .sy-label { flex: 1 0 60%; }
+    .sy-row[data-kind=sound] .sy-length { flex: 0 0 auto; }
+    .sy-buttons { margin-left: auto; }
+}
+
 /* ═══ CLI tab: commands and their replies between the lines of the log ═══ */
 .dbg-panel { display: flex; flex-direction: column; gap: 8px; }
 .dbg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
@@ -1536,6 +1572,7 @@ body {
 .sc-wire:hover .sc-wire-line { stroke-width: 3; }
 .sc-wire.sc-selected .sc-wire-line, .sc-wire.sc-over .sc-wire-line { stroke: var(--accent); stroke-width: 4; }
 .sc-wire-new { stroke: var(--accent); stroke-dasharray: 5 4; }
+.sc-cancel { margin-left: 12px; padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: inherit; text-decoration: underline; cursor: pointer; }
 
 .sc-block {
     --lane: var(--text-dim);
@@ -1569,6 +1606,12 @@ body {
 .sc-block.sc-target { border-color: var(--accent); cursor: pointer; }
 .sc-block.sc-source, .sc-block.sc-over { outline: 2px solid var(--accent); outline-offset: 1px; }
 .sc-block.sc-refused { border-color: var(--accent-red); outline: 2px solid var(--accent-red); outline-offset: 1px; }
+.sc-block.sc-refused { animation: sc-refused 260ms ease-out 2; }
+.sc-new { animation: sc-new 180ms ease-out; }
+.sc-block.sc-done { animation: sc-done 900ms ease-out; }                  /* LIT_MS in schematic.js */
+@keyframes sc-new { from { opacity: 0; } }
+@keyframes sc-done { from { box-shadow: inset 4px 0 0 var(--lane), 0 0 0 7px color-mix(in srgb, var(--accent-green) 55%, transparent); } }
+@keyframes sc-refused { from { box-shadow: inset 4px 0 0 var(--lane), 0 0 0 10px color-mix(in srgb, var(--accent-red) 45%, transparent); } }
 .sc-block:hover { z-index: 3; }
 .sc-block.sc-moving { cursor: grabbing; opacity: 0.85; z-index: 3; }
 .sc-moving, .sc-moving * { pointer-events: none; }
@@ -1611,6 +1654,8 @@ body {
 .sc-placing .sc-pin.sc-pin { pointer-events: none; }
 .sc-dragging, .sc-dragging * { cursor: grabbing !important; user-select: none; }
 .sc-boxing, .sc-boxing * { cursor: default !important; }
+.sc-pull-x, .sc-pull-x * { cursor: ew-resize !important; }
+.sc-pull-y, .sc-pull-y * { cursor: ns-resize !important; }
 .sc-ghost {
     position: fixed; left: 10px; top: 10px; padding: 7px 14px; text-align: center; font: 600 12px var(--font-ui); z-index: 900; pointer-events: none;
     background: var(--bg-card); border: 1px solid var(--accent); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg);
@@ -1650,7 +1695,7 @@ body {
 }
 @media (max-width: 760px) {
     #main-content { padding: 6px; }
-    .out-tabs { margin-bottom: 6px; }
+    .out-tabs { top: -6px; margin-top: -6px; padding: 6px 0; }
     .bottom-label { display: none; }
     .bottom-section:last-child { flex: 1; min-width: 0; }
     #status-text { font-size: 10px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
@@ -1668,4 +1713,10 @@ body {
     .sc-open .sc-stretch-panel { width: auto; height: 18px; margin: -5px 0; cursor: row-resize; }
     .sc-stretch-panel::after { width: 44px; height: 4px; }
     .sc-open .sc-palette { display: none; }
+}
+
+/* The system asks for less motion. The pin that is held keeps its ring: it shows how long to hold */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0s !important; }
+    .sc-new, .sc-done, .sc-refused { animation: none !important; }
 }

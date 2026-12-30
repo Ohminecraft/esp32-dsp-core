@@ -70,9 +70,11 @@ struct SysBlob {
 // Power button, automatic off, sounds. New fields at the end, as in SysBlob. Not in SysBlob: older firmware refuses a longer one with all its settings.
 constexpr bool     HAS_LATCH = POWER_PIN_OUT >= 0 && POWER_PIN_OFF >= 0;
 constexpr uint16_t POWER_MAGIC = 0x5057;
-constexpr uint16_t F_POWER_ON = 1, F_POWER_OFF = 2, F_AUTO_OFF = 4, F_SOUND = 8, F_SOURCE = 128, F_SOURCE_DB = 256;      // F_SOUND << slot
+constexpr uint16_t F_POWER_ON = 1, F_POWER_OFF = 2, F_AUTO_OFF = 4, F_SOUND = 8, F_SOURCE = 128, F_SOURCE_DB = 256, F_PAIRING_DB = 512, F_PAIRING_S = 1024, F_TONE = 2048, F_STEP = 4096;      // F_SOUND << slot; F_TONE, F_STEP: all of them
 constexpr uint8_t  IDLE_BLOCKS = 16;                // only for the automatic off and musicPlaying(): every 16th block is measured (at most 93 ms apart)
-struct PowerBlob { uint16_t magic, setMask, onMs, offMs, autoOffMin; int8_t soundDb[4]; uint8_t source; int8_t sourceDb; };
+struct PowerBlob { uint16_t magic, setMask, onMs, offMs, autoOffMin; int8_t soundDb[4]; uint8_t source; int8_t sourceDb, pairingDb; uint16_t pairingS; int8_t toneRange[3][2]; uint8_t knobStep[3]; };
+constexpr int8_t  TONE_RANGE_DB = 16, TONE_LIMIT_DB = 24;
+constexpr uint8_t KNOB_STEP[3] = { 20, 10, 10 };    // 0.1 dB: volume, tone, sub
 constexpr uint32_t MUSIC_GAP_MS = 1000;
 constexpr uint8_t  SOURCE_MIX = 2;                  // value + 1 = GRAPH_INPUT_* of what is heard
 }
@@ -125,8 +127,10 @@ void SystemControl::loadPower() {
     _powerOffMs = SHUTDOWN_COUNTDOWN_MS;
     _autoOffMin = AUTO_SHUTDOWN_TIMER_MS / 60000;
     for (volatile int8_t& db : _soundDb) db = -10;
-    _sourceDb = -10;
+    _sourceDb = _pairingDb = -10;
+    _pairingS = 10;
     _source = 0;
+    for (int i = 0; i < 3; i++) { _toneRange[i][0] = -TONE_RANGE_DB; _toneRange[i][1] = TONE_RANGE_DB; _knobStep[i] = KNOB_STEP[i]; }
     nvs_handle_t h;
     if (nvs_open("sys", NVS_READONLY, &h) != ESP_OK) return;
     PowerBlob b = {};
@@ -140,11 +144,18 @@ void SystemControl::loadPower() {
     if (_powerSet & F_AUTO_OFF)  _autoOffMin = b.autoOffMin;
     for (int i = 0; i < 4; i++) if (_powerSet & (F_SOUND << i)) _soundDb[i] = b.soundDb[i];
     if ((_powerSet & F_SOURCE) && b.source <= SOURCE_MIX) _source = b.source;
-    if (_powerSet & F_SOURCE_DB) _sourceDb = b.sourceDb;
+    if (_powerSet & F_SOURCE_DB)  _sourceDb  = b.sourceDb;
+    if (_powerSet & F_PAIRING_DB) _pairingDb = b.pairingDb;
+    if (_powerSet & F_PAIRING_S)  _pairingS  = b.pairingS;
+    for (int i = 0; i < 3; i++) {
+        if (_powerSet & F_TONE) { _toneRange[i][0] = b.toneRange[i][0]; _toneRange[i][1] = b.toneRange[i][1]; }
+        if ((_powerSet & F_STEP) && b.knobStep[i]) _knobStep[i] = b.knobStep[i];
+    }
 }
 
 void SystemControl::savePower() {
-    const PowerBlob b = { POWER_MAGIC, _powerSet, _powerOnMs, _powerOffMs, _autoOffMin, { _soundDb[0], _soundDb[1], _soundDb[2], _soundDb[3] }, _source, _sourceDb };
+    PowerBlob b = { POWER_MAGIC, _powerSet, _powerOnMs, _powerOffMs, _autoOffMin, { _soundDb[0], _soundDb[1], _soundDb[2], _soundDb[3] }, _source, _sourceDb, _pairingDb, _pairingS };
+    for (int i = 0; i < 3; i++) { b.toneRange[i][0] = _toneRange[i][0]; b.toneRange[i][1] = _toneRange[i][1]; b.knobStep[i] = _knobStep[i]; }
     nvs_handle_t h;
     if (nvs_open("sys", NVS_READWRITE, &h) != ESP_OK) {
         LOG_WARN(TAG, "settings not saved: nvs_open failed");
@@ -153,6 +164,16 @@ void SystemControl::savePower() {
     nvs_set_blob(h, "power", &b, sizeof(b));
     nvs_commit(h);
     nvs_close(h);
+}
+
+float SystemControl::toneMin(uint8_t tone) const { return _toneRange[tone][0]; }
+float SystemControl::toneMax(uint8_t tone) const { return _toneRange[tone][1]; }
+float SystemControl::knobStep(Knob k) const { return (float)_knobStep[k] * 0.1f; }
+bool SystemControl::hasStep(uint8_t k) const {
+#ifndef USING_SUB_OUT
+    if (k == KNOB_SUB) return false;
+#endif
+    return k == KNOB_TONE ? _knobTone : _knobTurns;
 }
 
 uint32_t SystemControl::readPowerOnMs() {
@@ -217,6 +238,8 @@ uint8_t SystemControl::heardInputs() const {
     return picked ? picked : graph;                 // the graph does not have the one that was picked
 }
 
+bool SystemControl::bluetoothHeard() const { return heardInputs() == GRAPH_INPUT_MAIN; }
+
 float* IRAM_ATTR SystemControl::pickSource(float* in, float* aux, size_t frames) {
     const uint8_t graph = _pipeline ? _pipeline->heardInputs() : GRAPH_INPUT_MAIN;
     if (!(graph & GRAPH_INPUT_AUX)) { _sourceGain[0] = 1.0f; return in; }
@@ -240,7 +263,7 @@ void IRAM_ATTR SystemControl::soundPlaying() {
 }
 
 bool IRAM_ATTR SystemControl::levelDue(InputLevel& in, bool seldom) {
-    if (effectiveSource() == SRC_LEVEL || _metering) return true;
+    if (effectiveSource() == SRC_LEVEL || _metering || _levelShown) return true;
     if (!seldom || ++in.skipped < IDLE_BLOCKS) return false;
     in.skipped = 0;
     return true;
@@ -263,6 +286,12 @@ void IRAM_ATTR SystemControl::feedLevel(const float* samples, size_t total) {
 void IRAM_ATTR SystemControl::feedAux(const float* samples, size_t total) {
     if (!_metering && !(heardInputs() & GRAPH_INPUT_AUX)) return;
     if (levelDue(_aux, HAS_LATCH && _autoOffMin)) measure(_aux, samples, total);
+}
+
+float SystemControl::heardPeak() const {
+    const uint8_t heard = heardInputs();
+    const float a = heard & GRAPH_INPUT_MAIN ? _main.hold : 0.0f, b = heard & GRAPH_INPUT_AUX ? _aux.hold : 0.0f;
+    return a > b ? a : b;
 }
 
 bool SystemControl::lastLoud(uint32_t& atMs) const {
@@ -388,6 +417,22 @@ bool SystemControl::set(uint8_t key, float v) {
         case SYS_KEY_SOURCE_DB:
             if (!_sourceSounds || v < -60.0f || v > 0.0f) return false;
             _sourceDb = (int8_t)lroundf(v); _powerSet |= F_SOURCE_DB; savePower(); return true;
+        case SYS_KEY_PAIRING_DB:
+            if (!_sounds || v < -60.0f || v > 0.0f) return false;
+            _pairingDb = (int8_t)lroundf(v); _powerSet |= F_PAIRING_DB; savePower(); return true;
+        case SYS_KEY_PAIRING_S:
+            if (!_sounds || v < 0.0f || v > 300.0f) return false;
+            _pairingS = (uint16_t)v; _powerSet |= F_PAIRING_S; savePower(); return true;
+        case SYS_KEY_BASS_MIN: case SYS_KEY_BASS_MAX: case SYS_KEY_MID_MIN: case SYS_KEY_MID_MAX: case SYS_KEY_TREBLE_MIN: case SYS_KEY_TREBLE_MAX: {
+            const uint8_t i = key - SYS_KEY_BASS_MIN, upper = i & 1;
+            if (!_hasTone || (upper ? v < 0.0f || v > TONE_LIMIT_DB : v < -TONE_LIMIT_DB || v > 0.0f)) return false;
+            _toneRange[i / 2][upper] = (int8_t)lroundf(v); _powerSet |= F_TONE; savePower(); return true;
+        }
+        case SYS_KEY_STEP_VOLUME: case SYS_KEY_STEP_TONE: case SYS_KEY_STEP_SUB: {
+            const uint8_t k = key - SYS_KEY_STEP_VOLUME;
+            if (!hasStep(k) || v < 0.1f || v > 6.0f) return false;
+            _knobStep[k] = (uint8_t)lroundf(v * 10.0f); _powerSet |= F_STEP; savePower(); return true;
+        }
         case SYS_KEY_SOURCE:
 #ifdef USING_AUX_IN
             if (v != 0.0f && v != 1.0f && v != 2.0f) return false;
@@ -466,6 +511,12 @@ void SystemControl::report(UartProtocol& uart) {
     }
     for (uint8_t i = 0; _sounds && i < 4; i++) send(SYS_KEY_STARTUP_DB + i, (float)_soundDb[i]);
     if (_sourceSounds) send(SYS_KEY_SOURCE_DB, (float)_sourceDb);
+    if (_sounds) {
+        send(SYS_KEY_PAIRING_DB, (float)_pairingDb);
+        send(SYS_KEY_PAIRING_S, (float)_pairingS);
+    }
+    for (uint8_t i = 0; _hasTone && i < 6; i++) send(SYS_KEY_BASS_MIN + i, (float)_toneRange[i / 2][i & 1]);
+    for (uint8_t k = 0; k < 3; k++) if (hasStep(k)) send(SYS_KEY_STEP_VOLUME + k, knobStep((Knob)k));
     send(SYS_KEY_RESET_REASON, (float)_resetReason);
     send(SYS_KEY_LAST_OFF, (float)_lastOff);
     send(SYS_KEY_FIRST_CLOCK, (float)_firstClockMs);

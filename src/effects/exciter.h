@@ -18,7 +18,7 @@
 class Exciter : public DspModule {
     friend class PresetManager;
     friend class ParamController;
-    friend class Display;
+    friend struct MenuTable;
     friend struct BlockParams;
 public:
     void init(int32_t sampleRate, int32_t numChannels) override;
