@@ -35,7 +35,8 @@ Chân ESP32 giống hệt `include/pin_config.h`.
 | J1 | pin +, điểm giữa (chỉ dùng cho 2S), pin - |
 | J2, J3, J7 | USB-C: sạc, ESP32, module Bluetooth |
 | J4 encoder | 3V3, GND, A, B, SW |
-| J5 màn hình hoặc biến trở | 3V3, GND, IO10, IO9, IO46, IO11, IO12, IO3, SDA, SCL |
+| J5 màn hình hoặc biến trở | 3V3, GND, IO10 (CS), IO9 (DC), IO46 (RESET), IO11 (SDI), IO12 (SCK), IO3 (LED), SDA, SCL |
+| J6 cảm ứng | T_CLK (IO12), T_CS (IO17), T_DIN (IO11), T_DO (IO14): cho màn hình có XPT2046, đúng thứ tự chân của nó. T_IRQ để hở |
 | J8 | IPEX, ăng-ten Bluetooth |
 | J9 | nút play |
 | J11 AUX | L, GND, R; đầy thang ở khoảng 1.6 Vrms |
@@ -60,6 +61,28 @@ Trong CLI: `set sys.batt_shunt 5`, `set sys.batt_cells 2` (hoặc 3). Khi build:
 
 Mặc định của firmware là 5 cell: phải đặt đúng số cell trong phút đầu chạy pin, nếu không bộ theo dõi pin sẽ tắt máy.
 
+## Mute và nhiễu
+
+- Amp được mute bằng chính nguồn của nó: R704 kéo chân MUTE của hai con amp lên PVCC, và GPIO 8 (`MUTE` mức cao) phải giữ chân này ở mức thấp thì nhạc mới phát. Nhờ vậy amp im lặng trong lúc ESP32 khởi động, và vẫn im khi 3.3 V đã mất mà PVCC còn đang xả.
+- R709 và C730 làm chậm sườn điện áp ở chân này xuống khoảng 2 V/ms; TPA3118D2 cho phép 10 V/ms.
+- PCM1808 lấy 5 V qua mạch lọc 22 ohm và 22 uF: R615 và C621 (`pcm5102a`), R613 và C624 (`es9018k2m`).
+
+Tất cả mới là tính toán, chưa đo.
+
+## Tụ lớn
+
+| | Đang lắp | Chỗ hàn vừa với |
+|---|---|---|
+| C310, ngõ vào boost | 2200 uF 25 V | thân 12.5 mm, chân 5 mm |
+| C318, ngõ ra boost | 470 uF 35 V | thân 10 mm, chân 5 mm |
+| C712, nguồn của amp trái và phải | 220 uF 35 V | thân 10 đến 16 mm, chân 5 hoặc 7.5 mm, tối đa 2200 uF |
+| C716, C814, nguồn của hai amp | 220 uF 35 V | thân 8 mm, chân 3.5 mm |
+
+- C712 có ba lỗ: cực + là pad vuông, hai lỗ còn lại đều là GND.
+- **Lúc đầu chỉ lắp 220 uF ở C712.** Datasheet của HT7178 khuyên tối đa 1000 uF ở ngõ ra, mà mạch đã có sẵn 1130 uF. Chỉ lắp 2200 uF khi phép thử tải bậc (bước 3 bên dưới) cho kết quả tốt, và khi đó đổi luôn C302 từ 47 nF thành 470 nF: boost sẽ khởi động chậm hơn khoảng mười lần. Nếu không đổi, lúc nạp tụ nó rút khoảng 10 A từ pin (ước tính).
+- C310 thì lắp lớn ngay được, vì nó nằm trước mạch boost.
+- Nên dùng loại trở kháng thấp, 105 °C, ví dụ Nichicon HE.
+
 ## Tản nhiệt
 
 - TPA3118D2 xả nhiệt xuống PCB. Mặt dưới có hai khung 20 x 20 mm không có chân linh kiện, là chỗ gắn tản nhiệt. **Phải dùng miếng dán tản nhiệt cách điện**; trụ đỡ PCB phải cao hơn tản nhiệt.
@@ -71,7 +94,7 @@ Mặc định của firmware là 5 cell: phải đặt đúng số cell trong ph
 1. Chưa cắm pin và loa: cấp 5 V vào J3. Đo V3IN, 3V3, 3V3A rồi nạp firmware.
 2. Nguồn phòng lab giới hạn 0.5 A vào J1, 7.4 V. Giữ nút nguồn; đo 5 V (TP101), rồi PVCC (TP104): 19.3 V, không bao giờ được quá 20 V.
 3. Thử tải bậc ở PVCC, 0.5 A lên 2 A, xem bằng oscilloscope: mạch bù của boost mới chỉ là tính toán.
-4. Dùng trở tải 8 ohm thay loa, mở nhỏ, xem có nhiễu hay điện áp DC không.
+4. Dùng trở tải 8 ohm thay loa, mở nhỏ, xem có nhiễu hay điện áp DC không. Bật tắt vài lần, xem ngõ ra có bị bụp không.
 5. Sau đó mới cắm loa, rồi tới pin có mạch bảo vệ riêng.
 
 ## Những điều chưa chắc
@@ -81,8 +104,9 @@ Mặc định của firmware là 5 cell: phải đặt đúng số cell trong ph
 - MCLK của module có đúng 256, 384 hay 512 fs ở mọi sample rate không. Nếu không, PCM1808 không có tín hiệu.
 - Chip sạc chỉ có một điểm giữa nên chỉ cân bằng pin 2S. Pin 3S phải tự cân bằng. Không chạy được 4S.
 - Boost giới hạn 12 A ở ngõ vào: ước tính 55 W khi pin 2S gần cạn, 98 W với 3S, tính chung cả ba kênh.
+- Chân MODE của mạch boost đang để hở, nên khi tải nhẹ nó bỏ bớt xung. Cách này đỡ hao pin, nhưng gợn áp có thể rơi xuống dải tần nghe được. Nối MODE xuống GND thì tần số giữ cố định. Phần này chưa quyết định.
 - Ăng-ten của ESP32 nhô ra khỏi mép PCB khoảng 6 mm. Giữ kim loại và dây cáp tránh xa nó.
 
 ## File cho nhà sản xuất
 
-`gerber/<phiên bản>/` file Gerber và khoan, `<phiên bản>-bom.csv` linh kiện, `<phiên bản>-position.csv` vị trí, `<phiên bản>.pdf` sơ đồ. Đặt mạch: 4 lớp, 1.6 mm, đồng ngoài 1 oz (2 oz tốt hơn cho phần công suất), lỗ nhỏ nhất 0.2 mm, dây nhỏ nhất 0.15 mm. Tụ không ghi gì thêm: X7R, từ 25 V. BTM395 phải được sấy trước khi hàn, xem datasheet của nó.
+`gerber/<phiên bản>/` file Gerber và khoan, `<phiên bản>-bom.csv` linh kiện, `<phiên bản>-position.csv` vị trí, `<phiên bản>.pdf` sơ đồ, `<phiên bản>-assembly.pdf` vị trí từng linh kiện. Đặt mạch: 4 lớp, 1.6 mm, đồng ngoài 1 oz (2 oz tốt hơn cho phần công suất), lỗ nhỏ nhất 0.2 mm, dây nhỏ nhất 0.15 mm. Ở những chỗ quá chật, khoảng 50 linh kiện nhỏ không có tên in trên mạch: tra chúng trong bản vẽ lắp ráp. Tụ không ghi gì thêm: X7R, từ 25 V. BTM395 phải được sấy trước khi hàn, xem datasheet của nó.

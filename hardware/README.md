@@ -35,7 +35,8 @@ The pins of the ESP32 are those of `include/pin_config.h`.
 | J1 | battery +, middle tap (2S only), battery - |
 | J2, J3, J7 | USB-C: charger, ESP32, Bluetooth module |
 | J4 encoder | 3V3, GND, A, B, SW |
-| J5 display or potentiometers | 3V3, GND, IO10, IO9, IO46, IO11, IO12, IO3, SDA, SCL |
+| J5 display or potentiometers | 3V3, GND, IO10 (CS), IO9 (DC), IO46 (RESET), IO11 (SDI), IO12 (SCK), IO3 (LED), SDA, SCL |
+| J6 touch | T_CLK (IO12), T_CS (IO17), T_DIN (IO11), T_DO (IO14): for a display with an XPT2046, in the order of its pins. T_IRQ stays open |
 | J8 | IPEX, Bluetooth antenna |
 | J9 | play button |
 | J11 AUX | L, GND, R; full scale at about 1.6 Vrms |
@@ -60,6 +61,28 @@ In the CLI: `set sys.batt_shunt 5`, `set sys.batt_cells 2` (or 3). In the build:
 
 The factory setting is 5 cells: set the right number within the first minute on battery, or the battery monitor switches the device off.
 
+## Mute and noise
+
+- The amplifiers are muted by their own supply: R704 pulls their MUTE pins up to PVCC, and GPIO 8 (`MUTE` high) has to hold them down while music plays. So they are silent while the ESP32 starts, and stay silent when the 3.3 V is gone and PVCC still runs down.
+- R709 and C730 slow the edge at these pins down to about 2 V/ms; the TPA3118D2 allows 10 V/ms.
+- The PCM1808 gets its 5 V through a filter of 22 ohm and 22 uF: R615 and C621 (`pcm5102a`), R613 and C624 (`es9018k2m`).
+
+All of this is calculated, not measured.
+
+## Large capacitors
+
+| | Fitted | Room for |
+|---|---|---|
+| C310, input of the boost | 2200 uF 25 V | 12.5 mm, leads 5 mm |
+| C318, output of the boost | 470 uF 35 V | 10 mm, leads 5 mm |
+| C712, supply of the left and right amplifier | 220 uF 35 V | 10 to 16 mm, leads 5 or 7.5 mm, up to 2200 uF |
+| C716, C814, supplies of the amplifiers | 220 uF 35 V | 8 mm, leads 3.5 mm |
+
+- C712 has three holes: + is the square pad, both others are GND.
+- **Begin with 220 uF at C712.** The data sheet of the HT7178 recommends 1000 uF at most at its output, and the board has 1130 uF already. Fit 2200 uF only after the load step (step 3 below) looks good, and change C302 from 47 nF to 470 nF with it: the boost then starts about ten times slower, else it draws an estimated 10 A from the battery while it charges the capacitor.
+- C310 may be large without that: it stands in front of the boost.
+- Take capacitors with low impedance for 105 °C, such as Nichicon HE.
+
 ## Heat
 
 - The TPA3118D2 gives its heat to the board. Two frames of 20 x 20 mm on the bottom, free of leads, mark where a heat sink goes. **Use a thermal pad that insulates**; the board needs spacers higher than the heat sink.
@@ -71,7 +94,7 @@ The factory setting is 5 cells: set the right number within the first minute on 
 1. Without battery and speakers: 5 V on J3. Check V3IN, 3V3, 3V3A, then flash the firmware.
 2. Laboratory supply with a current limit of 0.5 A at J1, 7.4 V. Hold the power button; check 5 V (TP101), then PVCC (TP104): 19.3 V, never above 20 V.
 3. Load step at PVCC, 0.5 A to 2 A, with an oscilloscope: the compensation of the boost converter is only calculated.
-4. Load resistors of 8 ohm instead of speakers, low level, look for noise and DC.
+4. Load resistors of 8 ohm instead of speakers, low level, look for noise and DC. Switch it on and off a few times and look for a pop at the outputs.
 5. Then speakers, then a battery with its own protection.
 
 ## Not certain yet
@@ -81,8 +104,9 @@ The factory setting is 5 cells: set the right number within the first minute on 
 - Whether MCLK of the module is 256, 384 or 512 fs at every rate. If not, the PCM1808 gives no signal.
 - The charger has one middle tap and balances a 2S pack only. A 3S pack must balance itself. 4S does not work.
 - The boost converter is limited to 12 A at its input: estimated 55 W with an empty 2S pack, 98 W with 3S, for all three channels together.
+- The MODE pin of the boost converter is open, so it skips pulses at light load. That saves battery, but its ripple can come down into the audible range. With MODE at GND it keeps its frequency. Not decided yet.
 - Antenna of the ESP32: it stands about 6 mm over the edge of the board. Keep metal and cables away from it.
 
 ## Files for the manufacturer
 
-`gerber/<version>/` Gerber and drill files, `<version>-bom.csv` parts, `<version>-position.csv` positions, `<version>.pdf` schematic. Order: 4 layers, 1.6 mm, copper 1 oz outside (2 oz helps the power part), smallest hole 0.2 mm, smallest track 0.15 mm. Capacitors without a mark: X7R, 25 V or more. The BTM395 has to be dried before soldering, see its data sheet.
+`gerber/<version>/` Gerber and drill files, `<version>-bom.csv` parts, `<version>-position.csv` positions, `<version>.pdf` schematic, `<version>-assembly.pdf` where each part goes. Order: 4 layers, 1.6 mm, copper 1 oz outside (2 oz helps the power part), smallest hole 0.2 mm, smallest track 0.15 mm. Where the parts stand close together, about 50 small ones have no name on the board: look them up in the assembly drawing. Capacitors without a mark: X7R, 25 V or more. The BTM395 has to be dried before soldering, see its data sheet.
