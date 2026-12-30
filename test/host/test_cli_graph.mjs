@@ -11,7 +11,7 @@ const check = (ok, name, out) => { console.log(`${ok ? 'PASS' : 'FAIL'}  CLI: ${
 
 let hook = null;                // collects what is printed instead of `out`, also after the command has ended
 // `slow`: the answers come in portions of 10 frames, one every few ms
-function connect({ filter = () => true, timeoutMs = 2000, slow = false, args = [], pickSound, lose = () => false, port = null } = {}) {
+function connect({ filter = () => true, timeoutMs = 2000, slow = false, args = [], pickSound, lose = () => false, port = null, restarts } = {}) {
     const dev = spawn(process.argv[2], args);
     const out = [];
     const hex = (b) => Buffer.from(b).toString('hex');
@@ -19,7 +19,7 @@ function connect({ filter = () => true, timeoutMs = 2000, slow = false, args = [
     const cli = createCli({
         print: (t) => (hook ?? out).push(t), connected: () => true, transport: () => 'serial', clear() {}, log() {}, profile() {},
         requestSync: () => write(CMD.GET_ALL_STATE, MODULE.SYSTEM),
-        pickSound, savePreset: (i) => write(CMD.SAVE_PRESET, MODULE.SYSTEM, [i]), loadPreset: (i) => write(CMD.LOAD_PRESET, MODULE.SYSTEM, [i]),
+        pickSound, restarts, savePreset: (i) => write(CMD.SAVE_PRESET, MODULE.SYSTEM, [i]), loadPreset: (i) => write(CMD.LOAD_PRESET, MODULE.SYSTEM, [i]),
         send: async (f) => {
             if (port) return port.send(Array.from(f), (b) => write(b[2], b[3], b.slice(6, -1)));
             const b = Array.from(f);
@@ -259,6 +259,8 @@ const noBatt = connect({ args: ['system'] });
 o = await noBatt.run('sys'); check(has(o, 'sys.last_reset = brownout', 'sys.last_off = power button', 'sys.first_clock = 1800 ms after the start'), 'why it started, what switched it off, first clock', o);
 check(has(o, 'sys.power_on_ms = 1000 ms', 'sys.power_off_ms = 5000 ms', 'sys.auto_off_min = 30 min'), 'power button and automatic off are shown', o);
 check(has(o, 'sys.aux_level = not used (graph add aux)'), 'second input: closed while the graph does not use it', o);
+noBatt.write(CMD.SYS_SET, MODULE.SYSTEM, [6, 0, 0, 0x80, 0x3f]); noBatt.write(CMD.SYS_SET, MODULE.SYSTEM, [0x85, 0, 0, 0, 0x40]);
+o = await noBatt.run('sys'); check(has(o, 'sys.wifi = on   (did not start: not enough memory)'), 'WiFi: switched on, but there was no room for it', o);
 check(noBatt.cli.complete('graph add au').join() === 'aux' && !cli.complete('graph add au').length, 'second input: completion, if the device has one', [noBatt.cli.complete('graph add au').join(), cli.complete('graph add au').join()]);
 o = await noBatt.run('graph add aux', 'graph add mix before menu_gain', 'graph connect aux mix1', 'graph apply', 'graph');
 check(has(o, 'added: aux', 'ok  graph in use', 'main: in > mix1 > [menu_gain]', 'mix1.in2: aux > mix1', 'mix1.in2 -6 dB') && !has(o, 'refused'), 'second input: mixed with the first one', o);
@@ -364,6 +366,9 @@ o = await crashed.run('crash');
 check(has(o, 'crash.task = ControlTask', 'crash.reason = write to a bad address (0x00000010)', 'crash.firmware = a1b2c3d4e', 'crash.at = 0x42012345 0x42000000', '0x4200000f') && !has(o, 'not the firmware'), 'crash: which task, why and where', o);
 o = await crashed.run('crash forget', 'crash'); check(has(o, 'forgotten', 'no crash recorded'), 'crash forget', o);
 crashed.close();
+let restarted = 0;
+const again = connect({ args: ['system'], restarts: () => restarted++ });
+o = await again.run('reboot'); again.close(); check(has(o, 'rebooting') && restarted === 1, 'reboot: the app is told, so that it reads the settings again', o);
 const sound = connect(); o = await sound.run('crash', 'crash now'); sound.close(); check(has(o, 'no crash recorded', 'usage: crash'), 'crash: nothing recorded', o);
 
 const old = connect({ filter: (f) => f.cmd !== CMD.REPORT_GRAPH });

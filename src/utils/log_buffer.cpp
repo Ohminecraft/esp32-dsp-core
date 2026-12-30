@@ -4,13 +4,22 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <esp_heap_caps.h>
+#include "psram.h"
 
-static char     s_ring[LOG_RING_SIZE];
+static char*    s_ring = nullptr;
 static size_t   s_head = 0, s_count = 0;      // oldest byte, bytes stored
 static uint32_t s_dropped = 0;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;   // logs come from both cores
 
+void logBegin() {
+    if (s_ring) return;
+    char* ring = (char*)PSRAM_MALLOC(LOG_RING_SIZE);
+    s_ring = ring ? ring : (char*)malloc(LOG_RING_SIZE);
+}
+
 void logPush(const char* s, size_t n) {
+    if (!s_ring) return;
     portENTER_CRITICAL(&s_mux);
     for (size_t i = 0; i < n; i++) {
         s_ring[(s_head + s_count) % LOG_RING_SIZE] = s[i];

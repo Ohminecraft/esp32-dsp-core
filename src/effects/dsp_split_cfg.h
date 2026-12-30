@@ -35,7 +35,7 @@
 #define DSP_WORKER_PRIORITY   20      // above control/display/TCP tasks, below the Wi-Fi driver (23)
 #endif
 #ifndef DSP_WORKER_STACK_SIZE
-#define DSP_WORKER_STACK_SIZE 16000
+#define DSP_WORKER_STACK_SIZE 4096    // blocks need less than 1.2 KB (from the frame sizes in the machine code); [PERF] Stack says what is left
 #endif
 #ifndef DSP_CORE0_WEIGHT_PCT
 #define DSP_CORE0_WEIGHT_PCT  110     // a cycle on core 0 counts as 1.1 (it has Wi-Fi etc. to run as well)

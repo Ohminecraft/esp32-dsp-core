@@ -96,7 +96,9 @@ Presets of older firmware are read and converted. In those from before the sub o
 
 ### 7. Memory
 
-Built-in effects are static. Added blocks are created on the internal heap when a graph is applied, their delay lines in PSRAM if there is any. A block that would leave less than 24 KB of internal heap is refused.
+Built-in effects are static. Added blocks are created on the internal heap when a graph is applied, their delay lines in PSRAM if there is any. A block that would leave less than 24 KB of internal heap is refused, or less than 12 KB while WiFi runs.
+
+WiFi, lwIP and the web server need 50 to 60 KB of internal RAM. They start last, on the control task, when the preset is loaded and all tasks run, and only if enough is free (`wifi_switch.h`). `malloc()` from 1 KB on takes PSRAM, so internal RAM goes to what asks for it: blocks, DMA buffers and stacks.
 
 ---
 
@@ -169,4 +171,6 @@ Preset của firmware cũ vẫn đọc được và được chuyển đổi. V�
 
 ### 7. Bộ nhớ
 
-Hiệu ứng có sẵn là biến tĩnh. Khối thêm vào được tạo trên heap nội khi áp dụng sơ đồ, đường trễ của chúng nằm trong PSRAM nếu có. Khối nào khiến heap nội còn dưới 24 KB sẽ bị từ chối.
+Hiệu ứng có sẵn là biến tĩnh. Khối thêm vào được tạo trên heap nội khi áp dụng sơ đồ, đường trễ của chúng nằm trong PSRAM nếu có. Khối nào khiến heap nội còn dưới 24 KB sẽ bị từ chối, khi WiFi đang chạy thì mức này là 12 KB.
+
+WiFi, lwIP và web server cần 50 đến 60 KB RAM nội. Chúng khởi động sau cùng, trên task Control, khi preset đã nạp và mọi task đã chạy, và chỉ khi còn đủ chỗ (`wifi_switch.h`). `malloc()` từ 1 KB trở lên lấy PSRAM, để RAM nội dành cho khối hiệu ứng, buffer DMA và stack.

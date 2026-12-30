@@ -70,6 +70,7 @@ private:
     ParamController* _paramCtrl = nullptr;
 
     uint8_t* _wsRxBuf = nullptr;
+    bool     _routed = false;           // handlers are registered
     size_t   _wsRxBufSize = 0;
 
     std::atomic<int> _wsClients{0};     // up in the network task, down in the control task (loop())

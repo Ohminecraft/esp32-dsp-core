@@ -445,6 +445,10 @@ void resetBlock(DspModule& m) {
     m.setEnabled(on);
 }
 
+static volatile bool s_wifi = false;
+void   setWifiRunning(bool on) { s_wifi = on; }
+size_t blockHeapReserve() { return s_wifi ? BLOCK_HEAP_RESERVE_WIFI : BLOCK_HEAP_RESERVE; }
+
 template <class T> static DspModule* make(uint8_t id, int32_t sampleRate) {
     static_assert(alignof(T) <= sizeof(void*), "heap_caps_malloc() aligns to a pointer");
     void* mem = heap_caps_malloc(sizeof(T), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -475,7 +479,7 @@ DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate) {
         case BLOCK_LOUDNESS:     m = make<Loudness>(id, sampleRate);              break;
     }
     if (!m) return nullptr;
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < BLOCK_HEAP_RESERVE) { destroyBlock(m); return nullptr; }
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < blockHeapReserve()) { destroyBlock(m); return nullptr; }
     resetBlock(*m);
     return m;
 }
@@ -484,7 +488,7 @@ DspModule* createMixInput(const GraphStep& s) {
     void* mem = heap_caps_malloc(sizeof(MixInput), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!mem) return nullptr;
     MixInput* m = new (mem) MixInput();
-    if (m->begin(s.block, s.late, s.gain, !s.early) && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= BLOCK_HEAP_RESERVE) return m;
+    if (m->begin(s.block, s.late, s.gain, !s.early) && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= blockHeapReserve()) return m;
     destroyBlock(m);
     return nullptr;
 }

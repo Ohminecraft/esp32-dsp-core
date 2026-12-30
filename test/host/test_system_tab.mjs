@@ -70,6 +70,7 @@ const master = { ...plain, sys: { ...plain.sys, [SYS.MASTER]: 1 } };
 check(choices(row(plain, 'mute_source')) === '0,1,2' && choices(row(master, 'mute_source')) === '0,2', 'mute: no clock to wait for in master mode', row(master, 'mute_source'));
 check(!row({ ...plain, sys: { ...plain.sys, [SYS.DUAL_AVAIL]: 0 } }, 'dualcore') && row(plain, 'dualcore'), 'one core: no switch for the second');
 check(!row(wifi(0), 'wifi') && row(wifi(1), 'wifi'), 'no WiFi in the firmware: no switch');
+check(!row(wifi(1), 'wifi_problem') && row(wifi(2), 'wifi') && sysCore.text(wifi(2), row(wifi(2), 'wifi_problem')) === 'not enough memory', 'WiFi is on but did not start: says why', row(wifi(2), 'wifi_problem'));
 
 // ── Values: what is shown, what is sent ──
 const quiet = row(plain, 'mute_ms');

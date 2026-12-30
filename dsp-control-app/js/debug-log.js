@@ -48,6 +48,7 @@ let dbgRoot = null, dbgLogEl = null, dbgBadge = null, dbgCaptureBox = null, dbgP
 /**
  * @param api.sendFrame(frame)
  * @param api.requestSync()      ask for a state dump, which redraws the app's controls
+ * @param api.restarts()         the device was told to restart
  * @param api.loadPreset(i)      same as clicking the preset button
  * @param api.isfOverrides       { module ID: dB }, shared with the panels of the ISFs
  * @param api.busy()             the Schematic tab sends a file: no commands meanwhile
@@ -61,6 +62,7 @@ export function initDebugLog(api) {
         connected: () => store.system.connected,
         transport: () => store.system.transport,
         requestSync: () => api.requestSync(),
+        restarts: () => api.restarts(),
         loadPreset: (i) => (api.loadPreset ? api.loadPreset(i) : dbgSendFn(buildLoadPreset(i))),
         savePreset: (i) => { store.setActivePreset(i); dbgSendFn(buildSavePreset(i)); },
         isfOverrides: api.isfOverrides,

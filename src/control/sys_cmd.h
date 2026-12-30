@@ -86,7 +86,7 @@ enum SysKey : uint8_t {
     SYS_KEY_MUTE_PIN     = 0x82,    // GPIO, -1 = none
     SYS_KEY_DUAL_AVAIL   = 0x83,    // dual core compiled in and worker running
     SYS_KEY_MASTER       = 0x84,    // built with USE_MASTER_MODE
-    SYS_KEY_WIFI_AVAIL   = 0x85,    // 0 in ONLY_SERIAL builds
+    SYS_KEY_WIFI_AVAIL   = 0x85,    // 0 in ONLY_SERIAL builds, 2 = switched on, but there was not enough memory to start it, else 1
     SYS_KEY_RESET_REASON = 0x86,    // why the chip started: esp_reset_reason()
     SYS_KEY_LAST_OFF     = 0x87,    // what switched it off before: SoftLatch::OffReason, 0 = not the firmware
     SYS_KEY_FIRST_CLOCK  = 0x88,    // ms after the start when the first I2S clock was reported, -1 = none yet

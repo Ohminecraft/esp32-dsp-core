@@ -82,6 +82,8 @@ public:
     bool set(uint8_t key, float value);                     // false: unknown key or value not usable
     void report(UartProtocol& uart);
     void setDualCoreAvailable(bool available) { _dualAvail = available; }
+    void setWifiNoRoom(bool failed) { _wifiNoRoom = failed; }       // it is to be on, but did not find enough memory (wifi_switch.h)
+    bool wifiNoRoom() const { return _wifiNoRoom; }
     uint8_t source() const { return _source; }              // SYS_KEY_SOURCE
 
     // ── requests for main.cpp (true once, about 300 ms after the command so its reply gets out) ──
@@ -153,7 +155,7 @@ private:
     volatile int32_t _firstClockMs = -1;
     volatile int8_t _pinMuted = -1;                         // -1 = never written
 
-    volatile bool     _wifiPending = false, _rebootPending = false;
+    volatile bool     _wifiPending = false, _rebootPending = false, _wifiNoRoom = false;
     volatile uint32_t _wifiAtMs = 0, _rebootAtMs = 0;
 };
 

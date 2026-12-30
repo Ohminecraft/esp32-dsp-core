@@ -1455,6 +1455,7 @@ document.addEventListener('DOMContentLoaded', () => {
         sendFrame,
         loadPreset: (idx) => buildPresetLoad(idx),
         requestSync: () => sendFrame(buildGetAllState()),       // the Schematic tab follows every state dump
+        restarts: () => link.restarts(Date.now()),
         isfOverrides: schematic.overrides,
         busy: () => schematic.busy()
     });

@@ -780,7 +780,7 @@ void Menu::buildWifi() {
     _v->hasSwitch = true;
     _v->switchOn = _l.settings->getWifiEnabled();
     if (!_v->switchOn) return;
-    if (!_l.wifi->isReady()) { copy(_v->status, "Connecting"); return; }
+    if (!_l.wifi->isReady()) { copy(_v->status, g_system.wifiNoRoom() ? "Not enough memory" : "Connecting"); return; }
     char name[33], word[65];
     _l.wifi->getApCredentials(name, sizeof(name), word, sizeof(word));
     const IPAddress ip = _l.wifi->getIP();

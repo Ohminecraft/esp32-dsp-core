@@ -43,6 +43,9 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
 
     // Assign module IDs for instances that share a class
     _mmparamGain.setModuleId(MODULE_ID_MMPARAM_GAIN);
+    // Silent = -100 dB: nobody hears it, but with nothing but zeros a PCM5102A switches its output off after 1024 frames,
+    // and that is a small click each time the volume goes to Silent while music plays
+    _mmparamGain.setMuteGain(1e-5f);
     _preGain.setModuleId(MODULE_ID_PRE_GAIN);
     _postGain.setModuleId(MODULE_ID_POST_GAIN);
 
@@ -191,7 +194,7 @@ GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
     }
     for (size_t i = 0; !_hasAux && i < u.graph.nNodes; i++) {           // the port of the second input is opened when the graph is in use
         const GraphNode& n = u.graph.node[i];
-        if (n.kind != GRAPH_KIND_IN_AUX || heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= BLOCK_HEAP_RESERVE + AUX_PORT_BYTES) continue;
+        if (n.kind != GRAPH_KIND_IN_AUX || heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= blockHeapReserve() + AUX_PORT_BYTES) continue;
         u.dropFresh();
         return { GRAPH_ERR_MEMORY, n.id };
     }

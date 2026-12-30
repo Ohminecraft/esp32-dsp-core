@@ -14,8 +14,8 @@
 
 // ── public: init ─────────────────────────────────────────────────────────────
 
-void WiFiManager::init() {
-    WiFi.mode(WIFI_STA); // needed before disconnect
+bool WiFiManager::init() {
+    if (!WiFi.mode(WIFI_STA)) return false; // needed before disconnect
     WiFi.disconnect(true);
     delay(100);
 
@@ -28,6 +28,15 @@ void WiFiManager::init() {
         LOG_INFO(TAG, "No saved config — starting AP mode");
         _startAP();
     }
+    return WiFi.getMode() != WIFI_MODE_NULL;
+}
+
+void WiFiManager::stop() {
+    _ready = false;
+    _isConnectingSTA = false;
+    MDNS.end();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
 }
 
 // ── public: status ────────────────────────────────────────────────────────────

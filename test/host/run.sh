@@ -83,13 +83,14 @@ wanted audio_io && job link new_sub audio_io $fake test_audio_io.cpp "$fw/audio/
 wanted audio_io && job link new_sub audio_io_mono -DSUB_OUT_CHANNELS=1 $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted audio_io && job link new_nosub audio_io_nosub $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted swap     && job link new_sub swap_mono -DSUB_OUT_CHANNELS=1 test_swap.cpp "$fw/audio/audio_io.cpp" "$fw/effects/dsp_pipeline.cpp" $(effects new_sub | grep -v dsp_pipeline)
-wanted system   && job link new_sub system $fake test_system.cpp "$fw/control/system_control.cpp"
+wanted system   && job link new_sub system -DRELEASE_BUILD $fake test_system.cpp "$fw/control/system_control.cpp"
 # shellcheck disable=SC2046
 wanted menu_params && job link new_sub menu_params -DUSING_DISPLAY $fake test_menu_params.cpp "$fw"/control/display/menu_*.cpp $(control new_sub) $(effects new_sub)
 # shellcheck disable=SC2046
 wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" $(effects new_sub)
 wanted tft      && job link new_sub tft -DUSING_DISPLAY $fake test_tft.cpp "$fw/control/display/st7789.cpp" "$fw"/control/display/touch*.cpp
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
+wanted usb      && job link new_sub usb $fake -DARDUINO_USB_MODE=1 test_usb.cpp "$fw/control/uart_protocol.cpp"
 # shellcheck disable=SC2046
 wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
 panel_src="$fw/control/panel.cpp $fw/control/display/encoder.cpp $(echo "$fw"/control/param/p*.cpp) $fw/control/graph_control.cpp $fw/control/bt_link.cpp $fw/utils/crash_record.cpp"
@@ -167,7 +168,7 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io menu_params tft panel battery latch sound bt; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io menu_params tft panel battery latch usb sound bt; do wanted $t && start $t "$B/$t.exe"; done
 if wanted screens; then
     if [ -n "$LVGL" ]; then rm -rf "$B/pages" && mkdir -p "$B/pages" && start screens "$B/screens.exe" "$B/pages"; else echo "SKIP  screens: no LVGL"; fi
 fi

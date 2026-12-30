@@ -68,7 +68,7 @@ function layout(model) {
             number('tone_db', 'Level of its tones', 'dB', { special: [-60, 'off'] }), ...COMMANDS.map(([name, label]) => text(name, label))]],
         ['Tone controls', [ends('bass', 'Bass'), ends('mid', 'Mid'), ends('treble', 'Treble')]],
         ['Device', [
-            s[SYS.WIFI_AVAIL] ? flag('wifi', 'WiFi') : false, s[SYS.DUAL_AVAIL] ? flag('dualcore', 'Both cores') : false, flag('guard', 'Output guard'),
+            s[SYS.WIFI_AVAIL] ? flag('wifi', 'WiFi') : false, s[SYS.WIFI_AVAIL] === 2 && info('wifi_problem', 'WiFi did not start'), s[SYS.DUAL_AVAIL] ? flag('dualcore', 'Both cores') : false, flag('guard', 'Output guard'),
             info('master_mode', 'I2S clock from'), info('mute_pin', 'Mute pin'), info('last_reset', 'Last start'), crashOf(model) && { kind: 'info', name: 'crash', label: 'Last crash' }, info('last_off', 'Switched off by'), info('first_clock', 'First clock'),
             { kind: 'action', name: 'reboot', label: 'Restart', again: 'Click again to restart', line: 'reboot', done: 'The device restarts' },
             { kind: 'action', name: 'defaults', label: 'Reset settings', again: 'Click again to reset', line: 'sys defaults', done: 'These settings are back to their defaults' }]]
@@ -83,6 +83,7 @@ const INFO = {
     muted:       { key: SYS.MUTED, text: (v) => v ? 'muted' : 'on' },
     bt_device:   { key: SYS.BT_DEVICE, text: (v) => BT_STATES[v] ?? String(v) },
     master_mode: { key: SYS.MASTER, text: (v) => v ? 'this device' : 'the source' },
+    wifi_problem: { key: SYS.WIFI_AVAIL, text: () => 'not enough memory' },
     mute_pin:    { key: SYS.PIN, text: (v) => v < 0 ? 'none' : `GPIO ${v}` },
     last_reset:  { key: SYS.RESET_REASON, text: (v) => RESET_REASONS[v] ?? String(v) },
     last_off:    { key: SYS.LAST_OFF, text: (v) => OFF_REASONS[v] ?? String(v) },

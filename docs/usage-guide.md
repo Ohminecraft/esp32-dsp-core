@@ -223,6 +223,8 @@ WiFi needs a firmware without `ONLY_SERIAL`. It is off until you turn it on with
 2. To use your own network, open the WiFi settings in the app, choose the network and enter its password. The device connects, saves the current preset and restarts after 5 seconds. Then it is at `http://esp32-dsp.local` in your network.
 3. If it does not reach that network within 10 seconds after the start, it opens `ESP32-DSP` again.
 
+WiFi starts last and only takes the memory that the audio leaves. If a large effect graph leaves too little, it stays off while everything else works: the System tab, `sys` and the display then say `not enough memory`. Take a block out of the graph (AUX IN needs the most) and switch WiFi on again.
+
 Name and password of its own network can be changed on the same page. Anyone in the network can control the device, there is no login.
 
 ### 8. Buttons, light and display
@@ -577,6 +579,8 @@ Cần firmware không có `ONLY_SERIAL`. WiFi tắt cho đến khi bật bằng 
 1. Thiết bị phát mạng `ESP32-DSP`, mật khẩu `dsp12345`. Vào mạng đó rồi mở `http://192.168.4.1` hoặc `http://esp32-dsp.local`.
 2. Muốn dùng mạng nhà: mở cài đặt WiFi trong app, chọn mạng và nhập mật khẩu. Thiết bị kết nối, lưu preset hiện tại và khởi động lại sau 5 giây. Sau đó mở `http://esp32-dsp.local` trong mạng nhà.
 3. Nếu trong 10 giây sau khi khởi động không vào được mạng đó, thiết bị phát lại mạng `ESP32-DSP`.
+
+WiFi khởi động sau cùng và chỉ dùng phần bộ nhớ mà âm thanh để lại. Nếu sơ đồ hiệu ứng lớn quá thì WiFi không bật, mọi thứ khác vẫn chạy: tab System, lệnh `sys` và màn hình sẽ báo `not enough memory`. Khi đó bỏ bớt khối trong sơ đồ (AUX IN tốn nhiều nhất) rồi bật WiFi lại.
 
 Tên và mật khẩu của mạng do thiết bị phát đổi được ở cùng trang này. Ai ở trong mạng cũng điều khiển được thiết bị, không có đăng nhập.
 

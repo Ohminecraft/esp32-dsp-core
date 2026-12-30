@@ -17,6 +17,8 @@
 #define LOG_RING_SIZE 4096
 #endif
 
+/** Allocates the ring, in the PSRAM if there is any. Once, at the start; what is logged before is not kept. */
+void   logBegin();
 /** printf to `port` (nullptr = no serial output) and into the ring. */
 void   logPrintf(Print* port, const char* fmt, ...);
 /** Raw bytes into the ring only (used by the CPU profile, which must work at every CORE_DEBUG_LEVEL). */

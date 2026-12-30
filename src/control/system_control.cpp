@@ -502,7 +502,7 @@ void SystemControl::report(UartProtocol& uart) {
 #ifdef ONLY_SERIAL
     send(SYS_KEY_WIFI_AVAIL, 0.0f);
 #else
-    send(SYS_KEY_WIFI_AVAIL, 1.0f);
+    send(SYS_KEY_WIFI_AVAIL, _wifiNoRoom ? 2.0f : 1.0f);
 #endif
     if (HAS_LATCH) {
         send(SYS_KEY_POWER_ON_MS, (float)_powerOnMs);

@@ -61,11 +61,14 @@ inline bool ledcWrite(int, uint32_t) { return true; }
 struct HardwareSerial : Print {
     std::string in, out;                    // what the other end sent, and what it got
     void   setRxBufferSize(size_t) {}
-    void   begin(uint32_t, int, int, int) {}
+    void (*onBegin)() = nullptr;            // the port of a test
+    void   begin(uint32_t, int = 0, int = 0, int = 0) { if (onBegin) onBegin(); }
     int    available() { return (int)in.size(); }
+    int    read() { if (in.empty()) return -1; const uint8_t b = in[0]; in.erase(0, 1); return b; }
     size_t readBytes(uint8_t* d, size_t n) { n = std::min(n, in.size()); memcpy(d, in.data(), n); in.erase(0, n); return n; }
     size_t write(const uint8_t* d, size_t n) { out.append((const char*)d, n); return n; }
     size_t write(const char* s) { return write((const uint8_t*)s, strlen(s)); }
+    size_t write(uint8_t b) { return write(&b, 1); }
 };
 extern HardwareSerial Serial, Serial0, Serial2;
 inline void (*g_cpuFreqRead)() = nullptr;                    // DspPipeline::init() reads it

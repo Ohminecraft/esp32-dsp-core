@@ -203,7 +203,7 @@ private:
     #if defined(USING_SUB_OUT) && !defined(USING_SUB_OUT_ASYNC)
     static int32_t s_txSubBuf[DSP_FRAME_SIZE * SUB_OUT_CHANNELS];
     #endif
-    static int32_t s_zeroBuf[DSP_FRAME_SAMPLES]; // all-zero buffer 
+    static const int32_t s_zeroBuf[DSP_FRAME_SAMPLES]; // zeros for the DMA buffers after a start, in the flash
 };
 
 #endif

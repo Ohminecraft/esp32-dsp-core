@@ -20,11 +20,11 @@ void DspWebServer::init(WiFiManager* wifi, UartProtocol* uart, ParamController* 
     _wsRxBuf = (uint8_t*)PSRAM_MALLOC(512);
     _wsRxBufSize = _wsRxBuf ? 512 : 0;
 
-    // Register WebSocket with server and set up event handler
-    _setupWebSocket();
-
-    // Register REST routes + static file serving
-    _setupRoutes();
+    if (!_routed) {                     // the server keeps them while WiFi is off
+        _setupWebSocket();
+        _setupRoutes();
+        _routed = true;
+    }
 
     // Tell UartProtocol about our WebSocket for dual output
     if (_uart) {

@@ -159,6 +159,14 @@ static void heap() {
         g_heap.internalFree = base.internalFree;
     }
     check(!bad && g_heap.blocks == base.blocks, "too little internal RAM left: no block, nothing lost", bad);
+    // WiFi has taken its share already: the rest may be smaller
+    g_heap.internalFree = BLOCK_HEAP_RESERVE;
+    DspModule* before = make(BLOCK_EQ);
+    setWifiRunning(true);  DspModule* with = make(BLOCK_EQ);
+    setWifiRunning(false); DspModule* after = make(BLOCK_EQ);
+    check(!before && with && !after, "less is kept free while WiFi runs", 0);
+    destroyBlock(with);
+    g_heap.internalFree = base.internalFree;
 }
 
 static void records() {

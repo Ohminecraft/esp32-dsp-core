@@ -110,8 +110,9 @@ class SerialPortManager {
             const timer = setTimeout(() => reject(new Error(`The device at ${port.path} does not read from its port`)), this.sendMs);
             port.write(buffer, (err) => {
                 clearTimeout(timer);
-                if (err) reject(err.message);
-                else resolve(true);
+                if (!err) resolve(true);
+                else if (port.isOpen) reject(err.message);
+                else resolve(false);            // the port was closed meanwhile, by the app or by unplugging: the close event tells that
             });
         });
     }

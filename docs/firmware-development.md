@@ -97,6 +97,8 @@ One block of 256 frames has to be done in 2.67 ms at 96 kHz (5.33 ms at 48 kHz, 
 | `RX overflow` | input that was lost |
 | `DAC clip samples`, `Peak` | samples above full scale, highest sample |
 | `NaN resets` | how often the output guard had to step in |
+| `Heap` | internal RAM that is free. WiFi says in the log what it took when it started |
+| `Stack never used` | bytes of each task's stack that were never needed. Below 500 the stack is too small |
 
 `Peak` and `NaN resets` need the output guard (`set sys.guard on`).
 
@@ -211,7 +213,7 @@ Một block 256 frame phải xong trong 2.67 ms ở 96 kHz (5.33 ms ở 48 kHz, 
 
 - Tab Schematic hiện tải của hai nhân và của từng khối.
 - `prof on` in các dòng `[PROF]` với mức trung bình và lớn nhất của từng khối và từng ngõ vào của mixer, và các dòng `[PERF]` với số liệu tổng.
-- Trong `[PERF]`: `TX miss` tăng khi đang phát nghĩa là dữ liệu ra DAC bị trễ, sẽ có chỗ ngắt. `DAC clip samples` là số mẫu vượt mức tối đa. `Peak` và `NaN resets` cần bật output guard (`set sys.guard on`).
+- Trong `[PERF]`: `TX miss` tăng khi đang phát nghĩa là dữ liệu ra DAC bị trễ, sẽ có chỗ ngắt. `DAC clip samples` là số mẫu vượt mức tối đa. `Peak` và `NaN resets` cần bật output guard (`set sys.guard on`). `Heap` là RAM nội còn trống. `Stack never used` là số byte trong stack của từng task chưa bao giờ dùng tới, dưới 500 là stack quá nhỏ.
 
 Muốn biết code nhanh hay chậm thì đo trên board, số đo trên máy tính không nói lên nhiều về ESP32-S3.
 

@@ -32,7 +32,7 @@ Pre Gain (`pre_gain`), Post Gain (`post_gain`), Sub Gain (`sub`), added gain blo
 - Post Gain is the last block, but for a [Limiter](#limiter) behind it. Without one, what is louder than full scale is cut off.
 - Mono sends (L+R)/2 to both sides. The Mono block of the drawing does the same and has nothing to set.
 - The switch of Sub Gain turns the sub output on and off. Phase invert helps when sub and speakers cancel each other around the crossover: use the setting with more bass.
-- MM Gain is the volume of the display and has no settings here.
+- MM Gain is the volume of the display and has no settings here. At "Silent" 1/100000 of the music (-100 dB) is left, which nobody hears: a PCM5102A that gets only zeros switches its output off, with a click.
 
 ### Mixer
 
@@ -372,7 +372,7 @@ Các bảng ở phần tiếng Anh cho biết tên trên bảng chỉnh, tên tr
 - Post Gain là khối cuối, chỉ có thể đặt thêm [Limiter](#limiter) sau nó. Không có Limiter thì phần vượt mức tối đa bị cắt.
 - Mono đưa (L+R)/2 ra cả hai kênh. Khối Mono trong hình vẽ cũng làm đúng việc đó và không có gì để chỉnh.
 - Công tắc của Sub Gain bật và tắt ngõ ra sub. Phase invert dùng khi sub và loa chính triệt nhau quanh điểm cắt: chọn vị trí nào nghe nhiều bass hơn.
-- MM Gain là âm lượng trên màn hình, không có gì để chỉnh ở đây.
+- MM Gain là âm lượng trên màn hình, không có gì để chỉnh ở đây. Ở mức "Silent" vẫn còn 1/100000 tín hiệu (-100 dB), không ai nghe thấy: nếu chỉ nhận toàn số 0, PCM5102A sẽ tự ngắt ngõ ra và gây tiếng click.
 
 ### [Mixer](#mixer)
 

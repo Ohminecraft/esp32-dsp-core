@@ -36,7 +36,7 @@ int32_t AudioIO::s_txBuf[DSP_FRAME_SAMPLES];
 #if defined(USING_SUB_OUT) && !defined(USING_SUB_OUT_ASYNC)
 int32_t AudioIO::s_txSubBuf[DSP_FRAME_SIZE * SUB_OUT_CHANNELS];
 #endif
-int32_t AudioIO::s_zeroBuf[DSP_FRAME_SAMPLES] = {0}; // all-zero buffer for underrun muting
+const int32_t AudioIO::s_zeroBuf[DSP_FRAME_SAMPLES] = {0};
 
 // ---------------------------------------------------------------------------
 // Deadline counters (I2S ISR)

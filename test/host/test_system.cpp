@@ -11,6 +11,7 @@
 #include "control/system_control.h"
 #include "control/uart_protocol.h"
 #include "control/param/settings_manager.h"
+#include "control/wifi/wifi_switch.h"
 #include "utils/log_buffer.h"
 #define private public
 #include "effects/dsp_pipeline.h"
@@ -48,6 +49,14 @@ void SettingsManager::setWifiEnabled(bool) {}
 static UartProtocol uart;
 static bool muted() { return g_pin == MUTE_PIN_LOGIC; }
 static float reported(SystemControl& s, int key) { g_report.clear(); s.report(uart); return g_report.count(key) ? g_report[key] : -1.0f; }
+// WiFi with this much internal RAM free, and what its parts take of it. `did`: d driver, s server, o off again
+struct FakeWifi {
+    size_t room, driverTakes = 40 * 1024; bool works = true; std::string did;
+    size_t freeBytes() const { return room; }
+    bool   driver() { did += 'd'; room -= driverTakes; return works; }
+    void   server() { did += 's'; }
+    void   off()    { did += 'o'; room += driverTakes; }
+};
 // The control task calls updateMute() every millisecond. Returns how long the pin stayed muted from now on.
 static uint32_t mutedFor(SystemControl& s, uint32_t limitMs = 70000) {
     for (uint32_t t = 0; t < limitMs; t++) { s.updateMute(); if (!muted()) return t; g_ms++; }
@@ -229,5 +238,18 @@ int main() {
         check(reported(s, SYS_KEY_RESET_REASON) == 9 && reported(s, SYS_KEY_LAST_OFF) == 1, "says why it started and what switched it off before");
         g_ms = 1800; s.setClock(true); g_ms = 5000; s.setClock(false); s.setClock(true);
         check(there && none == -1 && reported(s, SYS_KEY_FIRST_CLOCK) == 1800, "says when the first clock came"); }
+
+    {   FakeWifi w{ 100 * 1024 };
+        check(WifiSwitch::start(w) && w.did == "ds", "WiFi starts when there is room: driver, then server"); }
+    {   FakeWifi w{ WifiSwitch::BEFORE_DRIVER - 1 };
+        check(!WifiSwitch::start(w) && w.did.empty(), "too little internal RAM: WiFi is not even tried"); }
+    {   FakeWifi w{ WifiSwitch::BEFORE_DRIVER }; w.driverTakes = w.room - WifiSwitch::BEFORE_SERVER + 1;
+        check(!WifiSwitch::start(w) && w.did == "do" && w.room == WifiSwitch::BEFORE_DRIVER, "the driver took more than expected: off again, no server, everything given back"); }
+    {   FakeWifi w{ 100 * 1024 }; w.works = false;
+        check(!WifiSwitch::start(w) && w.did == "do", "the driver did not start: off again"); }
+    {   Playing s; const float fine = reported(s, SYS_KEY_WIFI_AVAIL);
+        s.setWifiNoRoom(true); const float none = reported(s, SYS_KEY_WIFI_AVAIL);
+        s.setWifiNoRoom(false);
+        check(fine == 1 && none == 2 && reported(s, SYS_KEY_WIFI_AVAIL) == 1, "the app is told that WiFi did not find enough memory"); }
     return fails ? 1 : 0;
 }

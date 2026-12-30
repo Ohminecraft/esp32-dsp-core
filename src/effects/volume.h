@@ -49,6 +49,9 @@ public:
      */
     void setMono(bool mono) { _mono = mono; }
 
+    /** What is left of the signal while muted, 0 = nothing. The menu volume keeps a little, see DspPipeline::DspPipeline(). */
+    void setMuteGain(float gain) { _muteGain = gain; updateTargetGain(); }
+
     int16_t getGainDb() const { return _gainDb; }
     bool isMuted() const { return _muted; }
     bool isMono() const { return _mono; }
@@ -57,6 +60,7 @@ private:
     float   _gainLinear;    // Target linear gain
     float   _targetGain;    // Target gain (considering mute)
     float   _currentGain;   // Current ramped gain (smoothed)
+    float   _muteGain = 0.0f;
     bool    _muted;
     bool    _invert = false;
     bool    _mono;

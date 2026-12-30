@@ -202,6 +202,31 @@ static void test(bool dual) {
     if (dual) { a.s->flush(); a.s->~DspSplit(); }
 }
 
+// Volume at "Silent". A PCM5102A switches its output off after 1024 frames of zeros (datasheet, 9.3.2.3), and on again at the
+// first other value: a small step each time. So while music comes in there must be something left of it, far too low to hear.
+static void silent(bool dual) {
+    const char* mode = modeName(dual);
+    Player a(dual);
+    a.run(400); Player::clear(); a.run(100);
+    const double normal = Player::step(0);
+    auto quiet = [&](bool on) { if (dual) a.s->waitIdle(); a.p->getMMParamGain().setMute(on); };
+    auto zeros = [] {
+        const std::vector<float>& d = g_ch[0]->dac; int now = 0, most = 0;
+        for (size_t i = 0; i + 1 < d.size(); i += 2) { now = d[i] == 0 && d[i + 1] == 0 ? now + 1 : 0; most = std::max(most, now); }
+        return most;
+    };
+    Player::clear(); quiet(true); a.run(200);
+    check(Player::step(0) < 1.6 * normal, mode, "volume to silent: largest step", Player::step(0) / normal);
+    check(zeros() < 1024, mode, "frames of zeros in a row while it is silent", zeros());
+    Player::clear(); a.run(100);
+    double peak = 0; for (float v : g_ch[0]->dac) peak = std::max(peak, (double)fabsf(v));
+    check(peak <= 1.01e-5 * LEVEL, mode, "what is left of the music, dB", 20 * log10(peak / LEVEL + 1e-12));
+    check(a.p->getMMParamGain().isMuted(), mode, "it still counts as muted", 0);
+    Player::clear(); quiet(false); a.run(50);
+    check(Player::step(0) < 1.6 * normal, mode, "back from silent: largest step", Player::step(0) / normal);
+    if (dual) { a.s->flush(); a.s->~DspSplit(); }
+}
+
 // ── Blocks that are added and removed ──
 
 static bool sameHeap(const HostHeap& a) { return g_heap.blocks == a.blocks && g_heap.bytes == a.bytes; }
@@ -644,6 +669,8 @@ int main() {
     test(true);
     second(false);
     second(true);
+    silent(false);
+    silent(true);
 #if DSP_DUAL_CORE
     alone();
     g_alone = true;

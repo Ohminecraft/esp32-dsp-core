@@ -224,7 +224,7 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | 36 / 37 / 38 | one step of the encoder: volume, tone, sub level | 0.1 to 6 dB. Only reported by a device with an encoder or a display |
 | `70` | restart | value ignored |
 | `71` | forget the stored settings, except WiFi and battery | value ignored |
-| `80`-`85` | read only | muted now, input level dBFS, GPIO of the mute output (-1 = none), two cores available, master mode, WiFi available |
+| `80`-`85` | read only | muted now, input level dBFS, GPIO of the mute output (-1 = none), two cores available, master mode, WiFi: 0 not in this firmware, 1 available, 2 switched on but not started, too little memory |
 | `86` | read only | why the chip started, the number of `esp_reset_reason()`: 1 power on, 3 restart by the firmware, 4 crash, 9 brownout |
 | `87` | read only | what switched the device off before: 0 not the firmware, 1 power button, 2 no input clock, 3 battery empty, 4 no music |
 | `88` | read only | ms from the start to the first input clock, -1 = none yet |

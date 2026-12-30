@@ -66,5 +66,5 @@ void VolumeControl::setInvert(bool invert) {
 }
 
 void VolumeControl::updateTargetGain() {
-    _targetGain = _muted ? 0.0f : (_invert ? -_gainLinear : _gainLinear);
+    _targetGain = _muted ? _muteGain : (_invert ? -_gainLinear : _gainLinear);
 }

@@ -24,6 +24,10 @@
 
 // Internal RAM that has to stay free for tasks, WiFi and serial. A block that would go below it is refused.
 #define BLOCK_HEAP_RESERVE  (24 * 1024)
+// ... and while WiFi runs, which has taken its share then
+#define BLOCK_HEAP_RESERVE_WIFI  (12 * 1024)
+void   setWifiRunning(bool on);
+size_t blockHeapReserve();
 // What the port of the second input takes when a graph has one: the DMA buffers and their descriptors
 #define AUX_PORT_BYTES      (DSP_DMA_BUFFER_COUNT * (DSP_FRAME_SAMPLES * 4 + 64))
 

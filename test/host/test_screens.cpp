@@ -155,7 +155,11 @@ static void pages() {
     openPage("Mixer 1"); picture("mixer");
     home(); hold(); go("Bluetooth"); focus(1); picture("bluetooth");
     home(); hold(); go("Settings"); picture("settings");
-    go("WiFi"); picture("wifi_off"); g_wifiOn = true; later(200); picture("wifi_ap"); code("WiFi: the QR code is there");
+    go("WiFi"); picture("wifi_off"); g_wifiOn = true;
+    wifi._ready = false; g_system.setWifiNoRoom(true); later(200); picture("wifi_no_room");
+    check(!strcmp(v().status, "Not enough memory"), "WiFi: says why it does not run", v().status);
+    g_system.setWifiNoRoom(false); later(200); check(!strcmp(v().status, "Connecting"), "WiFi: still looking for the network", v().status);
+    wifi._ready = true; later(200); picture("wifi_ap"); code("WiFi: the QR code is there");
     wifi._apMode = false; later(200); picture("wifi_home"); code("the one with the address too");
     hold(); go("Battery"); picture("battery");
     hold(); go("Device"); picture("device");

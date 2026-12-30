@@ -6,17 +6,23 @@
 export class LinkWatch {
     QUIET_MS = 6000;        // three questions without an answer
     LOST_MS = 15000;        // a restart takes less
-    #last = null; #state = '';
+    RESTART_MS = 1000;      // told to restart, the device goes down before that and needs longer to come back
+    #last = null; #state = ''; #again = null;
 
-    start(now) { this.#last = now; this.#state = ''; }
+    start(now) { this.#last = now; this.#state = ''; this.#again = null; }
     stop() { this.#last = null; }
 
-    /** A frame came. true: the first one after a silence, so the device may have started again */
+    /** The device was told to restart. It may be back before the silence is one */
+    restarts(now) { this.#again = now + this.RESTART_MS; }
+
+    /** A frame came. true: the first one after a silence or a restart, so the settings may be others than the app shows */
     heard(now) {
         if (this.#last === null) return false;
-        const back = this.#state === 'quiet';
+        const again = this.#again !== null && now >= this.#again;
+        const back = again || this.#state === 'quiet';
         this.#last = now;
         this.#state = '';
+        if (again) this.#again = null;
         return back;
     }
     /** To call every second: 'quiet' or 'lost' at the moment it becomes so, else '' */

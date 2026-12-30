@@ -6,6 +6,10 @@
 #include "uart_protocol.h"
 #include <ESPAsyncWebServer.h>
 #include "pin_config.h"
+#if defined(USE_BUILTIN_SERIAL) && ARDUINO_USB_MODE && __has_include(<hal/usb_serial_jtag_ll.h>)    // the USB port of the ESP32-S3
+#include <hal/usb_serial_jtag_ll.h>
+#define UART_IS_USB
+#endif
 
 void UartProtocol::init(uint32_t baud) {
     //Serial2.begin(baud, SERIAL_8N1, UART_CONTROL_RX_PIN, UART_CONTROL_TX_PIN);
@@ -15,6 +19,12 @@ void UartProtocol::init(uint32_t baud) {
 
     UART.setRxBufferSize(4096);   // before begin(). The USB port drops what does not fit (256 by default); the app sends up to 2.3 KB of a sound ahead
     UART.begin(115200);
+    #ifdef UART_IS_USB
+    // The port goes on through a restart or a crash. What the computer sent meanwhile waits in it, begin() has cleared the interrupt for it
+    // (Arduino core 4.0.0, arduino-esp32 issue 13137), and the port refuses everything else until it is read.
+    uint8_t old[64];
+    usb_serial_jtag_ll_read_rxfifo(old, sizeof(old));
+    #endif
     if (!_txMux) _txMux = xSemaphoreCreateRecursiveMutex();
     resetParser();
 }

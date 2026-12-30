@@ -23,6 +23,7 @@
 #include "audio/audio_sync.h"
 #include "audio/sound_player.h"
 #include "effects/dsp_pipeline.h"
+#include "effects/dsp_blocks.h"
 #include "effects/dsp_split.h"
 #include "control/uart_protocol.h"
 #include "control/bt_at.h"
@@ -36,6 +37,7 @@
 #include "control/param/settings_manager.h"
 #include "control/wifi/wifi_manager.h"
 #include "control/wifi/web_server.h"
+#include "control/wifi/wifi_switch.h"
 #include "control/display/display.h"
 #include "control/display/battery_monitor.h"
 #include "utils/status_led.h"
@@ -101,7 +103,7 @@ static volatile uint32_t g_maxFrameUs  = 0;
 
 // Setting
 
-volatile bool g_usingWifi = true;
+volatile bool g_usingWifi = false;                          // it runs, see applyWifi()
 
 // Shutdown Mechanism
 volatile bool               g_shutdownButtonIsHolding = false;
@@ -341,8 +343,53 @@ volatile uint16_t s_coreLoad[2] = { CORE_NOT_USED, CORE_NOT_USED };
 volatile uint8_t  s_heapPct = 0;
 volatile uint32_t s_fs = 0;
 
-void IRAM_ATTR controlTask(void* param) {
+// ── WiFi, on the control task only ──
+
+struct WifiParts {
+    size_t freeBytes() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+    bool   driver()    { return g_wifiMgr.init(); }
+    void   server()    { g_paramCtrl.setWifiManager(&g_wifiMgr); g_webServer.init(&g_wifiMgr, &g_uart, &g_paramCtrl); }
+    void   off()       { g_paramCtrl.setWifiManager(nullptr); g_wifiMgr.stop(); }        // else a scan for networks would start the driver again
+};
+
+/** WiFi on or off, as it is stored. */
+static void applyWifi() {
+    const bool want = g_settingsMgr.getWifiEnabled();
+    WifiParts parts;
+    if (g_usingWifi && !want) {
+        g_usingWifi = false;
+        g_webServer.deinit();
+        parts.off();
+        setWifiRunning(false);
+        LOG_INFO("WIFI", "Switched off");
+    } else if (!g_usingWifi && want) {
+        const unsigned before = parts.freeBytes();
+        g_usingWifi = WifiSwitch::start(parts);
+        setWifiRunning(g_usingWifi);
+        if (g_usingWifi) LOG_INFO("WIFI", "Started. Internal RAM free: %u bytes, before %u", (unsigned)parts.freeBytes(), before);
+        else LOG_ERROR("WIFI", "Not started, too little internal RAM: %u bytes free, it needs %u and %u behind its driver", before, (unsigned)WifiSwitch::BEFORE_DRIVER, (unsigned)WifiSwitch::BEFORE_SERVER);
+    }
+    g_system.setWifiNoRoom(want && !g_usingWifi);
+}
+
+#ifndef DISABLE_PERF_LOG
+// Bytes of each stack that were never used
+static void logStacks() {
+    char line[160]; int n = 0;
+    for (const char* name : { "AudioTask", "DspWorker", "SyncTask", "ControlTask", "Display", "async_tcp" })
+        if (const TaskHandle_t t = xTaskGetHandle(name)) n += snprintf(line + n, sizeof(line) - n, "%s%s %u", n ? ", " : "", name, (unsigned)uxTaskGetStackHighWaterMark(t));
+    LOG_INFO("PERF", "Stack never used: %s", line);
+}
+#endif
+
+// Not in IRAM: nothing in it is in a hurry, and its 4 KB are missing elsewhere
+void controlTask(void* param) {
     LOG_INFO("CTRL", "Control task started on core %d", xPortGetCoreID());
+    #ifdef ONLY_SERIAL
+    bool wifiDue = false;
+    #else
+    bool wifiDue = true;
+    #endif
 
     #if defined(USING_BATTERY_MON) && !defined(HAS_DISPLAY)           // with a TFT its task does it
         g_battery.begin(BATT_SDA, BATT_SCL);
@@ -444,24 +491,6 @@ void IRAM_ATTR controlTask(void* param) {
             }
             */
 
-        // WiFi on/off from the display menu or the CLI: both store the setting first, apply what is stored
-        if (g_system.takeWifiRequest()) {
-            const bool wantWifi = g_settingsMgr.getWifiEnabled();
-            if (g_usingWifi && !wantWifi) {
-                LOG_INFO("SYS", "User requested WiFi OFF");
-                g_usingWifi = false;
-                g_webServer.deinit();
-                WiFi.disconnect(true);
-                WiFi.mode(WIFI_OFF);
-            } else if (!g_usingWifi && wantWifi) {
-                LOG_INFO("SYS", "User requested WiFi ON");
-                g_usingWifi = true;
-                g_wifiMgr.init();
-                g_paramCtrl.setWifiManager(&g_wifiMgr);   // was only set at boot: WiFi turned on from the menu left the control commands without it (error 0x10)
-                g_webServer.init(&g_wifiMgr, &g_uart, &g_paramCtrl);
-            }
-        }
-
         // Poll UART for incoming commands
         if (g_uart.poll()) {
             g_paramCtrl.handleCommand(g_uart.getCommand());
@@ -491,7 +520,14 @@ void IRAM_ATTR controlTask(void* param) {
         }
         #ifdef USING_AUX_IN
         followSecondInput();
+        const bool portsOpen = g_pipeline.hasAux() == g_audioIO.wantsAux();
+        #else
+        const bool portsOpen = true;
         #endif
+
+        // WiFi, at the start and when display menu, encoder or CLI changed the setting. It gets the memory that the rest leaves
+        if (g_system.takeWifiRequest()) wifiDue = true;
+        if (wifiDue && portsOpen) { wifiDue = false; applyWifi(); }
         logStreamPoll(g_uart, g_pipeline, g_isclockabsent ? 0 : (uint32_t)g_currentSampleRate);   // Debug tab
 
         if (g_usingWifi) {
@@ -625,6 +661,7 @@ void IRAM_ATTR controlTask(void* param) {
                 #ifdef USING_AUX_IN
                 LOG_INFO("PERF", "Second input: miss %lu", (unsigned long)g_audioIO.getAuxMisses());
                 #endif
+                logStacks();
                 #ifdef HAS_DISPLAY
                 LOG_INFO("PERF", "Display: longest pass %lu us, stack never used %lu", (unsigned long)g_display.takeMaxUs(), (unsigned long)g_display.stackFree());
                 #endif
@@ -673,6 +710,10 @@ void IRAM_ATTR controlTask(void* param) {
 // Arduino Setup
 // ============================================================================
 
+static void mustRun(BaseType_t created, const char* task) {
+    if (created != pdPASS) LOG_ERROR("INIT", "No memory for the task %s", task);
+}
+
 void setup() {
     g_system.muteEarly();           // amplifier muted from the first moment
     AudioIO::quietLines();          // before the waiting below: the source may give a clock already
@@ -684,6 +725,10 @@ void setup() {
         if (millis() < 1000) vTaskDelay(pdMS_TO_TICKS(1000 - millis())); // Allow time for power to stabilize before initializing components
     }
 
+    #ifdef CONFIG_SPIRAM
+    heap_caps_malloc_extmem_enable(1024);           // malloc() from 1 KB on goes to the PSRAM (4 KB before): the internal RAM is for what asks for it
+    #endif
+    logBegin();
     DBG_INIT(115200);
     DBG_PRINTLN();
     DBG_PRINTLN("=================================");
@@ -733,24 +778,12 @@ void setup() {
     g_btLink.begin(g_startupSound);
     g_presetMgr.setAudioQueue(&g_audioCmdQ);
 
+    // WiFi comes last, on the control task: applyWifi()
     #ifdef ONLY_SERIAL
-    g_usingWifi = false;
+    LOG_INFO("INIT", "WiFi force disabled (ONLY_SERIAL mode)");
     #else
-    g_usingWifi = g_settingsMgr.getWifiEnabled();
+    if (!g_settingsMgr.getWifiEnabled()) LOG_INFO("INIT", "WiFi disabled (user setting)");
     #endif
-
-    if (g_usingWifi) {
-        LOG_INFO("INIT", "Initializing WiFi & Web Server...");
-        g_wifiMgr.init();
-        g_paramCtrl.setWifiManager(&g_wifiMgr);
-        g_webServer.init(&g_wifiMgr, &g_uart, &g_paramCtrl);
-    } else {
-        #ifdef ONLY_SERIAL
-        LOG_INFO("INIT", "WiFi force disabled (ONLY_SERIAL mode)");
-        #else
-        LOG_INFO("INIT", "WiFi disabled (user setting)");   
-        #endif
-    }
 
     // 4. Load preset from default slot (configured in settings)
     uint8_t defaultSlot = g_presetMgr.getCurrentSlotIndex();
@@ -798,7 +831,7 @@ void setup() {
 
     // 6. Create audio task (Core 1) — it waits (parked) until AudioSync
     //    reports the first clock.
-    xTaskCreatePinnedToCore(
+    mustRun(xTaskCreatePinnedToCore(
         audioTask,
         "AudioTask",
         AUDIO_TASK_STACK_SIZE,
@@ -806,7 +839,7 @@ void setup() {
         AUDIO_TASK_PRIORITY,
         &g_audioTaskHandle,
         AUDIO_TASK_CORE
-    );
+    ), "AudioTask");
  
     // 7.1. Init AudioSync — starts PCNT clock monitor on Core 0, Priority 5
     #if defined(USE_MASTER_MODE)
@@ -820,7 +853,7 @@ void setup() {
 
     #if !defined(USE_MASTER_MODE)
     // 7.2. Create AudioSync monitor task (Core 0, Priority 5)
-    xTaskCreatePinnedToCore(
+    mustRun(xTaskCreatePinnedToCore(
         g_audioSync.monitorTask,
         "SyncTask",
         SYNC_TASK_STACK_SIZE,
@@ -828,11 +861,11 @@ void setup() {
         SYNC_TASK_PRIORITY,
         &g_syncTaskHandle,
         SYNC_TASK_CORE
-    );
+    ), "SyncTask");
     #endif
     
     // 8. Create control task (Core 0)
-    xTaskCreatePinnedToCore(
+    mustRun(xTaskCreatePinnedToCore(
         controlTask,
         "ControlTask",
         CONTROL_TASK_STACK_SIZE,
@@ -840,7 +873,7 @@ void setup() {
         CONTROL_TASK_PRIORITY,
         &g_controlTaskHandle,
         CONTROL_TASK_CORE
-    );
+    ), "ControlTask");
 
     LOG_INFO("INIT", "System Ready, CPU: %lu MHz, Free Heap: %lu bytes",
              (unsigned long)ESP.getCpuFreqMHz(), (unsigned long)ESP.getFreeHeap());

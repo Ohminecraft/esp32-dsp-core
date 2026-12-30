@@ -132,6 +132,7 @@ static void test(bool dual) {
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    logBegin();
     test(false);
     test(true);
     return fails ? 1 : 0;

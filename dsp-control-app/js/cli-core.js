@@ -366,6 +366,7 @@ const DUMP_FRAMES = new Set([CMD.SET_PARAM, CMD.SET_EQ_BAND, CMD.SET_DYNEQ_LOW_B
  * @param io.connected()            boolean
  * @param io.transport()            'serial' | 'websocket'
  * @param io.requestSync()          send GET_ALL_STATE
+ * @param io.restarts()             the device restarts now
  * @param io.loadPreset(i) / savePreset(i)      0-based, keep the app's preset buttons in step
  * @param io.isfOverrides          { module ID: dB } of the ISFs that have one; the device does not report it
  * @param io.pickSound(s)         the user chooses an audio file, see sound-file.js
@@ -614,6 +615,7 @@ function createCli(io, opts = {}) {
             let note = '';
             if (k === 'mute_source' && s[SYS.MASTER] && s[spec.key] === 1) note = '   (master mode: works on the input level)';
             if (k === 'wifi' && !s[SYS.WIFI_AVAIL]) note = '   (ONLY_SERIAL firmware)';
+            if (k === 'wifi' && s[SYS.WIFI_AVAIL] === 2) note = '   (did not start: not enough memory)';
             if (k === 'dualcore' && !s[SYS.DUAL_AVAIL]) note = '   (not available in this firmware)';
             print(`sys.${k} = ${formatValue(spec, s[spec.key])}${note}`);
         }
@@ -1400,6 +1402,7 @@ function createCli(io, opts = {}) {
                 await refreshed(); sysAvailable();
                 const r = await sendAndWait([buildFrame(CMD.SYS_SET, MODULE.SYSTEM, [SYS.REBOOT, ...floatToLE(0)])]);
                 if (!r.length || r[0].code !== 0) fail('the device did not accept the reboot command');
+                io.restarts?.();
                 return print('rebooting...', 'cli-ok');
             }
             case 'crash': {
