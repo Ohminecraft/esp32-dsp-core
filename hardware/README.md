@@ -1,0 +1,88 @@
+# Hardware: ESP32-S3 + BTM395 amplifier board
+
+[Tiếng Việt](README.vi.md)
+
+2.1 amplifier with Bluetooth on one board, 100 x 90 mm, 4 layers, parts on the top side only. KiCad 10.
+
+> **Nothing here has been built or measured.** The schematic and the board passed the checks of KiCad and were compared with the data sheets, no more. Order a few boards, and bring them up step by step as described below.
+
+| Version | DAC for left and right | Folder |
+|---|---|---|
+| `pcm5102a` | PCM5102A | `esp32s3-btm395-mini-pcm5102a` |
+| `es9018k2m` | ES9018K2M, balanced into the amplifier, own 49.152 MHz clock | `esp32s3-btm395-mini-es9018k2m` |
+
+The sub channel has a PCM5102A in both. The ES9018K2M runs on its values after reset; the firmware has no driver for it.
+
+## What is on it
+
+| Block | Parts |
+|---|---|
+| Battery | 2S or 3S Li-ion, 15 A fuse, reverse polarity protection, INA226 with 5 mOhm |
+| Charger | IP2326 with its own USB-C, about 1.2 A |
+| Supplies | HT7178 boost to 19.3 V for the amplifiers, 5 V and 3.3 V bucks, separate regulators for DAC and module |
+| Power latch | button on J101, GPIO 38 and 39 as in the firmware |
+| Control | ESP32-S3-WROOM-1-N16R8 with USB-C |
+| Bluetooth | SJR-BTM395 (QCC3095) with USB-C, antenna on an IPEX connector |
+| Input | PCM1808 for AUX, clocked by the module (MCLK) |
+| Amplifiers | 2 x TPA3118D2: one BTL for left and right, one PBTL for the sub |
+
+The pins of the ESP32 are those of `include/pin_config.h`.
+
+## Connectors
+
+| | Signal, pin 1 first |
+|---|---|
+| J1 | battery +, middle tap (2S only), battery - |
+| J2, J3, J7 | USB-C: charger, ESP32, Bluetooth module |
+| J4 encoder | 3V3, GND, A, B, SW |
+| J5 display or potentiometers | 3V3, GND, IO10, IO9, IO46, IO11, IO12, IO3, SDA, SCL |
+| J8 | IPEX, Bluetooth antenna |
+| J9 | play button |
+| J11 AUX | L, GND, R; full scale at about 1.6 Vrms |
+| J12, J13, J14 | speakers left, right, sub: -, + |
+| J101 | power button |
+| J102 | 100k thermistor of the battery, see R of the charger |
+
+Never connect a speaker wire to GND: all outputs are bridged.
+
+## Jumpers
+
+| | |
+|---|---|
+| JP101 | open = 2S (8.4 V), bridged = 3S (12.6 V). **Set it before a battery is connected** |
+| JP501 | what the play button connects PIO2 to: GND or 3V3. Open when delivered, since the level the module wants is not known |
+
+Test points: TP501 PIO36, TP502 PIO37, TP503 SYS_CTRL, TP504 reset of the module.
+
+## Settings of the firmware
+
+In the CLI: `set sys.batt_shunt 5`, `set sys.batt_cells 2` (or 3). In the build: `USING_AUX_IN`, `USING_SUB_OUT`, `USING_AT_COMMAND_FOR_BT`, `USING_BATTERY_MON`, `MUTE_PIN` 8 (low = muted).
+
+The factory setting is 5 cells: set the right number within the first minute on battery, or the battery monitor switches the device off.
+
+## Heat
+
+- The TPA3118D2 gives its heat to the board. Two frames of 20 x 20 mm on the bottom, free of leads, mark where a heat sink goes. **Use a thermal pad that insulates**; the board needs spacers higher than the heat sink.
+- The TPA3116D2 fits the same pads, but its heat sink goes on top of the chip, between two tall capacitors.
+- Boost converter and amplifiers get hot at high level for a long time. How hot has to be measured.
+
+## Bringing it up
+
+1. Without battery and speakers: 5 V on J3. Check V3IN, 3V3, 3V3A, then flash the firmware.
+2. Laboratory supply with a current limit of 0.5 A at J1, 7.4 V. Hold the power button; check 5 V (TP101), then PVCC (TP104): 19.3 V, never above 20 V.
+3. Load step at PVCC, 0.5 A to 2 A, with an oscilloscope: the compensation of the boost converter is only calculated.
+4. Load resistors of 8 ohm instead of speakers, low level, look for noise and DC.
+5. Then speakers, then a battery with its own protection.
+
+## Not certain yet
+
+- Which of PIO36 and PIO37 receives: fitted for PIO36 = RX. If AT commands get no answer, move the two 1k resistors to the free places beside them (R510, R511).
+- The level of the play button (JP501), and whether SYS_CTRL needs the start pulse it gets.
+- Whether MCLK of the module is 256, 384 or 512 fs at every rate. If not, the PCM1808 gives no signal.
+- The charger has one middle tap and balances a 2S pack only. A 3S pack must balance itself. 4S does not work.
+- The boost converter is limited to 12 A at its input: estimated 55 W with an empty 2S pack, 98 W with 3S, for all three channels together.
+- Antenna of the ESP32: it stands about 6 mm over the edge of the board. Keep metal and cables away from it.
+
+## Files for the manufacturer
+
+`gerber/<version>/` Gerber and drill files, `<version>-bom.csv` parts, `<version>-position.csv` positions, `<version>.pdf` schematic. Order: 4 layers, 1.6 mm, copper 1 oz outside (2 oz helps the power part), smallest hole 0.2 mm, smallest track 0.15 mm. Capacitors without a mark: X7R, 25 V or more. The BTM395 has to be dried before soldering, see its data sheet.
