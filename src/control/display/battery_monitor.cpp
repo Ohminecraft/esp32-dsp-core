@@ -17,7 +17,6 @@
 #include "battery_monitor.h"
 #include "../../utils/debug_log.h"
 #include "pin_config.h"
-#include <Wire.h>
 #include <nvs_flash.h>
 #include <nvs.h>
 #include <Arduino.h>
@@ -85,7 +84,7 @@ bool BatteryMonitor::begin(uint8_t sdaPin, uint8_t sclPin) {
     #if defined(BATT_CHARGING) && BATT_CHARGING > 0
         pinMode(BATT_CHARGING, INPUT);
     #endif
-    Wire.begin(sdaPin, sclPin);
+    g_i2c.begin(sdaPin, sclPin);
 
     // _ina.begin() only checks whether the address ACKs on the bus.
     // Also check the Manufacturer ID (0x5449) to make sure it's really an INA226.

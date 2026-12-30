@@ -158,7 +158,14 @@
 #ifndef TFT_UPSIDE_DOWN
 #define TFT_UPSIDE_DOWN 0       // 1: turned by 180 degrees, with its touch panel
 #endif
-// Touch panel (CST816, FT6x36 or GT911) on BATT_SDA and BATT_SCL. 1: it counts from the other side
+// Resistive touch panel (XPT2046) on the SPI of the TFT: T_CLK to TFT_SCLK_PIN, T_DIN to TFT_MOSI_PIN, T_DO and T_CS here. -1 = never there
+#ifndef TOUCH_MISO_PIN
+#define TOUCH_MISO_PIN 14
+#endif
+#ifndef TOUCH_CS_PIN
+#define TOUCH_CS_PIN 17
+#endif
+// Capacitive one (CST816, FT6x36 or GT911) on BATT_SDA and BATT_SCL. 1: it counts from the other side
 #ifndef TOUCH_FLIP_X
 #define TOUCH_FLIP_X 0
 #endif

@@ -5,7 +5,7 @@
  *   menu.*          pages, focus, edits. Knows no pixels and no pins, so the host tests run all of it
  *   menu_params.*   names, ranges and steps of the parameters; menu_curve.*  curves of the effects
  *   ui.*, ui_draw.* what the menu shows, drawn with LVGL; passes touches on to the menu
- *   st7789.*, touch.*, encoder.*   the hardware
+ *   st7789.*, touch.*, encoder.*   the hardware; touch_setup.*  the crosses of a resistive panel
  *
  * Everything runs on the display task (core 0). The menu changes effects only through the queue of the audio task.
  */

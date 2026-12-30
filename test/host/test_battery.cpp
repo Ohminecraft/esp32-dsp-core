@@ -33,6 +33,7 @@ static float reported(uint8_t cmd, uint8_t key) {
 
 int main() {
     INA226::present = true;
+    { Monitor m(17.0f); check(dynamic_cast<I2cBus*>(INA226::bus) && Wire.open, "on the bus that survives a reading that fails"); }
     {   // 5 cells, the setting of a new device
         Monitor m(17.0f);
         const int t = m.run(300);

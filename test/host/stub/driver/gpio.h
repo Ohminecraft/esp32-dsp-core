@@ -9,6 +9,10 @@ struct gpio_config_t { uint64_t pin_bit_mask; gpio_mode_t mode; gpio_pullup_t pu
 esp_err_t gpio_config(const gpio_config_t* c);
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level);
 esp_err_t gpio_pulldown_en(gpio_num_t pin);
+esp_err_t gpio_pullup_en(gpio_num_t pin);
+esp_err_t gpio_pulldown_dis(gpio_num_t pin);
+esp_err_t gpio_pullup_dis(gpio_num_t pin);
+int gpio_get_level(gpio_num_t pin);
 esp_err_t gpio_hold_en(gpio_num_t pin);
 esp_err_t gpio_hold_dis(gpio_num_t pin);
 esp_err_t gpio_sleep_sel_dis(gpio_num_t pin);

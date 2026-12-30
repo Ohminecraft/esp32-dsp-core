@@ -280,7 +280,7 @@ static void app() {
 static void anything(int steps) {
     Rng r{ 7 };
     direct = 0;
-    int bad = 0, seen[10] = {};
+    int bad = 0, seen[(int)Page::TOUCH + 1] = {};
     std::string at;
     for (int i = 0; i < steps; i++) {
         if (r.pick(60) == 0) useGraph([&](DspGraph& g) {
@@ -304,7 +304,47 @@ static void anything(int steps) {
     }
     check(bad == 0, "the focus is always on something that is there", std::to_string(bad) + " times not, last " + at);
     check(direct == 0, "whatever is done goes through the audio task", std::to_string(direct) + " did not, " + lastDirect);
-    check(seen[(int)Page::BLOCK] > steps / 8 && seen[(int)Page::PRESETS] && seen[(int)Page::DEVICE], "and all of it was visited", std::to_string(seen[(int)Page::BLOCK]));
+    check(seen[(int)Page::BLOCK] > steps / 8 && seen[(int)Page::PRESETS] && seen[(int)Page::DEVICE] && seen[(int)Page::TOUCH], "and all of it was visited", std::to_string(seen[(int)Page::BLOCK]));
+}
+
+/** A resistive panel: four crosses, before the finger can do anything else. */
+static void crosses() {
+    TouchSetup& su = *new TouchSetup;
+    bool taken = false;
+    auto raw = [&](bool down, int x = 0, int y = 0) { act([&] { taken = menu.raw(down, x, y, g_ms); }); };
+    auto cross = [&](int i, int off = 0) { const auto c = TouchSetup::cross(i); for (int n = 0; n < 10; n++) raw(true, 200 + 11 * (c.x + off), 300 + 15 * c.y); raw(false); };
+    home(); hold(); go("Settings");
+    const bool without = find("Touch panel") < 0;
+    raw(true, 5, 5); const bool other = !taken;
+    menu.setTouch(&su); later(200);
+    check(without && other && find("Touch panel") >= 0, "a line in the settings, only for a panel that has to be set up", rows());
+
+    home();
+    raw(false); const bool idle = !taken && v().page == Page::HOME;
+    raw(true, 900, 900);
+    check(idle && taken && v().page == Page::TOUCH && !strcmp(v().status, "1 of 4") && v().cross == 0, "never set up: the first finger opens the page", where());
+    for (int i = 0; i < 12; i++) raw(true, 900, 900);
+    const bool held = v().crossHeld;
+    raw(false);
+    check(!held && v().cross == 0, "but is not the first cross", v().status);
+    std::string s;
+    for (int i = 0; i < 3; i++) { cross(i); s += std::string(v().status) + ", "; }
+    cross(3);
+    raw(true, 900, 900);
+    check(s == "2 of 4, 3 of 4, 4 of 4, " && v().page == Page::HOME && !strcmp(v().note, "Touch panel ready") && su.known() && !taken && g_nvs["sys"].count("touch"),
+          "four of them, then it is stored and the finger is for the picture", s + where() + " " + v().note);
+    const auto p = su.place(200 + 11 * 250, 300 + 15 * 77);
+    check(p.x == 250 && p.y == 77, "and it is known where it is", std::to_string(p.x) + " " + std::to_string(p.y));
+
+    hold(); go("Settings"); go("Touch panel");
+    raw(true, 1, 1); const bool page = taken && v().page == Page::TOUCH;
+    raw(false); cross(0); cross(1); cross(2, 60); cross(3);
+    check(page && v().page == Page::TOUCH && v().cross == 0 && !strcmp(v().note, "Not exact, once more") && su.known(), "one missed: from the start again", where() + " " + v().note);
+    click(); const bool byClick = v().page == Page::SETTINGS;
+    go("Touch panel"); hold(); const bool byHold = v().page == Page::SETTINGS;
+    go("Touch panel"); later(15000); raw(true, 9, 9); raw(false); later(15000); const bool stays = v().page == Page::TOUCH; later(6000);
+    check(byClick && byHold && stays && v().page == Page::SETTINGS && su.known(), "the knob leaves it, and it closes 20 s after the last finger", std::to_string(byClick) + std::to_string(byHold) + std::to_string(stays) + " " + where());
+    home();
 }
 
 /** The control task switches off, the display only shows how far the button is. */
@@ -334,6 +374,7 @@ int main() {
     edits();
     rest();
     app();
+    crosses();
     power();
     anything(2500);
     return fails ? 1 : 0;

@@ -1,9 +1,11 @@
 #pragma once
+#include <Wire.h>
 // The chip as the test sets it
 struct INA226 {
     static inline bool present = false;
     static inline float volts = 0.0f, milliamps = 0.0f;
-    explicit INA226(int) {}
+    static inline TwoWire* bus = nullptr;
+    explicit INA226(int, TwoWire* wire = &Wire) { bus = wire; }
     bool begin() { return present; }
     unsigned getManufacturerID() { return 0x5449; }
     void setAverage(int) {}

@@ -12,14 +12,14 @@ const within = (p, ms) => Promise.race([p.then((v) => ['ok', v], (e) => ['refuse
 
 // As Windows does it: a write ends when the device has taken it, drain() and close() wait for that as well
 class Port extends EventEmitter {
-    static reads = true; static closes = true; static drained = 0; static written = [];
+    static opens = true; static reads = true; static closes = true; static drained = 0; static written = [];
     constructor(o) { super(); this.path = o.path; this.isOpen = false; }
-    open(cb) { this.isOpen = true; setImmediate(cb); }
+    open(cb) { this.later = () => { this.isOpen = true; cb(); }; if (Port.opens) setImmediate(this.later); }
     write(b, cb) { if (Port.reads) { Port.written.push(...b); setImmediate(cb); } }
     drain(cb) { Port.drained++; if (Port.reads) setImmediate(cb); }
     close(cb) { if (!Port.closes) return; this.isOpen = false; setImmediate(() => { cb?.(); this.emit('close'); }); }
 }
-const manager = () => { const m = new SerialPortManager(); m._SerialPort = Port; m.sendMs = 60; m.closeMs = 60; return m; };
+const manager = () => { const m = new SerialPortManager(); m._SerialPort = Port; m.openMs = 60; m.sendMs = 60; m.closeMs = 60; return m; };
 
 {
     const m = manager();
@@ -44,6 +44,18 @@ const manager = () => { const m = new SerialPortManager(); m._SerialPort = Port;
     check(lost === 0 && !got.length, 'a port given up does not speak for the new one', [lost, got]);
     m._port.emit('data', Buffer.from([5])); m._port.emit('close');
     check(lost === 1 && got.join() === '5', 'the new one does', [lost, got]);
+}
+{   // Windows does not come back from opening
+    const m = manager(); let lost = 0;
+    m.onDisconnect(() => lost++);
+    Port.opens = false;
+    const p = m.connect('COM4'), late = await new Promise(r => setTimeout(() => r(m._port), 5));
+    const r = await within(p, 500);
+    check(r[0] === 'refused' && /does not open/.test(r[1]) && !m.isConnected(), 'a port that does not open: connect ends with an error instead of waiting for ever', r);
+    Port.opens = true;
+    late.later(); await new Promise(r => setTimeout(r, 20));
+    check(!late.isOpen && !lost, 'if it opens after all, it is closed again', [late.isOpen, lost]);
+    check((await within(m.connect('COM4'), 500))[0] === 'ok' && m.isConnected(), 'and the app can connect');
 }
 {
     const w = new LinkWatch();

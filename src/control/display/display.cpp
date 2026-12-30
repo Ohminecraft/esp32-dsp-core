@@ -130,9 +130,10 @@ void Display::run() {
     ledcWrite(TFT_BACKLIGHT_PIN, 0);
     beginButtons();
     s_encoder.init(ENCODER_A_PIN, ENCODER_B_PIN, ENCODER_BTN_PIN);
-    s_touch.begin(BATT_SDA, BATT_SCL);
     lv_indev_t* finger = nullptr;
     const bool screen = beginScreen(finger);
+    if (_links.battery) _links.battery->begin(BATT_SDA, BATT_SCL);     // by this task, not in setup(): see i2c_bus.h
+    s_touch.begin(BATT_SDA, BATT_SCL, screen);
     if (!screen) LOG_ERROR(TAG, "No memory or no SPI for the picture");       // the knob still works
 
     KnobGestures knob;
@@ -153,7 +154,8 @@ void Display::run() {
         else if (e.what == KnobGestures::CLICK1) s_menu.click(now);
         else if (e.what == KnobGestures::HOLD)   s_menu.hold(now);
 
-        if (s_touch.poll(now) && screen) lv_indev_read(finger);
+        s_menu.setTouch(s_touch.setup());
+        if (s_touch.poll(now) && screen && !s_menu.raw(s_touch.pressed(), s_touch.rawX(), s_touch.rawY(), now)) lv_indev_read(finger);
         if (_links.battery && _links.battery->isPresent()) _links.battery->update();     // here, not in the control task: same bus as the touch panel
         serviceButtons(now);
 

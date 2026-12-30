@@ -72,5 +72,6 @@ inline void (*g_cpuFreqRead)() = nullptr;                    // DspPipeline::ini
 struct EspStub { uint32_t getCpuFreqMHz() const { if (g_cpuFreqRead) g_cpuFreqRead(); return 240; } };
 static EspStub ESP;
 inline void vTaskDelay(uint32_t) {}
+void delayMicroseconds(uint32_t us);
 inline void delay(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 #define pdMS_TO_TICKS(x) (x)

@@ -145,6 +145,7 @@ The TFT menu is in `src/control/display/` and draws with [LVGL](https://lvgl.io)
 | `menu_curve.*` | the curves of the effects |
 | `ui.*`, `ui_draw.*` | draw a `MenuView`, only what differs from the one before |
 | `st7789.*`, `touch.*`, `encoder.*` | the hardware |
+| `touch_setup.*` | the four crosses of a resistive touch panel, and from its readings to pixels |
 | `display.*` | the task that brings it together |
 
 `include/lvgl/lv_conf.h` switches off every part of LVGL that is not used. The fonts in `fonts/` are Be Vietnam Pro and Barlow Condensed (OFL) and icons of Tabler (MIT), made by `scripts/ui_fonts.sh`: another icon or character has to be added there first.

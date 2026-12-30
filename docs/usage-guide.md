@@ -313,6 +313,7 @@ The module does not say by itself that a device came or went, so the ESP32 asks 
 - Hidden parameters and the drawing itself can only be changed in the app.
 - **Presets** loads one, or stores the settings with **Save**. Volume and tone are not part of a preset.
 - **Settings**: brightness, WiFi, battery and what the device says about itself. The WiFi page has a QR code: for the access point of the device it connects a phone, in your own network it opens the control app.
+- A resistive touch panel (XPT2046) has to be set up once: the first touch opens a page with four crosses. **Settings > Touch panel** opens it again, the encoder or 20 s without a finger closes it.
 - The steps of the encoder and the ranges of the tone are in the System tab under **Tone controls**.
 
 <a name="encoder"></a>
@@ -665,6 +666,7 @@ Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 
 - Thông số ẩn và hình vẽ chỉ sửa được trong app.
 - **Presets** nạp preset, hoặc lưu bằng **Save**. Âm lượng và tone không nằm trong preset.
 - **Settings**: độ sáng, WiFi, pin và thông tin của thiết bị. Trang WiFi có mã QR: khi thiết bị tự phát WiFi thì quét để kết nối, khi thiết bị ở trong mạng nhà bạn thì quét để mở app.
+- Cảm ứng điện trở (XPT2046) phải hiệu chỉnh một lần: lần chạm đầu tiên mở trang có bốn dấu cộng. **Settings > Touch panel** mở lại trang đó, nhấn núm xoay hoặc 20 giây không chạm thì nó đóng.
 - Bậc của núm xoay và giới hạn của tone chỉnh trong tab System, mục **Tone controls**.
 
 <a name="num-xoay"></a>

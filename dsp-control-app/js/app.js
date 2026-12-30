@@ -80,7 +80,7 @@ let scanAsked = false;              // a WiFi scan was asked for and the device 
 let isProbing = false;       // true while a single port probe is in-flight
 let probeResolver = null;
 let probeAborted = false;    // set true to cancel an in-flight probe immediately
-let probeStuck = false;      // the last probed port took nothing: a device that hangs, not one of another kind
+let probeStuck = false;      // the last probed port did not open or took nothing: a device that hangs, not one of another kind
 
 // Ports that failed recently — skip until cooldown expires
 // Map<portPath, timestamp_ms>
@@ -333,7 +333,7 @@ async function probePort(path, portsLabel) {
         if (/access denied|busy/i.test(e?.message || '')) {
             failedPortCooldown.set(path, Date.now());
         }
-        if (/does not read/.test(e?.message ?? e)) probeStuck = true;
+        if (/does not (read|open)/.test(e?.message ?? e)) probeStuck = true;
         try { await window.serialAPI.disconnect(); } catch (_) { }
         return false;
     } finally {

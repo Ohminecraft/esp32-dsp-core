@@ -46,7 +46,8 @@ bool St7789::begin(size_t maxBytes) {
     spi_bus_config_t bus = {};
     bus.mosi_io_num = TFT_MOSI_PIN;
     bus.sclk_io_num = TFT_SCLK_PIN;
-    bus.miso_io_num = bus.quadwp_io_num = bus.quadhd_io_num = -1;
+    bus.miso_io_num = TOUCH_MISO_PIN;               // the panel itself is never read
+    bus.quadwp_io_num = bus.quadhd_io_num = -1;
     bus.max_transfer_sz = (int)maxBytes;
     if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return false;
 

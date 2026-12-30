@@ -82,10 +82,13 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 | CS / DC / RES | 10 / 9 / 46 |
 | BLK (backlight) | 3 |
 | Encoder A, B, button | 1, 2, 13 |
-| Touch panel SDA / SCL | 41 / 42, the bus of the battery monitor |
+| Capacitive touch panel: SDA / SCL | 41 / 42, the bus of the battery monitor |
+| Resistive touch panel (XPT2046): T_CLK / T_DIN | 12 / 11, the same wires as SCL and SDA of the display |
+| Resistive touch panel (XPT2046): T_DO / T_CS | 14 / 17 |
 
-- Touch: a capacitive panel with a CST816, FT6x36 or GT911 is found by itself. Its RST goes to 3.3 V, INT stays open. Resistive panels (XPT2046) do not work.
-- Wrong colours: `TFT_BGR` or `TFT_INVERTED` in `pin_config.h`. Mounted the other way round: `TFT_UPSIDE_DOWN`. If a finger is seen on the wrong side: `TOUCH_FLIP_X` or `TOUCH_FLIP_Y`.
+- Touch panels are found by themselves. Capacitive ones: CST816, FT6x36 or GT911. RST goes to 3.3 V, INT stays open. SDA and SCL need a pull-up resistor each (4.7 to 10 kΩ to 3.3 V); most modules have them. Without them the device takes the pins for not connected and does not search there.
+- Resistive ones: XPT2046. Every wire of the table is needed, T_CS too. T_IRQ and the SDO (MISO) of the display itself stay open. The first touch opens a page with four crosses: hold the finger on each until it turns amber. The device keeps the result; **Settings > Touch panel** does it again. Other pins: `TOUCH_MISO_PIN` and `TOUCH_CS_PIN` in `pin_config.h`.
+- Wrong colours: `TFT_BGR` or `TFT_INVERTED` in `pin_config.h`. Mounted the other way round: `TFT_UPSIDE_DOWN`. If a capacitive panel sees the finger on the wrong side: `TOUCH_FLIP_X` or `TOUCH_FLIP_Y`.
 - The pins 9, 10 and 3 are those of the potentiometers in a device without a display.
 
 <a name="power-latch"></a>
@@ -302,10 +305,13 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 | CS / DC / RES | 10 / 9 / 46 |
 | BLK (đèn nền) | 3 |
 | Encoder A, B, nút nhấn | 1, 2, 13 |
-| Cảm ứng SDA / SCL | 41 / 42, chung bus với mạch đo pin |
+| Cảm ứng điện dung: SDA / SCL | 41 / 42, chung bus với mạch đo pin |
+| Cảm ứng điện trở (XPT2046): T_CLK / T_DIN | 12 / 11, chung dây với SCL và SDA của màn hình |
+| Cảm ứng điện trở (XPT2046): T_DO / T_CS | 14 / 17 |
 
-- Cảm ứng: tấm điện dung dùng CST816, FT6x36 hoặc GT911 được tự nhận. RST của nó nối 3.3 V, INT để trống. Cảm ứng điện trở (XPT2046) không dùng được.
-- Sai màu: đổi `TFT_BGR` hoặc `TFT_INVERTED` trong `pin_config.h`. Lắp ngược màn hình: `TFT_UPSIDE_DOWN`. Chạm một chỗ mà nhận chỗ đối diện: `TOUCH_FLIP_X` hoặc `TOUCH_FLIP_Y`.
+- Cảm ứng được tự nhận. Loại điện dung: CST816, FT6x36 hoặc GT911. RST của nó nối 3.3 V, INT để trống. SDA và SCL cần mỗi dây một điện trở kéo lên (4.7 đến 10 kΩ lên 3.3 V), phần lớn module đã có sẵn. Thiếu điện trở này thì thiết bị coi như hai chân không nối gì và không tìm cảm ứng ở đó.
+- Loại điện trở: XPT2046. Phải nối đủ các dây trong bảng, kể cả T_CS. T_IRQ và chân SDO (MISO) của chính màn hình thì để trống. Lần chạm đầu tiên mở trang có bốn dấu cộng: giữ ngón tay trên từng dấu tới khi nó chuyển màu cam. Thiết bị nhớ kết quả; muốn làm lại thì vào **Settings > Touch panel**. Dùng chân khác: `TOUCH_MISO_PIN` và `TOUCH_CS_PIN` trong `pin_config.h`.
+- Sai màu: đổi `TFT_BGR` hoặc `TFT_INVERTED` trong `pin_config.h`. Lắp ngược màn hình: `TFT_UPSIDE_DOWN`. Cảm ứng điện dung mà chạm một chỗ lại nhận chỗ đối diện: `TOUCH_FLIP_X` hoặc `TOUCH_FLIP_Y`.
 - Chân 9, 10 và 3 là chân chiết áp ở thiết bị không có màn hình.
 
 <a name="mach-chot-nguon"></a>

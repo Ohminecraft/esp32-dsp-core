@@ -20,13 +20,14 @@
 #include "../param/preset_manager.h"
 #include "menu_curve.h"
 #include "menu_params.h"
+#include "touch_setup.h"
 
 class AudioCmdQueue;
 struct BatteryConfig;
 
 enum class Symbol : uint8_t {
     NONE, BLUETOOTH, BLUETOOTH_ON, BLUETOOTH_OFF, AUX, PRESETS, EFFECTS, PLAY, SETTINGS, SAVE, LIGHT, WIFI, BATTERY, DEVICE,
-    QUIETER, LOUDER, DISCONNECT, ADD, REMOVE, RESET, GAIN, BASS, EXCITER, LOUDNESS, DELAY, MIXER
+    QUIETER, LOUDER, DISCONNECT, ADD, REMOVE, RESET, GAIN, BASS, EXCITER, LOUDNESS, DELAY, MIXER, TOUCH
 };
 
 /** A line of a page, or one of its tiles. */
@@ -79,7 +80,7 @@ struct MenuHome {
     char    offText[24];
 };
 
-enum class Page : uint8_t { HOME, MENU, PRESETS, EFFECTS, BLOCK, BLUETOOTH, SETTINGS, WIFI, BATTERY, DEVICE };
+enum class Page : uint8_t { HOME, MENU, PRESETS, EFFECTS, BLOCK, BLUETOOTH, SETTINGS, WIFI, BATTERY, DEVICE, TOUCH };
 
 struct MenuView {
     static constexpr int BACK = -2, SWITCH = -1;            // places of the focus above the lines
@@ -91,6 +92,8 @@ struct MenuView {
     bool    byKnob;                                         // the last input: the focus is shown, and kept in sight
     int8_t  focus;
     uint8_t rows, tiles;                                    // the first `tiles` rows stand side by side
+    uint8_t cross;                                          // Page::TOUCH: which one (TouchSetup::cross())
+    bool    crossHeld;
     char    title[MenuParams::MAX_NAME], status[24], note[32], code[112];      // code: text of the QR code
     MenuHome home;
     MenuPane pane;
@@ -99,7 +102,7 @@ struct MenuView {
 
 class Menu {
 public:
-    static constexpr uint32_t LIVE_MS = 33, ALL_MS = 100, STORE_MS = 3000, TELL_MS = 300, TONE_MS = 8000, NOTE_MS = 1600;
+    static constexpr uint32_t LIVE_MS = 33, ALL_MS = 100, STORE_MS = 3000, TELL_MS = 300, TONE_MS = 8000, NOTE_MS = 1600, TOUCH_MS = 20000;
 
     /** Lays volume and tone over the preset. false: no memory. */
     bool begin(const DisplayLinks& links, uint32_t now);
@@ -119,6 +122,11 @@ public:
     void setHome(uint8_t what, float db, uint32_t now);     // 0 volume, 1..3 a tone
     void open(uint32_t now) { hold(now); }                  // from the home page
 
+    /** The panel is one that has to be set up. nullptr: it is not. */
+    void setTouch(TouchSetup* setup) { _setup = setup; }
+    /** Each reading of such a panel. true: it was for the crosses. The first finger opens their page if they were never touched. */
+    bool raw(bool down, int x, int y, uint32_t now);
+
     /** Every pass of the display task. Returns whether view() was made anew. */
     bool update(uint32_t now, bool appConnected);
     const MenuView& view() const { return *_v; }
@@ -137,6 +145,7 @@ private:
     void input(uint32_t now, bool knob);                    // before every one of them: the lines as they are now
     void press(uint32_t now);                               // on what has the focus
     void change(int steps, uint32_t now);
+    void openTouch(uint32_t now);
     int  itemCount() const { return _v->rows; }
 
     // lines
@@ -191,6 +200,8 @@ private:
     enum : uint8_t { TELL_BLOCK = 1, TELL_ALL = 2, TELL_SYSTEM = 4 };
     uint8_t  _tell = 0, _tellId = 0;
     uint32_t _tellMs = 0;
+    TouchSetup* _setup = nullptr;
+    uint32_t _touchMs = 0;                                  // the last finger on the page with the crosses
 };
 
 #endif // HAS_DISPLAY

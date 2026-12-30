@@ -10,6 +10,7 @@ class SerialPortManager {
         this._errorCallback = null;
         this._disconnectCallback = null;
         this._SerialPort = null;
+        this.openMs = 4000;
         this.sendMs = 2000;
         this.closeMs = 1500;
     }
@@ -49,7 +50,20 @@ class SerialPortManager {
                 autoOpen: false
             });
 
+            // Windows may not come back from opening while the device behind the port hangs or restarts
+            let late = false;
+            const timer = setTimeout(() => {
+                late = true;
+                if (this._port === port) this._port = null;
+                reject(`${portPath} does not open`);
+            }, this.openMs);
+
             port.open((err) => {
+                clearTimeout(timer);
+                if (late) {
+                    if (!err) port.close(() => {});
+                    return;
+                }
                 if (err) {
                     reject(err.message);
                     return;

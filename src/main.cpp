@@ -344,6 +344,10 @@ volatile uint32_t s_fs = 0;
 void IRAM_ATTR controlTask(void* param) {
     LOG_INFO("CTRL", "Control task started on core %d", xPortGetCoreID());
 
+    #if defined(USING_BATTERY_MON) && !defined(HAS_DISPLAY)           // with a TFT its task does it
+        g_battery.begin(BATT_SDA, BATT_SCL);
+    #endif
+
     uint32_t lastPerfMonitorMs = millis();
     uint32_t lastStatusMs = millis();
 
@@ -759,8 +763,7 @@ void setup() {
 
     // 5. Init battery monitor
     #ifdef USING_BATTERY_MON
-        g_battery.begin(BATT_SDA, BATT_SCL);
-        g_paramCtrl.setBatteryMonitor(&g_battery);
+        g_paramCtrl.setBatteryMonitor(&g_battery);              // the task that reads it opens the bus: see i2c_bus.h
         g_battery.onCritical([]{ g_offReason = SoftLatch::OFF_BATTERY; g_userShutdownRequest = true; });
     #endif
 

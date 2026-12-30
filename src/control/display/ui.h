@@ -45,6 +45,7 @@ private:
     void drawLines(const ui::Ink& k);
     void drawInfo(const ui::Ink& k);
     void drawNote(const ui::Ink& k);
+    void drawTouch(const ui::Ink& k);
     void drawLine(const ui::Ink& k, int row);
     void drawLevels(const ui::Ink& k, const MenuPane& p);
     void drawFrequency(const ui::Ink& k, const MenuPane& p);
@@ -66,7 +67,7 @@ private:
     Menu*     _menu = nullptr;
     MenuView* _s = nullptr;                                 // what is on the screen
     lv_obj_t *_home = nullptr, *_page = nullptr, *_header = nullptr, *_pane = nullptr, *_tiles = nullptr, *_list = nullptr, *_lines = nullptr,
-             *_info = nullptr, *_code = nullptr, *_noteBox = nullptr;
+             *_info = nullptr, *_code = nullptr, *_noteBox = nullptr, *_crosses = nullptr;
     bool      _touch = false, _shown = false;
     // what glides, as it is on the screen
     static constexpr int NO_BOX = -1, NO_SCROLL = -1;

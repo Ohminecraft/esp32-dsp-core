@@ -38,6 +38,7 @@ static uint16_t g_fb[W * H];
 static uint32_t g_px = 0;                                   // pixels sent
 static std::string g_dir;
 static Ui g_ui;
+static TouchSetup g_setup;                                  // of a resistive panel; the finger of the tests comes from another one
 
 static void flush(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
     const uint16_t* q = (const uint16_t*)px;
@@ -158,6 +159,14 @@ static void pages() {
     wifi._apMode = false; later(200); picture("wifi_home"); code("the one with the address too");
     hold(); go("Battery"); picture("battery");
     hold(); go("Device"); picture("device");
+    hold(); go("Touch panel"); picture("touch");
+    auto reading = [](bool down) { act([down] { menu.raw(down, 500, 500, g_ms); }); };
+    reading(false); for (int i = 0; i < 8; i++) reading(true);
+    check(v().crossHeld && draw() > 0 && stale().empty(), "a cross that is held shows it", stale());
+    picture("touch_held");
+    reading(false);
+    check(v().cross == 1 && draw() > 0 && stale().empty(), "then the next one", std::to_string(v().cross) + " " + stale());
+    picture("touch_next");
     home();
 }
 
@@ -279,7 +288,7 @@ static void anything(int steps) {
     for (int i = 0; i < steps; i++) {
         if (r.pick(80) == 0) { if (r.pick(2)) scene(); else scene([](DspGraph& g) { removeNode(g, MODULE_ID_EQ_DSP_2); insert(g, 0x30, BLOCK_LOUDNESS, MODULE_ID_DRC); }); }
         g_peak = r.pick(3) ? 0.01f * (float)r.pick(100) : 0;
-        const int e = r.pick(26);
+        const int e = r.pick(27);
         if (e < 8)       turn(1 + r.pick(3));
         else if (e < 11) turn(-1 - r.pick(3));
         else if (e < 15) click();
@@ -287,7 +296,8 @@ static void anything(int steps) {
         else if (e < 22) tapAt(r.pick(W), r.pick(H));
         else if (e < 24) drag(r.pick(W), r.pick(H), r.pick(W), r.pick(H), 1 + r.pick(5));
         else if (e < 25) { g_shutdownCountdown = g_ms - 2000; g_shutdownButtonIsHolding = !g_shutdownButtonIsHolding; later(60); }
-        else             { g_wifiOn = !g_wifiOn; wifi._apMode = r.pick(2); later(100); }
+        else if (e < 26) { g_wifiOn = !g_wifiOn; wifi._apMode = r.pick(2); later(100); }
+        else             for (int n = 1 + r.pick(12), down = r.pick(4) > 0; n--;) menu.raw(down, r.pick(4096), r.pick(4096), g_ms += 20);
         first();
         glide(r.pick(5)); lv_refr_now(nullptr);             // also while something is on its way
         std::string s = stale();
@@ -354,6 +364,7 @@ int main(int argc, char** argv) {
     wifi._ready = wifi._apMode = true;
     static struct Battery : BatteryMonitor { Battery() { BatteryStatus& s = const_cast<BatteryStatus&>(getStatus()); s.inaPresent = true; s.soc = 0.78f; s.busVoltage = 15.42f; s.currentMa = 640; } } battery;
     startMenu(&wifi, &battery);
+    menu.setTouch(&g_setup);
 
     static uint16_t buf[W * 8];
     lv_init();

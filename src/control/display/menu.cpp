@@ -44,7 +44,7 @@ static constexpr uint8_t  LIGHT_MIN = 20, LIGHT_STEP = 5;
 
 enum Item : uint8_t {                                       // Line::id of the pages that are not made from a table
     ITEM_SOURCE = 1, ITEM_PRESETS, ITEM_EFFECTS, ITEM_BLUETOOTH, ITEM_SETTINGS, ITEM_LIGHT, ITEM_WIFI, ITEM_BATTERY, ITEM_DEVICE,
-    ITEM_SAVE, ITEM_CELLS, ITEM_CAPACITY, ITEM_SHUNT, ITEM_FULL
+    ITEM_SAVE, ITEM_CELLS, ITEM_CAPACITY, ITEM_SHUNT, ITEM_FULL, ITEM_TOUCH
 };
 
 static int16_t toQ6(float db) { return (int16_t)lroundf((db < -400.0f ? -400.0f : db > 400.0f ? 400.0f : db) * 64.0f); }
@@ -81,6 +81,7 @@ bool Menu::begin(const DisplayLinks& links, uint32_t now) {
 bool Menu::update(uint32_t now, bool appConnected) {
     _app = appConnected;
     if (_active && now - _activeMs >= TONE_MS) { _active = 0; _dirty = true; }
+    if (top().page == Page::TOUCH && now - _touchMs >= TOUCH_MS) { back(); _dirty = true; }      // nobody there, or a panel that says nothing
     serviceStore(now);
     const bool all = _dirty || now - _builtMs >= ALL_MS;
     if (!all && now - _liveMs < LIVE_MS) return false;
@@ -204,6 +205,31 @@ void Menu::setHome(uint8_t what, float db, uint32_t now) {
     menuChanged(what, now);
 }
 
+void Menu::openTouch(uint32_t now) {
+    _setup->start();
+    _touchMs = now;
+    enter(Page::TOUCH);
+}
+
+bool Menu::raw(bool down, int x, int y, uint32_t now) {
+    if (!_setup) return false;
+    if (top().page != Page::TOUCH) {
+        if (!down || _setup->known()) return false;
+        Hold hold(_l.pipeline->graphLock());
+        input(now, false);
+        openTouch(now);
+        return true;
+    }
+    if (down) _touchMs = now;
+    const int  step = _setup->step();
+    const bool held = _setup->held();
+    const TouchSetup::Result r = _setup->finger(down, x, y);
+    if (r == TouchSetup::DONE)       { back(); note("Touch panel ready", now); }
+    else if (r == TouchSetup::AGAIN) note("Not exact, once more", now);
+    if (r != TouchSetup::GOES_ON || step != _setup->step() || held != _setup->held()) _dirty = true;
+    return true;
+}
+
 /** Opens, switches, does or begins to edit what has the focus. */
 void Menu::press(uint32_t now) {
     Level& t = top();
@@ -249,6 +275,7 @@ void Menu::press(uint32_t now) {
                 case ITEM_WIFI:    enter(Page::WIFI);     break;
                 case ITEM_BATTERY: enter(Page::BATTERY);  break;
                 case ITEM_DEVICE:  enter(Page::DEVICE);   break;
+                case ITEM_TOUCH:   if (_setup) openTouch(now); break;
             }
             break;
         case Page::BATTERY:
@@ -458,6 +485,7 @@ void Menu::build(uint32_t now) {
             if (_l.wifi) copy(line(MenuRow::OPEN, "WiFi", ITEM_WIFI, Symbol::WIFI).value, _l.settings->getWifiEnabled() ? "On" : "Off");
 #endif
             if (_l.battery && _l.battery->isPresent()) snprintf(line(MenuRow::OPEN, "Battery", ITEM_BATTERY, Symbol::BATTERY).value, sizeof(MenuRow::value), "%d %%", (int)lroundf(_l.battery->getStatus().soc * 100.0f));
+            if (_setup) line(MenuRow::OPEN, "Touch panel", ITEM_TOUCH, Symbol::TOUCH);
             line(MenuRow::OPEN, "Device", ITEM_DEVICE, Symbol::DEVICE);
             break;
         }
@@ -476,6 +504,13 @@ void Menu::build(uint32_t now) {
             info("App", "", "%s", _app ? "Connected" : "Not connected");
             break;
         }
+        case Page::TOUCH:
+            copy(_v->title, "Touch the cross");
+            if (!_setup) break;
+            snprintf(_v->status, sizeof(_v->status), "%d of %d", _setup->step() + 1, TouchSetup::CROSSES);
+            _v->cross = (uint8_t)_setup->step();
+            _v->crossHeld = _setup->held();
+            break;
     }
     const int last = (int)_v->rows - 1;
     int8_t& focus = top().focus;

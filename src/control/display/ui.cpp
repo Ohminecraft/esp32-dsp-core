@@ -47,6 +47,7 @@ static uint16_t iconOf(Symbol s) {
         case Symbol::LOUDNESS:      return ICON_LOUDNESS;
         case Symbol::DELAY:         return ICON_DELAY;
         case Symbol::MIXER:         return ICON_MIXER;
+        case Symbol::TOUCH:         return ICON_TOUCH;
         default:                    return 0;
     }
 }
@@ -101,11 +102,13 @@ bool Ui::begin(Menu& menu) {
     lv_obj_set_scrollbar_mode(_list, LV_SCROLLBAR_MODE_AUTO);
     _lines  = part<&Ui::drawLines>(_list);
     _code   = lv_qrcode_create(_page);
+    _crosses = part<&Ui::drawTouch>(screen);
     _noteBox = part<&Ui::drawNote>(screen);
-    if (!_header || !_pane || !_tiles || !_info || !_lines || !_code || !_noteBox) return false;
+    if (!_header || !_pane || !_tiles || !_info || !_lines || !_code || !_crosses || !_noteBox) return false;
 
     place(_home, 0, 0, W, H);
     place(_page, 0, 0, W, H);
+    place(_crosses, 0, 0, W, H);
     place(_header, 0, 0, W, HEADER);
     place(_pane, 0, HEADER, W, PANE);
     place(_info, 164, HEADER, W - 164, H - HEADER);
@@ -123,6 +126,7 @@ bool Ui::begin(Menu& menu) {
     lv_obj_add_event_cb(_tiles, onTiles, LV_EVENT_SHORT_CLICKED, this);
     lv_obj_add_event_cb(_lines, onLines, LV_EVENT_ALL, this);
     visible(_page, false);
+    visible(_crosses, false);
     visible(_noteBox, false);
     return true;
 }
@@ -135,10 +139,11 @@ void Ui::setTouch(bool there) {
 
 /** Another page, or the same with other parts. */
 void Ui::layout(const MenuView& v) {
-    const bool home = v.page == Page::HOME;
+    const bool home = v.page == Page::HOME, touch = v.page == Page::TOUCH;
     visible(_home, home);
-    visible(_page, !home);
-    if (home) return;
+    visible(_page, !home && !touch);
+    visible(_crosses, touch);
+    if (home || touch) return;
     const bool code = v.code[0], pane = v.pane.kind != MenuPane::NONE;
     const int tiles = !v.tiles ? 0 : v.rows > v.tiles ? 104 : H - HEADER, top = HEADER + (pane ? PANE : 0) + tiles;
     visible(_pane, pane);
@@ -164,6 +169,8 @@ void Ui::show(const MenuView& v, uint32_t) {
         lv_obj_invalidate(lv_screen_active());
     } else if (home) {
         showHome(v.home, was.home);
+    } else if (v.page == Page::TOUCH) {
+        if (v.cross != was.cross || v.crossHeld != was.crossHeld) lv_obj_invalidate(_crosses);
     } else {
         if (v.hasSwitch != was.hasSwitch || v.switchOn != was.switchOn || strcmp(v.status, was.status) || v.statusGood != was.statusGood || (focus && (v.focus < 0 || was.focus < 0)))
             lv_obj_invalidate(_header);
@@ -568,6 +575,16 @@ void Ui::drawInfo(const Ink& k) {
 void Ui::drawNote(const Ink& k) {
     k.box(0, 0, 200, 36, PAPER, 18);
     k.text(ui_font_text, _s->note, 100, 24, NIGHT, Ink::MIDDLE, 180);
+}
+
+/** What to touch so that a resistive panel knows where its finger is. */
+void Ui::drawTouch(const Ink& k) {
+    const TouchSetup::Point p = TouchSetup::cross(_s->cross);
+    k.box(p.x - 16, p.y - 1, 33, 3, _s->crossHeld ? KNOB : SIGNAL);
+    k.box(p.x - 1, p.y - 16, 3, 33, _s->crossHeld ? KNOB : SIGNAL);
+    if (_s->crossHeld) k.dot(p.x, p.y, 8, KNOB);
+    k.text(ui_font_title, _s->title, W / 2, 118, PAPER, Ink::MIDDLE);
+    k.text(ui_font_small, _s->status, W / 2, 142, MIST, Ink::MIDDLE);
 }
 
 // ── Graphs ──────────────────────────────────────────────────────────────────

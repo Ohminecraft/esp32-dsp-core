@@ -88,7 +88,7 @@ wanted system   && job link new_sub system $fake test_system.cpp "$fw/control/sy
 wanted menu_params && job link new_sub menu_params -DUSING_DISPLAY $fake test_menu_params.cpp "$fw"/control/display/menu_*.cpp $(control new_sub) $(effects new_sub)
 # shellcheck disable=SC2046
 wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" $(effects new_sub)
-wanted tft      && job link new_sub tft -DUSING_DISPLAY $fake test_tft.cpp "$fw/control/display/st7789.cpp" "$fw/control/display/touch.cpp"
+wanted tft      && job link new_sub tft -DUSING_DISPLAY $fake test_tft.cpp "$fw/control/display/st7789.cpp" "$fw"/control/display/touch*.cpp
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
 # shellcheck disable=SC2046
 wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
@@ -107,7 +107,7 @@ screens() {
         [ "$B/lvgl/$(basename "$f").o" -nt "$f" ] || gcc -O2 -w -DLV_CONF_INCLUDE_SIMPLE -I"$conf" -I"$LVGL" -c -o "$B/lvgl/$(basename "$f").o" "$f" || touch "$B/failed"
     done
     # shellcheck disable=SC2046
-    link new_sub screens -I"$LVGL" -I"$conf" -DLV_CONF_INCLUDE_SIMPLE -DRELEASE_BUILD -DUSING_DISPLAY -DUSING_BATTERY_MON $fake test_screens.cpp "$fw"/control/display/menu*.cpp "$fw"/control/display/ui*.cpp \
+    link new_sub screens -I"$LVGL" -I"$conf" -DLV_CONF_INCLUDE_SIMPLE -DRELEASE_BUILD -DUSING_DISPLAY -DUSING_BATTERY_MON $fake test_screens.cpp "$fw"/control/display/menu*.cpp "$fw/control/display/touch_setup.cpp" "$fw"/control/display/ui*.cpp \
         "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" $(effects new_sub) "$B"/lvgl/*.c.o "$B/lvgl/liblvgl.a"
 }
 if wanted screens && [ -n "$LVGL" ]; then job screens; fi
@@ -121,7 +121,7 @@ for v in sub nosub; do
         wanted preset      && job link $n preset_$v test_preset.cpp $(control $n) $(effects $n)
         wanted graph_cmd   && job link $n graph_cmd_$v test_graph_cmd.cpp $(control $n) $(effects $n)
         wanted control     && job link $n control_$v test_control.cpp $(control $n) $(effects $n)
-        wanted display     && job link $n display_$v -DUSING_DISPLAY $fake test_display.cpp "$fw"/control/display/menu*.cpp $(control $n) $(effects $n)
+        wanted display     && job link $n display_$v -DUSING_DISPLAY $fake test_display.cpp "$fw"/control/display/menu*.cpp "$fw/control/display/touch_setup.cpp" $(control $n) $(effects $n)
         for w in ref new; do
             wanted pipeline && job link ${w}_$v pipeline_${w}_$v test_pipeline.cpp $(effects ${w}_$v)
             wanted protocol && job link ${w}_$v protocol_${w}_$v test_protocol.cpp $(control ${w}_$v) $(effects ${w}_$v)

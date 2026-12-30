@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <INA226.h>
+#include "i2c_bus.h"
 
 // ── I2C address ──────────────────────────────────────────────────────────────
 static constexpr uint8_t INA226_ADDR = 0x40;
@@ -74,7 +75,7 @@ struct BatteryStatus {
 // ── BatteryMonitor class ──────────────────────────────────────────────────────
 class BatteryMonitor {
 public:
-    BatteryMonitor() : _ina(INA226_ADDR) {}
+    BatteryMonitor() : _ina(INA226_ADDR, &g_i2c) {}
 
     /**
      * @brief Initialise INA226 (via lib), load NVS config, restore coulomb counter.
