@@ -59,7 +59,7 @@ template <void (Ui::*F)(const Ink&)> lv_obj_t* Ui::part(lv_obj_t* parent) {
     lv_obj_t* o = lv_obj_create(parent);
     if (!o) return nullptr;
     lv_obj_remove_style_all(o);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(o, false);
     lv_obj_add_event_cb(o, [](lv_event_t* e) {
         lv_area_t a;
         lv_obj_get_coords(lv_event_get_target_obj(e), &a);
@@ -70,7 +70,7 @@ template <void (Ui::*F)(const Ink&)> lv_obj_t* Ui::part(lv_obj_t* parent) {
 }
 
 static void place(lv_obj_t* o, int x, int y, int w, int h) { lv_obj_set_pos(o, x, y); lv_obj_set_size(o, w, h); }
-static void visible(lv_obj_t* o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+static void visible(lv_obj_t* o, bool on) { if (on) lv_obj_set_hidden(o, false); else lv_obj_set_hidden(o, true); }
 
 bool Ui::begin(Menu& menu) {
     _menu = &menu;
@@ -80,13 +80,13 @@ bool Ui::begin(Menu& menu) {
     memset(_s, 0, sizeof(*_s));
     lv_obj_set_style_bg_color(screen, lv_color_hex(NIGHT), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(screen, false);
 
     _home = part<&Ui::drawHome>(screen);
     _page = lv_obj_create(screen);
     if (!_home || !_page) return false;
     lv_obj_remove_style_all(_page);
-    lv_obj_remove_flag(_page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(_page, false);
     _header = part<&Ui::drawHeader>(_page);
     _pane   = part<&Ui::drawPane>(_page);
     _tiles  = part<&Ui::drawTiles>(_page);
@@ -113,7 +113,7 @@ bool Ui::begin(Menu& menu) {
     place(_pane, 0, HEADER, W, PANE);
     place(_info, 164, HEADER, W - 164, H - HEADER);
     place(_noteBox, 60, 192, 200, 36);
-    lv_obj_remove_flag(_noteBox, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(_noteBox, false);
     lv_qrcode_set_size(_code, 124);
     lv_obj_set_pos(_code, 8, HEADER + 30);
     lv_qrcode_set_dark_color(_code, lv_color_black());

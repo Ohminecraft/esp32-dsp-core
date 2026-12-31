@@ -26,7 +26,7 @@
 | Task | Core | Priority | Work |
 |---|---|---|---|
 | Audio | 1 | highest (`configMAX_PRIORITIES - 1`) | read a block, process, write it |
-| DspWorker | 0 | 20 | first stage of the split chain (ESP32-S3 only) |
+| DspWorker | 0 | highest, above the WiFi driver (23) | first stage of the split chain (ESP32-S3 only) |
 | Control | 0 | 12 | commands, telemetry, mute, power button, encoder and potentiometers without a display |
 | Display | 0 | 8 | TFT, encoder, touch panel and battery monitor, only in builds with `USING_DISPLAY` for the ESP32-S3 |
 | Sync | 0 | 5 | watches the I2S clock, starts the restart at another rate |
@@ -70,7 +70,7 @@ In a build without `USING_SUB_OUT` there is no sub path, and ISF 2 sits after IS
 
 USB and WebSocket carry the same frames, see [Protocol](./protocol.md). Commands arrive on core 0. Whatever changes an effect goes through a queue to the audio task, which applies at most 8 commands or 1.5 ms of work per block and reports the result back. So only the audio task changes effects that are running. The TFT menu uses the same queue.
 
-`GET_ALL_STATE` answers with everything the app needs: parameters, graph, list of blocks and system settings. Over WebSocket the frames are packed into messages of up to 2 KB.
+`GET_ALL_STATE` answers with everything the app needs: parameters, graph, list of blocks and system settings. Over WebSocket everything the device sends goes through one queue of 64 KB in the PSRAM (16 KB on the classic ESP32) and leaves it in messages of up to 4 KB, the next one only after the last was confirmed. An app that confirms nothing for 8 seconds is disconnected. So a slow connection cannot use up the internal RAM.
 
 ### 5. Clock and sample rate
 
@@ -98,7 +98,7 @@ Presets of older firmware are read and converted. In those from before the sub o
 
 Built-in effects are static. Added blocks are created on the internal heap when a graph is applied, their delay lines in PSRAM if there is any. A block that would leave less than 24 KB of internal heap is refused, or less than 12 KB while WiFi runs.
 
-WiFi, lwIP and the web server need 50 to 60 KB of internal RAM. They start last, on the control task, when the preset is loaded and all tasks run, and only if enough is free (`wifi_switch.h`). `malloc()` from 1 KB on takes PSRAM, so internal RAM goes to what asks for it: blocks, DMA buffers and stacks.
+WiFi, lwIP and the web server need 50 to 60 KB of internal RAM. They start last, on the control task, when the preset is loaded and all tasks run, and only if enough is free (`wifi_switch.h`). When the radio starts, its driver calibrates it in its own task on core 0, longer than the I2S buffers last. DspWorker therefore stands above it, the radio is started only once, and the driver does not store its settings in the flash. `malloc()` from 1 KB on takes PSRAM, so internal RAM goes to what asks for it: blocks, DMA buffers and stacks. The preset tables of the ISF blocks and the sample buffers that only mixers and AUX IN use are in PSRAM as well.
 
 ---
 
@@ -145,7 +145,7 @@ Thứ tự các khối lúc xuất xưởng nằm trong [bảng ở phần tiế
 
 USB và WebSocket mang cùng một loại frame, xem [Giao thức](./protocol.md#tiếng-việt). Lệnh đến core 0. Mọi thay đổi lên hiệu ứng đi qua một hàng đợi đến task Audio, mỗi block xử lý nhiều nhất 8 lệnh hoặc 1.5 ms, rồi báo kết quả lại. Nhờ vậy chỉ task Audio thay đổi hiệu ứng đang chạy. Menu TFT cũng dùng hàng đợi này.
 
-`GET_ALL_STATE` trả về mọi thứ app cần: tham số, sơ đồ, danh sách khối và cài đặt hệ thống. Qua WebSocket các frame được gộp thành gói tối đa 2 KB.
+`GET_ALL_STATE` trả về mọi thứ app cần: tham số, sơ đồ, danh sách khối và cài đặt hệ thống. Qua WebSocket, mọi thứ thiết bị gửi đi qua một hàng đợi 64 KB trong PSRAM (16 KB trên ESP32 thường) và ra khỏi đó theo từng gói tối đa 4 KB, gói sau chỉ gửi khi gói trước đã được xác nhận. App nào không xác nhận gì trong 8 giây sẽ bị ngắt kết nối. Nhờ vậy một kết nối chậm không thể dùng hết RAM nội.
 
 ### 5. Clock và tần số lấy mẫu
 
@@ -173,4 +173,4 @@ Preset của firmware cũ vẫn đọc được và được chuyển đổi. V�
 
 Hiệu ứng có sẵn là biến tĩnh. Khối thêm vào được tạo trên heap nội khi áp dụng sơ đồ, đường trễ của chúng nằm trong PSRAM nếu có. Khối nào khiến heap nội còn dưới 24 KB sẽ bị từ chối, khi WiFi đang chạy thì mức này là 12 KB.
 
-WiFi, lwIP và web server cần 50 đến 60 KB RAM nội. Chúng khởi động sau cùng, trên task Control, khi preset đã nạp và mọi task đã chạy, và chỉ khi còn đủ chỗ (`wifi_switch.h`). `malloc()` từ 1 KB trở lên lấy PSRAM, để RAM nội dành cho khối hiệu ứng, buffer DMA và stack.
+WiFi, lwIP và web server cần 50 đến 60 KB RAM nội. Chúng khởi động sau cùng, trên task Control, khi preset đã nạp và mọi task đã chạy, và chỉ khi còn đủ chỗ (`wifi_switch.h`). Lúc bật sóng, driver hiệu chuẩn trong task của nó trên core 0, lâu hơn phần dự phòng của buffer I2S. Vì vậy DspWorker có độ ưu tiên cao hơn task đó, sóng chỉ được bật một lần, và driver không ghi thiết lập của nó vào flash. `malloc()` từ 1 KB trở lên lấy PSRAM, để RAM nội dành cho khối hiệu ứng, buffer DMA và stack. Bảng preset của các khối ISF và những buffer mẫu mà chỉ Mixer và AUX IN dùng cũng nằm trong PSRAM.

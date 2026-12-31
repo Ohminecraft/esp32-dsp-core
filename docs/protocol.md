@@ -27,7 +27,7 @@ USB serial and WebSocket carry the same frames. The numbers come from `include/c
 All numbers are little-endian. `f32` is an IEEE 754 float.
 
 - **USB**: 115200 baud.
-- **WebSocket**: `ws://<address>/ws`, binary messages. A message to the device holds exactly one frame. A message from the device can hold several, one after the other.
+- **WebSocket**: `ws://<address>/ws`, binary messages. A message to the device holds exactly one frame. A message from the device can hold several, one after the other. The device sends the next message only when all apps have confirmed the last one, and closes a connection that confirms nothing for 8 seconds.
 
 Examples:
 
@@ -126,7 +126,7 @@ After a graph was accepted, the device reports it, the parameters of the blocks 
 | `4C` / `4D` | GET / REPORT_BATTERY | `[present][state][charge % f32][voltage f32][current mA f32][used mAh f32][capacity mAh f32]`, state 0 = normal, 1 = warning, 2 = critical, 3 = charging |
 | `56` / `57` | LOG_CONTROL / LOG_DATA | `[log 0/1][CPU profile 0/1]`, ends by itself after 10 s, so repeat it. The answer is text; an empty `57` in the state dump = supported |
 | `58` / `59` / `5A` | SYS_SET / GET / REPORT | `[key u8][value f32]`, see [System settings](#6-system-settings). `58` is answered with an ACK and all settings |
-| `6A` / `6B` | CRASH / CRASH_REPORT | `[0]` get, `[1]` forget (ACK 0 = erased, then the report). Report: `[index][count][up to 60 bytes of text]`, `[0][0]` = nothing recorded. The text has the lines `task=`, `reason=` (only for an assert or a watchdog), `cause=<EXCCAUSE> <EXCVADDR>`, `at=<program counter> <callers>` and `elf=<first digits of the SHA-256 of firmware.elf> <1 = the firmware that runs now>`. Also part of a state dump if there is a record |
+| `6A` / `6B` | CRASH / CRASH_REPORT | `[0]` get, `[1]` forget (ACK 0 = erased, then the report). Report: `[index][count][up to 60 bytes of text]`, `[0][0]` = nothing recorded. The text has the lines `task=`, `reason=` (in a record of the RTC memory always, with the internal RAM that was free; in one of the core dump only for an assert or a watchdog), `cause=<EXCCAUSE> <EXCVADDR>` (only from the core dump, else 0), `at=<program counter> <callers>` and `elf=<first digits of the SHA-256 of firmware.elf> <1 = the firmware that runs now>`. Also part of a state dump if there is a record |
 | `68` / `69` | SYS_TEXT_SET / REPORT | `[key u8][1 to 48 bytes]`, a setting that is a text without control characters. Key 1 = AT command that asks for the connected device, 2 = text that its answer has when there is one. `68` is answered like `58`. Reported with the other settings, only by a device that can ask and store sounds. Keys 3 to 5 = AT commands for the encoder, only reported with keys 19 to 25, without text = none. Keys 6 and 7 = AT commands for one step of the Bluetooth volume up and down, reported with them |
 | `50` | BT_AT_SEND | bytes for the Bluetooth module, unchanged, without ACK. No data = ask for `52` |
 | `51` | BT_AT_RX | `[0][bytes from the Bluetooth module]` |
@@ -285,7 +285,7 @@ USB và WebSocket dùng chung một loại frame. Các bảng mã lệnh, tham s
 - `LEN`: số byte dữ liệu, byte thấp trước. Thiết bị bỏ qua frame có hơn 64 byte dữ liệu.
 - `CRC`: XOR từ `CMD` đến byte dữ liệu cuối, không tính `AA 55`.
 - Mọi số đều little-endian, `f32` là số thực IEEE 754.
-- USB chạy 115200 baud. WebSocket ở `ws://<địa chỉ>/ws`, gói nhị phân: gói gửi đến thiết bị chứa đúng một frame, gói từ thiết bị có thể chứa nhiều frame nối tiếp.
+- USB chạy 115200 baud. WebSocket ở `ws://<địa chỉ>/ws`, gói nhị phân: gói gửi đến thiết bị chứa đúng một frame, gói từ thiết bị có thể chứa nhiều frame nối tiếp. Thiết bị chỉ gửi gói tiếp theo khi mọi app đã xác nhận gói trước, và đóng kết nối nào không xác nhận gì trong 8 giây.
 
 Ví dụ:
 

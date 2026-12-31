@@ -15,13 +15,14 @@
 // ── public: init ─────────────────────────────────────────────────────────────
 
 bool WiFiManager::init() {
-    if (!WiFi.mode(WIFI_STA)) return false; // needed before disconnect
-    WiFi.disconnect(true);
-    delay(100);
-
+    // Music plays meanwhile. What the driver would store by itself (mode, names) stops both cores, and _saveNVS() keeps it anyway;
+    // each start of the radio keeps core 0 busy, so it is started once, in the right mode.
+    WiFi.persistent(false);
     _loadApNVS(); // load root AP override (if any) before the first _startAP()/_startSTA()
+    const bool saved = _loadNVS();
+    if (!WiFi.mode(saved ? WIFI_STA : WIFI_AP)) return false;
 
-    if (_loadNVS()) {
+    if (saved) {
         LOG_INFO(TAG, "Saved STA config found — SSID: %s", _staSsid);
         _startSTA();
     } else {

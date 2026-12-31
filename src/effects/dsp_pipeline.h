@@ -58,7 +58,6 @@ struct SharedScratchpad {
     float __attribute__((aligned(16))) buf3[DSP_FRAME_SAMPLES];
     float __attribute__((aligned(16))) buf4[DSP_FRAME_SAMPLES];
     float __attribute__((aligned(16))) buf5[DSP_FRAME_SAMPLES];
-    float __attribute__((aligned(16))) buf6[DSP_FRAME_SAMPLES];
 };
 
 // Number of modules in _chain[]: with USING_SUB_OUT ISF 2 lives in the sub chain, so the main chain has one less.
@@ -73,10 +72,20 @@ static_assert(DSP_MODULE_COUNT == 14, "config.h is from a firmware with other bu
 
 #if DSP_DUAL_CORE
 // One block travelling through the two stages of the split pipeline (see dsp_split.h).
-struct DspFrame {
-    float __attribute__((aligned(16))) buf[GRAPH_MAX_BUFFERS][DSP_FRAME_SAMPLES];   // buf[0]: input
+// Every graph needs a buffer for the main path and one for the sub. The others, for mixers and the second input, are in the PSRAM
+// (DspPipeline::_more): 12 KB of internal RAM that WiFi needs more.
+#define FRAME_OWN_BUFFERS (GRAPH_MAX_BUFFERS < 2 ? GRAPH_MAX_BUFFERS : 2)
 #ifdef USING_AUX_IN
-    float __attribute__((aligned(16))) aux[DSP_FRAME_SAMPLES];                      // second input
+#define FRAME_MORE_BUFFERS (GRAPH_MAX_BUFFERS - FRAME_OWN_BUFFERS + 1)      // the last one: second input
+#else
+#define FRAME_MORE_BUFFERS (GRAPH_MAX_BUFFERS - FRAME_OWN_BUFFERS)
+#endif
+struct DspFrame {
+    float __attribute__((aligned(16))) own[FRAME_OWN_BUFFERS][DSP_FRAME_SAMPLES];   // buffer 0: input
+    float* more = nullptr;                  // FRAME_MORE_BUFFERS, or nullptr: no graph that needs them is accepted then
+    float* buf(size_t i) { return i < FRAME_OWN_BUFFERS ? own[i] : more ? more + (i - FRAME_OWN_BUFFERS) * DSP_FRAME_SAMPLES : nullptr; }
+#ifdef USING_AUX_IN
+    float* aux() { return buf(GRAPH_MAX_BUFFERS); }
 #endif
     // Fixed when the block enters: a later reorder does not touch a block in flight
     const GraphProgram* prog = nullptr;
@@ -109,6 +118,7 @@ public:
     void runStageA(DspFrame& f);            // core 0
     void runStageB(DspFrame& f);            // core 1
     static bool stagesShareModule(const DspFrame& next, const DspFrame& pending);
+    float* moreBuffers(size_t frame) const { return _more ? _more + frame * FRAME_MORE_BUFFERS * DSP_FRAME_SAMPLES : nullptr; }      // of frame 0 or 1, after init()
     void rebalance(size_t numSamples);      // move the split so both cores get a similar load
     bool takeGuardReset();                  // true: stage B saw NaN/Inf, state has now been cleared
     // k = main modules on core 0, j = sub modules on core 0. k = 0: both automatic (default).
@@ -292,6 +302,7 @@ private:
 #endif
 
 #if DSP_DUAL_CORE
+    float*   _more = nullptr;               // PSRAM: the buffers 2 and up of both frames, see DspFrame
     SharedScratchpad _padA;                 // stage A runs at the same time as stage B + sub: own buffers
     size_t   _split      = 2;               // main modules on core 0
     size_t   _fixedSplit = 0;

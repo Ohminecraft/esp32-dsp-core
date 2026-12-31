@@ -286,6 +286,7 @@ struct BlockParams {
     }
     static void item(RecordWriter& f, IndexSelectableFilter& s, int i) { preset(f, s._presets[i]); }
     static void item(RecordReader& f, IndexSelectableFilter& s, int i) {
+        if (!s._presets) return;
         if (i >= s._numPresets && !s._presets[i].valid) return;         // never used
         ISFPreset p;
         if (i < s._numPresets) { preset(f, p); s.setPreset(i, p); return; }
@@ -479,6 +480,7 @@ DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate) {
         case BLOCK_LOUDNESS:     m = make<Loudness>(id, sampleRate);              break;
     }
     if (!m) return nullptr;
+    if (type == BLOCK_ISF && !static_cast<IndexSelectableFilter*>(m)->ready()) { destroyBlock(m); return nullptr; }
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < blockHeapReserve()) { destroyBlock(m); return nullptr; }
     resetBlock(*m);
     return m;

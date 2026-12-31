@@ -74,7 +74,7 @@ struct Player {
         io.setOutputOn(on && !p->graphBusy(), p->graphBusy());
         p->serviceGraph(io.silent());
         static float mono[DSP_FRAME_SAMPLES], mono2[DSP_FRAME_SAMPLES];
-        float *in = dual ? s->inputBuffer() : mono, *in2 = dual ? s->auxBuffer() : mono2;
+        float *in = dual ? s->inputBuffer() : mono, *in2 = dual && s->auxBuffer() ? s->auxBuffer() : mono2;
         for (int i = 0; i < N; i++, t++) {
             in[2 * i] = in[2 * i + 1] = level * sinf((float)(2 * M_PI * fmod(HZ * (double)t / FS, 1.0)));
             if (twoTones) in[2 * i + 1] = 0.5f * level * sinf((float)(2 * M_PI * fmod(3 * HZ * (double)t / FS, 1.0)));
@@ -573,6 +573,26 @@ static void second(bool dual) {
 }
 
 #if DSP_DUAL_CORE
+// Internal RAM, which WiFi needs as well: only the buffers that every graph uses. Those of mixers and of the second input are in the PSRAM
+static void memory() {
+    const size_t block = DSP_FRAME_SAMPLES * sizeof(float);
+    check(sizeof(DspFrame) < 2 * block + 256, "two cores", "bytes of a frame", (double)sizeof(DspFrame));
+    check(sizeof(SharedScratchpad) == 5 * block, "two cores", "bytes of a scratchpad", (double)sizeof(SharedScratchpad));
+    // With neither PSRAM nor internal RAM for them: no second input, no mixer besides a sub, but the factory graph plays
+    const size_t room = g_heap.internalFree;
+    g_heap.noPsram = true; g_heap.internalFree = block;
+    Player a(true); DspPipeline& p = *a.p;
+    g_heap.noPsram = false; g_heap.internalFree = room;
+    a.run(100); for (FakeChannel* c : g_ch) c->dac.clear(); a.run(60);
+    double most = 0; for (float x : g_ch[0]->dac) most = std::max(most, (double)fabsf(x));
+    auto u = std::make_unique<Update>();
+    p.factoryGraph(u->graph); insertMixer(u->graph, 0x90, MODULE_ID_EQ_DSP_1, MODULE_ID_PRE_GAIN); const uint8_t mix = p.prepareGraph(*u).err;
+    p.factoryGraph(u->graph); u->graph.node[u->graph.nNodes++] = { 0x91, GRAPH_KIND_IN_AUX, 0, 0, 0 }; const uint8_t aux = p.prepareGraph(*u).err;
+    p.factoryGraph(u->graph); const uint8_t plain = p.prepareGraph(*u).err;
+    check(most > 0.2 && (mix != GRAPH_OK) == (GRAPH_MAX_BUFFERS > 3) && aux != GRAPH_OK && plain == GRAPH_OK, "two cores", "no memory for the buffers of mixers: what needs them is refused, the rest plays", most);
+    a.s->flush(); a.s->~DspSplit();
+}
+
 // With the second core switched off the split pipeline plays what the plain one plays, sample by sample
 static void alone() {
     std::vector<float> main[2], sub[2];
@@ -672,6 +692,7 @@ int main() {
     silent(false);
     silent(true);
 #if DSP_DUAL_CORE
+    memory();
     alone();
     g_alone = true;
     test(true); second(true); mixers(true);

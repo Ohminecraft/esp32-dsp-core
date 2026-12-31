@@ -19,6 +19,9 @@ class AsyncWebSocketClient;
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#ifndef ONLY_SERIAL
+#include "wifi/ws_outbox.h"
+#endif
 
 #ifdef USE_BUILTIN_SERIAL
 #define UART Serial
@@ -28,7 +31,6 @@ class AsyncWebSocketClient;
 
 // Maximum data payload
 #define UART_MAX_DATA_LEN 64
-#define BATCH_CAPACITY    2048
 
 // CMD_SET_PARAM: the same for every type of block that has filters. Value: FilterForm
 #define PARAM_FILTER_FORM 0x40
@@ -113,17 +115,18 @@ public:
    */
   void setWebSocket(AsyncWebSocket* ws) { _ws = ws; }
 
-  /** false while a WebSocket client's send queue is full (the log stream waits instead of piling up). */
+  /** false while much waits for a WebSocket client (the log stream waits instead of piling up). */
   bool txReady() const;
 
+  /** Sends what waits for the WebSocket clients, see ws_outbox.h. Often, on the control task. */
+  void pumpWs();
+
   /**
-   * Start batching multiple frames into a single WebSocket packet.
+   * Frames that belong together: other tasks wait, and on the WebSocket they go in as few messages as possible.
    */
   void startBatch();
 
-  /**
-   * End batching and send the accumulated frames as a single WebSocket message.
-   */
+  /** Ends it. */
   void endBatch();
 
   /**
@@ -158,8 +161,9 @@ private:
   // Batching support
   SemaphoreHandle_t _txMux = nullptr;   // sendFrame() is used by the control task and by the async_tcp (WebSocket) task
   bool _isBatching = false;
-  uint8_t _batchBuf[BATCH_CAPACITY]; 
-  size_t _batchSize = 0;
+  #ifndef ONLY_SERIAL
+  WsOutbox _outbox;
+  #endif
 
   void resetParser();
   uint8_t calcCRC8(const uint8_t *data, size_t len);

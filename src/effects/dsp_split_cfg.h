@@ -32,7 +32,9 @@
 #define DSP_WORKER_CORE       0
 #endif
 #ifndef DSP_WORKER_PRIORITY
-#define DSP_WORKER_PRIORITY   20      // above control/display/TCP tasks, below the Wi-Fi driver (23)
+// Above all others, also above the Wi-Fi driver (configMAX_PRIORITIES - 2): that one calibrates the radio in its task when it starts, busy for
+// longer than the DMA buffers last, and the audio task waits for the worker. The worker needs a part of each block period, Wi-Fi gets the rest.
+#define DSP_WORKER_PRIORITY   (configMAX_PRIORITIES - 1)
 #endif
 #ifndef DSP_WORKER_STACK_SIZE
 #define DSP_WORKER_STACK_SIZE 4096    // blocks need less than 1.2 KB (from the frame sizes in the machine code); [PERF] Stack says what is left

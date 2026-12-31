@@ -18,6 +18,7 @@
 #include "dsp_pipeline.h"
 #include "helper/stereo_delay.h"
 #include <math.h>
+#include <new>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846f
@@ -35,9 +36,16 @@ void IndexSelectableFilter::init(int32_t sampleRate, int32_t numChannels) {
     setRmsWindowMs(_rmsMs);
     setSlewMs(_slewMs);
 
+    if (!_presets) {
+        if (void* mem = psramOrInternal(ISF_MAX_PRESETS * sizeof(ISFPreset))) {
+            _presets = static_cast<ISFPreset*>(mem);
+            for (int i = 0; i < ISF_MAX_PRESETS; i++) new (&_presets[i]) ISFPreset();
+        }
+    }
     // The preset EQ objects are DspModules of their own that nobody else initialises: give them
     // the sample rate and recompute their coefficients (their init() would also wipe the params).
-    for (auto& p : _presets) {
+    for (int i = 0; _presets && i < ISF_MAX_PRESETS; i++) {
+        ISFPreset& p = _presets[i];
         p.filters.DspModule::init(sampleRate, numChannels);
         for (int b = 0; b < MAX_EQ_BANDS; b++)
             p.filters.setBand(b, p.filters.getBandParams(b));
@@ -53,7 +61,7 @@ void IndexSelectableFilter::init(int32_t sampleRate, int32_t numChannels) {
     }
 
     // Default: 1 flat passthrough preset so the module is silent but safe
-    if (_numPresets == 0) {
+    if (_presets && _numPresets == 0) {
         ISFPreset flat;
         flat.thresholdDb = (int16_t)(-96.0f * 256.0f);
         flat.valid       = true;
@@ -121,7 +129,7 @@ void IndexSelectableFilter::setLookahead(float ms) {
 }
 
 void IndexSelectableFilter::setNumPresets(uint8_t n) {
-    _numPresets = (n > ISF_MAX_PRESETS) ? ISF_MAX_PRESETS : n;
+    _numPresets = !_presets ? 0 : (n > ISF_MAX_PRESETS) ? ISF_MAX_PRESETS : n;
     // Clamp slew index within valid range
     float maxIdx = (_numPresets > 0) ? (float)(_numPresets - 1) : 0.0f;
     if (_slewIndex > maxIdx) _slewIndex = maxIdx;
@@ -132,7 +140,7 @@ void IndexSelectableFilter::setNumPresets(uint8_t n) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void IndexSelectableFilter::setPreset(uint8_t index, const ISFPreset& preset, uint8_t type, uint8_t bandIdx) {
-    if (index >= ISF_MAX_PRESETS || bandIdx >= MAX_EQ_BANDS) return;
+    if (!_presets || index >= ISF_MAX_PRESETS || bandIdx >= MAX_EQ_BANDS) return;
     if (type == ISF_SET_BAND) {
         _presets[index].filters.setBand(bandIdx, preset.filters.getBandParams(bandIdx));
     } else if (type == ISF_SET_COMMON) {
@@ -159,7 +167,7 @@ void IndexSelectableFilter::setPreset(uint8_t index, const ISFPreset& preset, ui
 // The filters of the presets hold no state: what rings is in _stateA and _stateB. It passes through the filter that changes,
 // which takes it over into the other form.
 void IndexSelectableFilter::useFilterForm() {
-    for (int i = 0; i < ISF_MAX_PRESETS; i++) {
+    for (int i = 0; _presets && i < ISF_MAX_PRESETS; i++) {
         ParametricEQ& eq = _presets[i].filters;
         float (*bank)[4] = i == _activeA ? _stateA : i == _activeB ? _stateB : nullptr;
         for (int b = 0; bank && b < MAX_EQ_BANDS; b++) eq._filters[b].setState(bank[b]);
@@ -389,7 +397,7 @@ void IRAM_ATTR IndexSelectableFilter::process(
     // ── 6. Deinterleave — không apply pregain ở đây (sẽ ramp per-sample) ─────
     if (!_scratchpad) return;
     float* bufL = _scratchpad->buf5;
-    float* bufR = _scratchpad->buf6;
+    float* bufR = _scratchpad->buf5 + DSP_FRAME_SIZE;
 
     if (_numChannels > 1) {
         for (size_t i = 0; i < numSamples; i++) {

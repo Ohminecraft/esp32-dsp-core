@@ -1,6 +1,7 @@
 /**
  * @file crash_record.h
- * @brief What the chip wrote into the partition `coredump` when the firmware crashed: which task, why, and where
+ * @brief What was kept when the firmware crashed: which task, why, and where. From the RTC memory, until the power goes, else from the
+ *        core dump that the chip wrote into the partition `coredump`
  *
  *  app -> device  CMD_CRASH         [0] get, [1] forget        1: ACK 0 = erased
  *  device -> app  CMD_CRASH_REPORT  [index][count][up to 60 bytes of text], [0][0] = nothing recorded
@@ -23,7 +24,8 @@ class UartProtocol;
 #define CMD_CRASH_REPORT  0x6B
 
 namespace CrashRecord {
-void        load();                             // once, in setup(): reads the flash
+void        load();                             // once, in setup(): reads both, and keeps the next crash
+void        freeRam(uint32_t bytes);            // internal RAM, once in a while: a crash is recorded with the last figure
 const char* text();                             // "" = nothing recorded
 void        report(UartProtocol& uart);
 bool        forget();                           // erases it. A write to the flash

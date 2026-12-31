@@ -241,9 +241,12 @@ static void IRAM_ATTR prepareInputs(float* in, float* aux, size_t frames) {
     g_system.feedLevel(in, frames * DSP_NUM_CHANNELS);
     float* own = in;
 #ifdef USING_AUX_IN
-    g_audioIO.readAux(aux, frames);
-    g_system.feedAux(aux, frames * DSP_NUM_CHANNELS);
-    own = g_system.pickSource(in, aux, frames);
+    if (!g_pipeline.hasAux() && !g_audioIO.auxOpen()) aux = nullptr;        // nobody hears it, also not a graph that is fading out
+    if (aux) {
+        g_audioIO.readAux(aux, frames);
+        g_system.feedAux(aux, frames * DSP_NUM_CHANNELS);
+        own = g_system.pickSource(in, aux, frames);
+    }
 #endif
     g_sounds.mix(own, frames, g_currentSampleRate, own == in ? aux : in);
     if (g_sounds.playing()) g_system.soundPlaying();
@@ -364,9 +367,11 @@ static void applyWifi() {
         LOG_INFO("WIFI", "Switched off");
     } else if (!g_usingWifi && want) {
         const unsigned before = parts.freeBytes();
+        const uint32_t missed = g_audioIO.getTxMisses(), from = millis();
         g_usingWifi = WifiSwitch::start(parts);
         setWifiRunning(g_usingWifi);
-        if (g_usingWifi) LOG_INFO("WIFI", "Started. Internal RAM free: %u bytes, before %u", (unsigned)parts.freeBytes(), before);
+        if (g_usingWifi) LOG_INFO("WIFI", "Started in %lu ms, TX miss %lu. Internal RAM free: %u bytes, before %u", (unsigned long)(millis() - from),
+            (unsigned long)(g_audioIO.getTxMisses() - missed), (unsigned)parts.freeBytes(), before);
         else LOG_ERROR("WIFI", "Not started, too little internal RAM: %u bytes free, it needs %u and %u behind its driver", before, (unsigned)WifiSwitch::BEFORE_DRIVER, (unsigned)WifiSwitch::BEFORE_SERVER);
     }
     g_system.setWifiNoRoom(want && !g_usingWifi);
@@ -534,6 +539,7 @@ void controlTask(void* param) {
             g_wifiMgr.loop();             // also without an app: it falls back to AP mode when the saved network is not there
             g_paramCtrl.pollWifiStatus();
             if (g_webServer.isWsConnected()) g_webServer.loop();    // Web server housekeeping
+            g_uart.pumpWs();
         }
 
         // Push WiFi status if connection state changes (e.g., STA connected or fell back to AP)
@@ -635,6 +641,7 @@ void controlTask(void* param) {
             s_coreLoad[1] = core1;
 
             s_heapPct = (uint8_t)((float)ESP.getFreeHeap() / ESP.getHeapSize() * 100.0f);
+            CrashRecord::freeRam(ESP.getFreeHeap());
         }
 
         if (nowMs - lastPerfMonitorMs >= 2000) {

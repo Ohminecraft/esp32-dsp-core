@@ -11,7 +11,7 @@
   #define SEM_TAKE(s) (s).take()
 
 bool DspSplit::begin(DspPipeline* pipeline) {
-    _p = pipeline;
+    use(pipeline);
     _thread = std::thread([this] { workerLoop(); });
     _active = true;
     return true;
@@ -28,8 +28,10 @@ DspSplit::~DspSplit() {
   #define SEM_GIVE(s) xSemaphoreGive(s)
   #define SEM_TAKE(s) xSemaphoreTake(s, portMAX_DELAY)
 
+static_assert(DSP_WORKER_PRIORITY > configMAX_PRIORITIES - 2, "the task of the Wi-Fi driver would hold up the audio");
+
 bool DspSplit::begin(DspPipeline* pipeline) {
-    _p = pipeline;
+    use(pipeline);
     _kick = xSemaphoreCreateBinary();
     _done = xSemaphoreCreateBinary();
     if (!_kick || !_done) return false;
@@ -41,6 +43,11 @@ bool DspSplit::begin(DspPipeline* pipeline) {
 
 void IRAM_ATTR DspSplit::taskEntry(void* self) { static_cast<DspSplit*>(self)->workerLoop(); }
 #endif
+
+void DspSplit::use(DspPipeline* pipeline) {
+    _p = pipeline;
+    for (size_t k = 0; k < 2; k++) _frame[k].more = pipeline->moreBuffers(k);
+}
 
 void IRAM_ATTR DspSplit::workerLoop() {
     for (;;) {
@@ -83,7 +90,7 @@ DspSplit::Out IRAM_ATTR DspSplit::processAlone(size_t numSamples) {
     const uint32_t t0 = micros();
     _p->runStageB(f);
     Out out;
-    out.main = f.buf[f.prog->mainBuf];
+    out.main = f.buf(f.prog->mainBuf);
     out.sub  = nullptr;
 #ifdef USING_SUB_OUT
     out.sub  = _p->processSubFrame(f);
@@ -103,7 +110,8 @@ DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples, bool parallel) {
     const uint32_t lastA = _usA;                   // the worker is idle here
 
     if (_p->takeGuardReset() && _havePrev) {       // NaN in the last block: the pending one is tainted too
-        memset(prev.buf, 0, sizeof(prev.buf));
+        for (size_t i = 0; i < GRAPH_MAX_BUFFERS; i++)
+            if (float* b = prev.buf(i)) memset(b, 0, DSP_FRAME_SAMPLES * sizeof(float));
     }
     if (++_count % REBALANCE_EVERY == 0) _p->rebalance(numSamples);
     _p->planStages(cur, numSamples);
@@ -119,15 +127,15 @@ DspSplit::Out IRAM_ATTR DspSplit::process(size_t numSamples, bool parallel) {
 #ifdef USING_SUB_OUT
         out.sub = _p->processSubFrame(prev);
 #endif
-        out.main = prev.buf[prev.prog->mainBuf];
+        out.main = prev.buf(prev.prog->mainBuf);
         out.n = prev.n;
     } else {
         // First block after start/flush: nothing to play yet. Write silence so that the TX queues
         // are filled exactly as with one core (one block per block read, main and sub alike).
-        memset(prev.buf[0], 0, numSamples * DSP_NUM_CHANNELS * sizeof(float));
-        out.main = prev.buf[0];
+        memset(prev.buf(0), 0, numSamples * DSP_NUM_CHANNELS * sizeof(float));
+        out.main = prev.buf(0);
 #ifdef USING_SUB_OUT
-        out.sub = _p->silentSub(prev.buf[1], numSamples);
+        out.sub = _p->silentSub(prev.buf(1), numSamples);
 #endif
         out.n = numSamples;
     }

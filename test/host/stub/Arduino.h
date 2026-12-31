@@ -33,12 +33,18 @@ int digitalRead(uint8_t pin);
 uint32_t analogReadMilliVolts(uint8_t pin);
 #define digitalPinToInterrupt(pin) (pin)
 inline void attachInterrupt(uint8_t, void (*)(), int) {}
+// What the core calls when the firmware crashes (esp32-hal.h); a test calls g_panic
+typedef struct { int core; const char* reason; const void* pc; bool backtrace_corrupt, backtrace_continues; unsigned int backtrace_len; unsigned int backtrace[60]; } arduino_panic_info_t;
+typedef void (*arduino_panic_handler_t)(arduino_panic_info_t*, void*);
+inline arduino_panic_handler_t g_panic = nullptr;
+inline void set_arduino_panic_handler(arduino_panic_handler_t h, void*) { g_panic = h; }
 struct Print {
     size_t write(const uint8_t*, size_t n) { return n; }
     size_t write(const char* s) { return strlen(s); }
 };
 struct String : std::string {
     String(const std::string& s) : std::string(s) {}
+    String(const char* s) : std::string(s) {}
     explicit String(int v) : std::string(std::to_string(v)) {}
     int indexOf(char c) const { return (int)find(c); }
     int lastIndexOf(char c) const { return (int)rfind(c); }

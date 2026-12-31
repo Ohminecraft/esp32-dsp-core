@@ -54,8 +54,8 @@ void IRAM_ATTR ParametricEQ::processInternal(float* __restrict samples, size_t n
     // Use planar processing if we have a scratchpad and are in stereo
     
     if (_scratchpad) {
-        float* bufL = _scratchpad->buf5; // Use buf5 and buf6 to avoid overlap with DynamicEQ
-        float* bufR = _scratchpad->buf6;
+        float* bufL = _scratchpad->buf5;                // both channels in buf5: DynamicEQ, which contains EQs, uses buf1 to buf3
+        float* bufR = _scratchpad->buf5 + DSP_FRAME_SIZE;
 
         // De-interleave
         for (size_t i = 0; i < numSamples; i++) {

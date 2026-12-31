@@ -187,7 +187,7 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `get bassenh1.adv`, `set bassenh1.adv.gate -100` | [hidden parameters](./parameter-tuning.md#hidden-parameters) of an effect, which no panel shows. `set bassenh1.adv factory` puts them back |
 | `sys` | show the system settings |
 | `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off, for Bluetooth and for the source |
-| `crash` | what the device recorded when its firmware crashed: the task, the reason and the addresses. `crash forget` erases it |
+| `crash` | what the device recorded when its firmware crashed: the task, the reason, the free internal RAM and the addresses. Look at it before the power is switched off: the core dump that stays after that is not always written. `crash forget` erases it |
 | `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
 | `log on`, `prof on` | show the log and the CPU profile of the device |
 
@@ -544,7 +544,7 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng.
 - `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat), `sound connect load` nạp [âm Bluetooth](#am-bluetooth), `sound source_aux load` nạp [âm đổi nguồn](#am-doi-nguon).
-- `crash` cho biết thiết bị đã ghi lại gì khi firmware bị crash: task, lý do và các địa chỉ. `crash forget` xoá bản ghi đó.
+- `crash` cho biết thiết bị đã ghi lại gì khi firmware bị crash: task, lý do, RAM nội còn trống và các địa chỉ. Hãy xem trước khi tắt nguồn: core dump còn lại sau đó không phải lúc nào cũng ghi được. `crash forget` xoá bản ghi đó.
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
 - `log on` hiện log của thiết bị, `prof on` hiện thêm số đo CPU.
 

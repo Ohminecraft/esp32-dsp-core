@@ -121,6 +121,15 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
         _subDelay = (float*)PSRAM_MALLOC((SUB_ALIGN_MAX + 1) * SUB_OUT_CHANNELS * sizeof(float));
 #endif
 
+#if DSP_DUAL_CORE
+    if (!_more) {
+        const size_t bytes = 2 * FRAME_MORE_BUFFERS * DSP_FRAME_SAMPLES * sizeof(float);
+        _more = (float*)psramOrInternal(bytes);
+        if (_more) memset(_more, 0, bytes);
+        else       LOG_ERROR("DSP", "No memory for the buffers of mixers");
+    }
+#endif
+
     // A re-init (sample-rate change) keeps the graph and its blocks
     for (DspModule* m = _added; m; m = m->nextBlock) m->init(sampleRate, numChannels);
     if (!_graph && (_graph = new (std::nothrow) DspGraph)) factoryGraph(*_graph);
@@ -166,6 +175,9 @@ GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
 #endif
 #ifdef USING_AUX_IN
     lim.aux = true;
+#endif
+#if DSP_DUAL_CORE
+    if (!_more) { lim.buffers = FRAME_OWN_BUFFERS; lim.aux = false; }
 #endif
     const GraphResult r = compileGraph(u.graph, lim, u.prog);
     if (r.err != GRAPH_OK) return r;
@@ -602,9 +614,9 @@ bool IRAM_ATTR DspPipeline::stagesShareModule(const DspFrame& next, const DspFra
 }
 
 static inline void frameBuffers(DspFrame& f, float** buf) {
-    for (size_t i = 0; i < GRAPH_MAX_BUFFERS; i++) buf[i] = f.buf[i];
+    for (size_t i = 0; i < GRAPH_MAX_BUFFERS; i++) buf[i] = f.buf(i);
 #ifdef USING_AUX_IN
-    buf[GRAPH_AUX_BUFFER] = f.aux;
+    buf[GRAPH_AUX_BUFFER] = f.aux();
 #endif
 }
 
@@ -826,7 +838,7 @@ bool IRAM_ATTR DspPipeline::guardSub(float* buf, size_t numSamples) {
 #if DSP_DUAL_CORE
 const float* IRAM_ATTR DspPipeline::processSubFrame(DspFrame& f) {
     if (!_subGain.isEnabled() || f.n > DSP_FRAME_SIZE) return nullptr;
-    return f.subOn ? f.buf[f.prog->subBuf] : silentSub(f.buf[f.prog->mainBuf ? 0 : 1], f.n);   // !subOn: switched on after this block entered
+    return f.subOn ? f.buf(f.prog->subBuf) : silentSub(f.buf(f.prog->mainBuf ? 0 : 1), f.n);   // !subOn: switched on after this block entered
 }
 
 const float* DspPipeline::silentSub(float* buf, size_t numSamples) {

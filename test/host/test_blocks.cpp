@@ -167,6 +167,19 @@ static void heap() {
     check(!before && with && !after, "less is kept free while WiFi runs", 0);
     destroyBlock(with);
     g_heap.internalFree = base.internalFree;
+    // The table of the ISF is in the PSRAM: only one or two of its presets are at work
+    DspModule* isf = make(BLOCK_ISF);
+    const size_t took = base.internalFree - g_heap.internalFree;
+    check(isf && took < 1024, "an ISF: bytes of internal RAM", (int)took);
+    destroyBlock(isf);
+    g_heap.noPsram = true;
+    isf = make(BLOCK_ISF);
+    check(isf && sameSound(*isf, *isf), "an ISF without PSRAM: from the internal RAM", 0);
+    destroyBlock(isf);
+    g_heap.internalFree = 3000;
+    isf = make(BLOCK_ISF);
+    g_heap.internalFree = base.internalFree; g_heap.noPsram = false;
+    check(!isf && g_heap.blocks == base.blocks, "an ISF without memory for its table: no block, nothing lost", 0);
 }
 
 static void records() {

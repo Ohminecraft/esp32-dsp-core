@@ -11,13 +11,14 @@
 #define MALLOC_CAP_SPIRAM   (1u << 10)
 #define MALLOC_CAP_INTERNAL (1u << 11)
 
-struct HostHeap { size_t blocks = 0, bytes = 0, internalFree = 100000; };
+struct HostHeap { size_t blocks = 0, bytes = 0, internalFree = 100000; bool noPsram = false; };
 inline HostHeap g_heap;
 inline std::mutex g_heapLock;
 
 inline void* heap_caps_malloc(size_t n, uint32_t caps) {
     std::lock_guard<std::mutex> lock(g_heapLock);
     if ((caps & MALLOC_CAP_INTERNAL) && n > g_heap.internalFree) return nullptr;
+    if ((caps & MALLOC_CAP_SPIRAM) && g_heap.noPsram) return nullptr;
     uint64_t* p = (uint64_t*)malloc(n + 16);
     p[0] = n; p[1] = caps;
     memset(p + 2, 0xA5, n);
@@ -37,3 +38,4 @@ inline void heap_caps_free(void* m) {
     memset(m, 0xDD, n);
 }
 inline size_t heap_caps_get_free_size(uint32_t) { return g_heap.internalFree; }
+inline size_t heap_caps_get_largest_free_block(uint32_t) { return g_heap.internalFree; }

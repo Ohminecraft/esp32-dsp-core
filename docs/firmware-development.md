@@ -39,7 +39,7 @@ In [config.h](../include/config.h), or with `-D` in `platformio.ini`. The pins a
 |---|---|
 | `USING_SUB_OUT` | sub output, needs `I2S_SUB_DATA_OUT_PIN` |
 | `SUB_OUT_CHANNELS` | channels of the sub output: 2 on the ESP32-S3, 1 on the classic ESP32 (`dsp_types.h`) |
-| `USING_AUX_IN` | [second input](./getting-started.md#second-input), needs `I2S_AUX_DATA_IN_PIN`. ESP32-S3 only, not with `USE_MASTER_MODE`. Takes 4 KB of internal RAM, and 17 KB more while the graph has an AUX IN |
+| `USING_AUX_IN` | [second input](./getting-started.md#second-input), needs `I2S_AUX_DATA_IN_PIN`. ESP32-S3 only, not with `USE_MASTER_MODE`. Takes 17 KB of internal RAM while the graph has an AUX IN |
 | `USE_MASTER_MODE` | the ESP32 makes the I2S clock, at the fixed rate `DSP_SAMPLE_RATE_DEFAULT` |
 | `DSP_FRAME_SIZE` | stereo frames per block, 256 |
 | `ONLY_SERIAL` | no WiFi |
@@ -133,6 +133,8 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `audio_io`, `system`, `prof` | I2S setup and fades, mute, CPU profile |
 | `panel` | encoder and potentiometers without a display: gestures, actions, what is stored and what the app is told |
 | `latch`, `sound`, `bt` | power latch, storing and playing the sounds, and asking a simulated Bluetooth module for its device |
+| `wifi`, `ws_out` | the radio is started once, and its driver stores nothing by itself; an app that confirms slowly or not at all does not use up the RAM |
+| `usb`, `crash` | the USB port over a restart; the record of a crash without a core dump |
 
 They do not cover I2S, timing, WiFi, the display itself and the sound. Those need a board.
 

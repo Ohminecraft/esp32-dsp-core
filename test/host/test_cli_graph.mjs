@@ -190,8 +190,12 @@ o = await run('set mix1.in2 gain=-9 invert=on sync=off', 'save 3', 'graph factor
 
 // More than the device can hold
 await run('graph factory');
-o = await run(...Array(19).fill('graph add isf before drc'), 'graph apply', 'graph revert');
+o = await run(...Array(19).fill('graph add isf before drc'), 'graph apply', 'graph factory');
+check(!has(o, 'refused'), 'many blocks that keep their tables in the PSRAM', o);
+const small = connect({ args: ['small'] });
+o = await small.run(...Array(19).fill('graph add isf before drc'), 'graph apply', 'graph revert');
 check(o.some(l => /refused the graph: isf\d+: not enough memory/.test(l)), 'no memory: refused, with the block', o);
+small.close();
 
 // ── AT commands ──
 const pause = (ms) => new Promise(r => setTimeout(r, ms));

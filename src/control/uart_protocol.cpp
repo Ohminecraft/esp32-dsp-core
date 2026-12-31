@@ -151,30 +151,8 @@ void UartProtocol::sendFrame(uint8_t cmd, uint8_t moduleId, const uint8_t* data,
     // ── Dual output: broadcast to WebSocket clients ────────────────────────
     #ifndef ONLY_SERIAL
     if (_ws && _ws->count() > 0) {
-        size_t totalLen = 7 + dataLen; 
-        
-        if (_isBatching) {
-            // If new frame won't fit, flush the current batch first
-            if (_batchSize + totalLen > BATCH_CAPACITY) {
-                _ws->binaryAll(_batchBuf, _batchSize);
-                _batchSize = 0;
-            }
-            
-            // Append to batch buffer
-            memcpy(_batchBuf + _batchSize, header, 6);
-            if (data && dataLen > 0) memcpy(_batchBuf + _batchSize + 6, data, dataLen);
-            _batchBuf[_batchSize + 6 + dataLen] = crc;
-            _batchSize += totalLen;
-        } else {
-            // Send single frame safely without alloca
-            uint8_t frameBuf[128]; // Max frame is 7+64 = 71
-            if (totalLen <= sizeof(frameBuf)) {
-                memcpy(frameBuf, header, 6);
-                if (data && dataLen > 0) memcpy(frameBuf + 6, data, dataLen);
-                frameBuf[6 + dataLen] = crc;
-                _ws->binaryAll(frameBuf, totalLen);
-            }
-        }
+        _outbox.add(header, sizeof(header), data, data ? dataLen : 0, crc);
+        if (!_isBatching || _outbox.waiting() >= WsOutbox::PIECE) _outbox.pump(*_ws, millis());
     }
     #endif
     if (_txMux) xSemaphoreGiveRecursive(_txMux);
@@ -182,23 +160,30 @@ void UartProtocol::sendFrame(uint8_t cmd, uint8_t moduleId, const uint8_t* data,
 
 bool UartProtocol::txReady() const {
     #ifndef ONLY_SERIAL
-    if (_ws && _ws->count() > 0) return _ws->availableForWriteAll();
+    if (_ws && _ws->count() > 0) return _outbox.waiting() < WsOutbox::PIECE / 2;
     #endif
     return true;
+}
+
+void UartProtocol::pumpWs() {
+    #ifndef ONLY_SERIAL
+    static_assert(WsOutbox::CONNECTED == WS_CONNECTED, "ws_outbox.h");
+    if (!_ws || !_txMux || xSemaphoreTakeRecursive(_txMux, 0) != pdTRUE) return;     // another task sends: next time
+    _outbox.pump(*_ws, millis());
+    xSemaphoreGiveRecursive(_txMux);
+    #endif
 }
 
 void UartProtocol::startBatch() {
     if (_txMux) xSemaphoreTakeRecursive(_txMux, portMAX_DELAY);   // held until endBatch(): other tasks wait, frames are not mixed
     _isBatching = true;
-    _batchSize = 0;
 }
 
 void UartProtocol::endBatch() {
-    if (_isBatching && _ws && _ws->count() > 0 && _batchSize > 0) {
-        _ws->binaryAll(_batchBuf, _batchSize);
-    }
     _isBatching = false;
-    _batchSize = 0;
+    #ifndef ONLY_SERIAL
+    if (_ws) _outbox.pump(*_ws, millis());
+    #endif
     if (_txMux) xSemaphoreGiveRecursive(_txMux);
 }
 

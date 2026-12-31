@@ -63,7 +63,8 @@ class IndexSelectableFilter : public DspModule {
     friend struct BlockParams;
 
 public:
-    ~IndexSelectableFilter() override { PSRAM_FREE(_laDelayBuf); }
+    ~IndexSelectableFilter() override { PSRAM_FREE(_laDelayBuf); PSRAM_FREE(_presets); }     // what is in _presets owns nothing
+    bool ready() const { return _presets != nullptr; }          // false: init() found no memory, the block lets everything through
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
     void reset() override;
@@ -127,7 +128,7 @@ protected:
 private:
     uint8_t   _moduleId    = 0x0B;
     uint8_t   _numPresets  = 0;
-    ISFPreset _presets[ISF_MAX_PRESETS];
+    ISFPreset* _presets    = nullptr;  // ISF_MAX_PRESETS of them, 6 KB: in the PSRAM, only one or two are at work
 
     // ── RMS detector ─────────────────────────────────────────────────────────
     float   _rmsSq         = 0.0f;

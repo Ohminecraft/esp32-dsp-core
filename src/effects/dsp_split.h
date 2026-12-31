@@ -48,9 +48,9 @@ public:
 
     void   waitIdle();                          // until the worker has finished its block
     void   flush();                             // drop the block in flight (call after waitIdle())
-    float* inputBuffer() { return _frame[_w].buf[0]; }
+    float* inputBuffer() { return _frame[_w].buf(0); }
 #ifdef USING_AUX_IN
-    float* auxBuffer()   { return _frame[_w].aux; }         // second input
+    float* auxBuffer()   { return _frame[_w].aux(); }       // second input, or nullptr
 #else
     float* auxBuffer()   { return nullptr; }
 #endif
@@ -70,6 +70,7 @@ public:
 private:
     static const uint32_t REBALANCE_EVERY = 64;   // frames (about 0.2 s at 96 kHz)
 
+    void use(DspPipeline* pipeline);
     void kick(DspFrame& f);
     Out  processAlone(size_t numSamples);
     void workerLoop();

@@ -90,6 +90,9 @@ wanted menu_params && job link new_sub menu_params -DUSING_DISPLAY $fake test_me
 wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" $(effects new_sub)
 wanted tft      && job link new_sub tft -DUSING_DISPLAY $fake test_tft.cpp "$fw/control/display/st7789.cpp" "$fw"/control/display/touch*.cpp
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
+wanted wifi     && job link new_sub wifi $fake -DREAL_WIFI test_wifi.cpp "$fw/control/wifi/wifi_manager.cpp"
+wanted ws_out   && job link new_sub ws_out $fake -DRELEASE_BUILD -DUSE_BUILTIN_SERIAL test_ws_out.cpp "$fw/control/uart_protocol.cpp"
+wanted crash    && job link new_sub crash $fake test_crash.cpp "$fw/control/uart_protocol.cpp"
 wanted usb      && job link new_sub usb $fake -DARDUINO_USB_MODE=1 test_usb.cpp "$fw/control/uart_protocol.cpp"
 # shellcheck disable=SC2046
 wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
@@ -168,7 +171,7 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io menu_params tft panel battery latch usb sound bt; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io menu_params tft panel battery latch usb wifi ws_out crash sound bt; do wanted $t && start $t "$B/$t.exe"; done
 if wanted screens; then
     if [ -n "$LVGL" ]; then rm -rf "$B/pages" && mkdir -p "$B/pages" && start screens "$B/screens.exe" "$B/pages"; else echo "SKIP  screens: no LVGL"; fi
 fi
