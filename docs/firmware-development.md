@@ -29,7 +29,9 @@ pio run -e esp32s3 -t merged      # build one file for address 0x0: firmware_mer
 - `firmware_merged.bin` holds bootloader, partition table, `boot_app0` and firmware (`scripts/merge_firmware.py`). Flashing it empties the partition `nvs`: WiFi and system settings. The presets in `nvs2` stay.
 - The Arduino core appends `-Os` to the compiler flags, so the `-O2` in `build_flags` has no effect. For `src/` of `esp32s3`, `build_src_flags` sets it again.
 - Before every build `scripts/build_webui.py` packs the control app into `include/embedded_ui.h`. This header is generated: change the files in `dsp-control-app/`.
-- A push to `dev` or `release` builds the twelve release variants and publishes them, see [build.yml](../.github/workflows/build.yml).
+- A push to `dev` or `release` builds the twelve release variants and publishes them, see [build.yml](../.github/workflows/build.yml). The app offers them as updates: it compares version and build number.
+- Every firmware carries a record with version, build number and variant at `0x120` of `firmware.bin` ([firmware_info.h](../src/utils/firmware_info.h)). The build number comes from the environment variable `FIRMWARE_BUILD`, which only GitHub sets. A build of your own has 0, and the app offers it only a higher version.
+- Raise `DATA_FORMAT` in `firmware_info.h` only if older presets or settings cannot be used any more. The app then insists on erasing the flash and offers a backup before. The same happens when `nvs` or `nvs2` move in the partition table.
 
 ### Switches
 
@@ -125,7 +127,9 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `exciter` | what folds back with and without oversampling, its delay, switching it while it plays |
 | `preset`, `slots` | presets, and those of older firmware |
 | `graph_cmd`, `control`, `protocol` | commands, also from several tasks at once |
-| `cli`, `schematic`, `schem_file`, `ws` | the logic of the app against the firmware code, `schem_file` for Export and Import |
+| `cli`, `schematic`, `schem_file`, `system_tab`, `backup` | the logic of the app against the firmware code, `schem_file` for Export and Import |
+| `serial`, `ws`, `discover`, `reconnect` | connections of the app: a port or a device that hangs, the search in the network, coming back after a loss |
+| `firmware` | installing: releases, versions, what an upgrade would lose, writing to a simulated chip |
 | `pipeline` | output equal to that of firmware `REF`, bit by bit |
 | `menu_params`, `display` | the TFT menu against the effect graph: its list of effects, every value and curve, and that every edit goes through the audio task |
 | `screens` | the pages of the TFT as LVGL draws them, and what a finger does. Writes a picture of each page to `test/host/build/pages`. Needs LVGL: a build with a display downloads it, or `LVGL=<directory>` |
@@ -165,7 +169,8 @@ npm start
 - Plain JavaScript without a framework. The same files run in Electron and in the firmware.
 - `build_webui.py` puts all scripts into one scope. Names at the top level of a file must not appear in a second file.
 - Raise the number after `?v=` in `index.html` when a script or the style sheet changes.
-- The browser keeps the page of the device for 7 days. After flashing a new UI, reload it with Ctrl+F5.
+- The browser asks the device at each visit whether the page has changed, so a new UI is there after flashing.
+- What only the desktop app can do is in the main process: `serial.js`, `ws-transport.js`, `discover.js` (search in the network) and `firmware/` (installing). The page reaches it through `preload.js`. `firmware-ui.js` is loaded only there and is not part of the page in the firmware.
 - `npm run package` makes a Windows program.
 
 ---
@@ -190,7 +195,9 @@ pio run -e esp32s3 -t merged      # build một file duy nhất cho địa chỉ
 - `firmware_merged.bin` gồm bootloader, bảng phân vùng, `boot_app0` và firmware (`scripts/merge_firmware.py`). Nạp file này sẽ xoá phân vùng `nvs`: WiFi và cài đặt hệ thống. Preset trong `nvs2` còn nguyên.
 - Arduino core thêm `-Os` vào cuối các cờ biên dịch, nên `-O2` trong `build_flags` không có tác dụng. Riêng `src/` của `esp32s3` được đặt lại bằng `build_src_flags`.
 - Trước mỗi lần build, `scripts/build_webui.py` đóng gói app vào `include/embedded_ui.h`. File này được sinh tự động, muốn sửa giao diện thì sửa trong `dsp-control-app/`.
-- Push lên `dev` hoặc `release` sẽ build mười hai bản release và phát hành chúng, xem [build.yml](../.github/workflows/build.yml).
+- Push lên `dev` hoặc `release` sẽ build mười hai bản release và phát hành chúng, xem [build.yml](../.github/workflows/build.yml). App dựa vào phiên bản và số build để báo có bản mới.
+- Firmware nào cũng mang một bản ghi gồm phiên bản, số build và tên biến thể, nằm ở `0x120` của `firmware.bin` ([firmware_info.h](../src/utils/firmware_info.h)). Số build lấy từ biến môi trường `FIRMWARE_BUILD`, chỉ GitHub đặt biến này. Bản tự build có số 0, app chỉ báo khi có phiên bản cao hơn.
+- Chỉ tăng `DATA_FORMAT` trong `firmware_info.h` khi preset hoặc cài đặt cũ không dùng được nữa. Khi đó app bắt buộc xoá flash và cho sao lưu trước. Đổi chỗ `nvs` hoặc `nvs2` trong bảng phân vùng cũng vậy.
 
 Các tuỳ chọn nằm trong [config.h](../include/config.h), chân nằm trong [pin_config.h](../include/pin_config.h). Tác dụng của từng tuỳ chọn: [bảng Switches](#switches).
 
@@ -240,5 +247,6 @@ Menu của TFT nằm trong `src/control/display/`, vẽ bằng [LVGL](https://lv
 - JavaScript thuần, không dùng framework. Cùng một bộ file chạy trong Electron và trong firmware.
 - `build_webui.py` gộp mọi script vào một phạm vi, nên tên khai báo ở cấp ngoài cùng của một file không được trùng với file khác.
 - Khi sửa script hoặc style sheet thì tăng số sau `?v=` trong `index.html`.
-- Trình duyệt giữ trang của thiết bị trong 7 ngày. Nạp giao diện mới xong thì tải lại bằng Ctrl+F5.
+- Mỗi lần mở trang, trình duyệt hỏi thiết bị xem trang có thay đổi không, nên nạp giao diện mới xong là thấy ngay.
+- Những gì chỉ app trên máy tính làm được nằm ở main process: `serial.js`, `ws-transport.js`, `discover.js` (tìm trong mạng) và `firmware/` (nạp firmware). Trang gọi chúng qua `preload.js`. `firmware-ui.js` chỉ được nạp ở đó, không nằm trong trang của firmware.
 - `npm run package` tạo chương trình cho Windows.

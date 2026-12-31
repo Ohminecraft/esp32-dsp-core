@@ -48,7 +48,7 @@ IPAddress WiFiManager::getIP() const {
 }
 
 String WiFiManager::getSSID() const {
-    if (_apMode) return String(WIFI_AP_SSID);
+    if (_apMode) return String(_apSsidOverride[0] ? _apSsidOverride : WIFI_AP_SSID);
     return WiFi.SSID();
 }
 

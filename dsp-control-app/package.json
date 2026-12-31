@@ -9,6 +9,7 @@
     "package": "electron-packager . \"ESP32 DSP Control\" --platform=win32 --arch=x64 --out=dist --overwrite"
   },
   "dependencies": {
+    "esptool-js": "0.8.1",
     "serialport": "^12.0.0",
     "ws": "^8.20.0"
   },

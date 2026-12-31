@@ -15,6 +15,8 @@ import { systemTab } from './system-tab.js';
 import { LinkWatch } from './link-watch.js';
 import { initDebugLog, handleDebugFrame, resetDebugLog, watchCliFrame, runCliLine } from './debug-log.js';
 import { chooseSound } from './sound-file.js';
+import { wifiLobby } from './wifi-lobby.js';
+import { firmwareCore } from './firmware-core.js';
 
 let parser = new FrameParser();
 const link = new LinkWatch();
@@ -42,22 +44,27 @@ if (isBrowser) {
                 try {
                     if (webSocket) webSocket.close();
                     const ws = webSocket = new WebSocket(url);      // as in ws-transport.js: an older socket does not speak for this one
+                    const late = setTimeout(() => ws.close(), 4000);
+                    let open = false;
                     ws.binaryType = 'arraybuffer';
-                    ws.onopen = () => resolve();
+                    ws.onopen = () => { clearTimeout(late); open = true; resolve(); };
                     ws.onmessage = (e) => {
                         if (webSocket === ws && wsDataCb) wsDataCb(new Uint8Array(e.data));
                     };
                     ws.onclose = () => {
+                        clearTimeout(late);
+                        reject(new Error('No answer'));             // if it was not open yet
                         if (webSocket !== ws) return;
                         webSocket = null;
-                        if (wsDisconnectCb) wsDisconnectCb();
+                        if (open && wsDisconnectCb) wsDisconnectCb();
                     };
-                    ws.onerror = (err) => reject(err);
                 } catch (e) { reject(e); }
             });
         },
         disconnect: async () => {
-            if (webSocket) webSocket.close();
+            const ws = webSocket;
+            webSocket = null;
+            ws?.close();
         },
         send: async (data) => {
             if (webSocket && webSocket.readyState === WebSocket.OPEN) {
@@ -73,14 +80,13 @@ let autoScanInterval = null;
 let manualMode = false;
 let shownRate = 0;          // last sample rate the device reported
 let presetJob = null;       // { what: 'saved' | 'loaded', idx } that the device has not answered yet
-let staConnectPollHandle = null;    // polls WIFI_GET_STATUS while waiting to see if the new STA config worked
-let staConnectTimeoutHandle = null; // gives up and shows a failure message if it takes too long
-let awaitingStaReboot = false;      // true from submit until we confirm success/failure/disconnect
-let awaitingStaSsid = '';
 let scanAsked = false;              // a WiFi scan was asked for and the device has not answered yet
 let isProbing = false;       // true while a single port probe is in-flight
 let probeResolver = null;
 let probeAborted = false;    // set true to cancel an in-flight probe immediately
+let reopening = 0;           // counts the attempts of reopenSerial(): a newer one, or a click of the user, ends it
+let restartUntil = 0;        // the device was told to restart: its port may go away until then
+let leftByHand = false;      // the user ended a WiFi connection: the next search does not connect by itself
 let probeStuck = false;      // the last probed port did not open or took nothing: a device that hangs, not one of another kind
 
 // Ports that failed recently — skip until cooldown expires
@@ -113,21 +119,32 @@ async function connectSerial() {
     if (!port) return;
     await abortScanAndWait();   // release any port held by probe before connecting
     try {
-        const isValid = await probePort(port);
-        if (isValid) {
+        if (await probePort(port)) {
             await window.serialAPI.connect(port, 115200);
-            document.getElementById('btn-wifi-config').style.display = '';
-            onConnected(port);
-        } else {
-            showStatus(`Error: ${probeFailure(port)}`, 'error');
-            alert(probeFailure(port));
-        }
+            onConnected(port, 'serial');
+        } else showStatus(probeFailure(port), 'error');
     } catch (e) { showStatus(`Error: ${e}`, 'error'); }
 }
 
-function onConnected(port) {
+/** After a restart: the port can be gone for a moment, and the firmware needs some seconds. true = connected again */
+async function reopenSerial(port, ms) {
+    const mine = ++reopening;
+    for (const until = Date.now() + ms; mine === reopening && Date.now() < until; await new Promise(r => setTimeout(r, 500))) {
+        if (!await probePort(port) || mine !== reopening) continue;
+        try { await window.serialAPI.connect(port, 115200); } catch (e) { continue; }
+        onConnected(port, 'serial');
+        return true;
+    }
+    return false;
+}
+
+/** where: a port, or the address of a device in the network */
+function onConnected(where, transport) {
     shownRate = 0;
-    store.setConnected(true, port);
+    parser.reset();
+    leftByHand = false;
+    store.system.transport = transport;
+    store.setConnected(true, where);
     stopAutoScan();
     hideScanOverlay();
     updateStatusUI();
@@ -140,14 +157,15 @@ function onConnected(port) {
 }
 
 async function disconnectSerial() {
-    await window.serialAPI.disconnect();
     store.setConnected(false);
     updateStatusUI();
+    await window.serialAPI.disconnect();
 }
 
 /** Stop the scan interval and abort any in-flight probe, waiting until the port is released. */
 async function abortScanAndWait() {
     stopAutoScan();
+    reopening++;
     probeAborted = true;
     if (probeResolver) { probeResolver(false); probeResolver = null; }
     // Poll until probePort() fully exits and releases the serial port
@@ -172,86 +190,51 @@ async function sendFrame(frameArray) {
 
 /** A device that hangs or lost its power while the port stays open: give the connection up, or the app would wait for ever */
 async function watchLink() {
-    const state = link.check(Date.now());
-    if (state === 'quiet') showStatus('The device does not answer...', 'error');
-    if (state !== 'lost') return;
-    if (store.system.transport === 'serial') await disconnectSerial();
-    else {
-        const url = store.system.portPath;
-        await disconnectWebSocket();
-        if (isBrowser) { store.system.transport = 'websocket'; connectWebSocket(url, true).catch(() => {}); return; }
-    }
-    showConnectionLobby();
-    const el = document.getElementById('lobby-choice-error');
-    el.textContent = 'The device stopped answering. It hangs, restarts or is switched off.';
-    el.style.display = '';
+    const state = link.check(Date.now()), leaves = moving && Date.now() < moving.until && store.system.transport === 'websocket';
+    if (state === 'quiet' && !leaves) showStatus('The device does not answer...', 'error');
+    if (state !== 'lost' && !(state && leaves)) return;
+    link.stop();
     showStatus('Connection given up: no answer from the device', 'error');
-}
-
-async function probeWebSocket(url, timeoutMs = 2000) {
-    return new Promise((resolve) => {
-        let ws;
-        const timer = setTimeout(() => {
-            if (ws) ws.close();
-            resolve(false);
-        }, timeoutMs);
-        
-        try {
-            ws = new WebSocket(url);
-            ws.onopen = () => {
-                clearTimeout(timer);
-                ws.close();
-                resolve(true);
-            };
-            ws.onerror = () => {
-                clearTimeout(timer);
-                ws.close();
-                resolve(false);
-            };
-        } catch (e) {
-            clearTimeout(timer);
-            resolve(false);
-        }
-    });
-}
-
-async function connectWebSocket(url, silent = false) {
-    await abortScanAndWait();
-    try {
-        await window.wsAPI.connect(url);
-        
-        // Save successfully connected IP/Hostname to localStorage
-        if (url.startsWith('ws://')) {
-            const host = url.replace('ws://', '').replace('/ws', '');
-            if (!host.includes('.local') && host !== '192.168.4.1') {
-                try { localStorage.setItem('dsp_last_ip', host); } catch (e) { /* the browser keeps nothing */ }
-            }
-        }
-        
-        onConnectedWS(url);
-    } catch (e) {
-        if (!silent) {
-            showStatus(`WS Error: ${e}`, 'error');
-            alert(`WebSocket connect failed: ${e}`);
-        }
-        throw e;
+    if (store.system.transport === 'serial') {
+        await disconnectSerial();
+        showConnectionLobby('The device stopped answering. It hangs, restarts or is switched off.');
+    } else {
+        await window.wsAPI.disconnect();
+        wifiLost();
     }
 }
 
-function onConnectedWS(url) {
-    shownRate = 0;
-    store.setConnected(true, url);
-    store.system.transport = 'websocket';
-    stopAutoScan();
-    hideScanOverlay();
+// ─── WiFi ────────────────────────────────────────────────────────────
+
+/** Throws if nothing answers there. */
+async function openWifi(address) {
+    await abortScanAndWait();
+    await window.wsAPI.connect(`ws://${address}/ws`);
+}
+
+/** The connection to this address is open. One over USB ends only now. */
+async function wifiOpened(address) {
+    if (store.system.connected && store.system.transport === 'serial') {
+        store.system.transport = 'websocket';       // its port may close
+        store.setConnected(false);
+        await window.serialAPI.disconnect();
+    }
+    wifiLobby.remember(address);
+    onConnected(address, 'websocket');
+}
+
+/** The device moves to another network because the app asked for it: { addresses, title, text, sure, ms, until }. See wifiLobby.back() */
+let moving = null;
+
+/** The connection is gone, the app waits for the device. What was drawn and not applied stays. */
+function wifiLost() {
+    const address = store.system.portPath, m = moving && Date.now() < moving.until ? moving : null;
+    moving = null;
+    store.setConnected(false);
     updateStatusUI();
-    resetDebugLog();
-    sendFrame(buildGetAllState());
-    sendFrame(buildWifiGetStatus());
-    sendFrame(buildWifiGetConfig());
-    sendFrame(buildGetBatteryStatus());
-    showStatus(`Connected via WiFi (${url}) — Fetching DSP State...`, 'ok');
-    switchLobbyScreen('scan-wifi-content');
+    clearTimeout(joining?.limit);                   // it goes on when the device is there again
+    showStatus(m ? m.title : 'WiFi connection lost', m ? 'info' : 'error');
+    wifiLobby.back(m ? [...m.addresses, address] : [address], m ?? {});
 }
 
 async function disconnectWebSocket() {
@@ -262,18 +245,8 @@ async function disconnectWebSocket() {
 }
 
 function switchLobbyScreen(screenId) {
-    const screens = [
-        'scan-auto-content', 
-        'scan-manual-content', 
-        'scan-wifi-content', 
-        'scan-wifi-connected', 
-        'lobby-choice-content', 
-        'lobby-wifi-searching'
-    ];
-    screens.forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.style.display = (id === screenId) ? 'block' : 'none';
-    });
+    document.getElementById('scan-overlay').classList.remove('hidden');
+    for (const el of document.querySelector('#scan-overlay .scan-card').children) el.style.display = el.id === screenId ? 'block' : 'none';
 
     // The shared .scan-card is sized for the simple single-column lobby
     // screens (400px) — the WiFi config screen needs real room for its
@@ -282,10 +255,13 @@ function switchLobbyScreen(screenId) {
     el?.closest('.scan-card')?.classList.toggle('scan-card-wide', screenId === 'scan-wifi-content');
 }
 
-function showConnectionLobby() {
-    document.getElementById('scan-overlay').classList.remove('hidden');
+/** The first screen. error: why there is no connection any more */
+function showConnectionLobby(error = '') {
+    if (!store.system.connected) { store.system.transport = 'serial'; endJoin(); moving = null; }
     switchLobbyScreen('lobby-choice-content');
-    document.getElementById('lobby-choice-error').style.display = 'none';
+    const el = document.getElementById('lobby-choice-error');
+    el.textContent = error;
+    el.style.display = error ? '' : 'none';
 }
 
 async function startAutoScan() {
@@ -341,8 +317,6 @@ async function probePort(path, portsLabel) {
         isProbing = false;
     }
 }
-
-
 
 function stopAutoScan() { if (autoScanInterval) { clearInterval(autoScanInterval); autoScanInterval = null; } }
 function hideScanOverlay() { document.getElementById('scan-overlay').classList.add('hidden'); }
@@ -599,30 +573,13 @@ function updateWifiUI() {
     // Only show wifi config button if connected and mode is known
     if (store.system.connected && store.wifi.mode !== 'Unknown') {
         document.getElementById('btn-wifi-config').style.display = 'inline-block';
-        if (document.getElementById('btn-lobby-wifi')) {
-            document.getElementById('btn-lobby-wifi').style.display = 'inline-block';
-        }
     } else {
         document.getElementById('btn-wifi-config').style.display = 'none';
-        if (document.getElementById('btn-lobby-wifi')) {
-            document.getElementById('btn-lobby-wifi').style.display = 'none';
-        }
     }
     
-    if (store.wifi.mode === 'STA' && store.wifi.ip && store.wifi.ip !== '0.0.0.0') {
-        // If we were in the middle of a connect attempt, this is success —
-        // stop polling/waiting and clear the "Connecting..." UI. Firmware
-        // pushes this unsolicited once WiFiManager resolves the async
-        // WiFi.begin() (see ParamController::pollWifiStatus in firmware).
-        if (awaitingStaReboot || staConnectPollHandle || staConnectTimeoutHandle) {
-            clearStaConnectWait();
-            showStatus(`Connected to ${store.wifi.ssid}`, 'ok');
-        }
-    } else if (store.wifi.mode === 'AP' && awaitingStaReboot) {
-        // Firmware fell back to AP after its own STA connect timeout —
-        // that's a definitive failure, no need to wait for our client-side
-        // 20s timeout to fire.
-        showStaConnectFailed(awaitingStaSsid);
+    if (joining) {
+        if (store.wifi.mode === 'AP') joinFailed();
+        else if (inNetwork() && store.wifi.ssid === joining.ssid) joined();
     }
 
     renderStaSection();
@@ -815,6 +772,7 @@ function initWifiScanColumns() {
         <div style="margin-bottom:18px;">
             <div class="wifi-scan-section-label">WiFi Network (STA)</div>
             <div id="wifi-scan-sta-status" class="wifi-scan-info-text">No network saved</div>
+            <button id="btn-wifi-ws-connect" class="btn btn-primary btn-sm" style="margin-top:6px;" hidden>Connect over WiFi</button>
         </div>
 
         <div class="wifi-scan-col-spacer"></div>
@@ -841,20 +799,53 @@ function initWifiScanColumns() {
         if (!store.wifi.configLoaded) return; // disabled state — ignore stray clicks
         const ssid = ssidInp.value.trim();
         const pass = passInp.value;
-        if (!ssid) { alert('Please enter an AP name'); return; }
-        if (pass && pass.length < 8) { alert('AP password must be at least 8 characters (or leave blank for an open network)'); return; }
+        const wrong = !ssid ? 'The access point needs a name' : wifiProblem(ssid, pass);
+        apNote(wrong);
+        if (wrong) return;
+        if (store.wifi.mode === 'AP') expectAccessPoint(ssid);
         sendFrame(buildWifiSetApConfig(ssid, pass));
         showStatus('New AP config sent', 'ok');
     });
     rightCol.querySelector('#wifi-adv-sta-forget').addEventListener('click', () => {
         if (!store.wifi.configLoaded) return; // disabled state — ignore stray clicks
         if (!confirm(`Forget network "${store.wifi.staSsid}"? The device will switch back to AP mode.`)) return;
+        expectAccessPoint(store.wifi.apSsid);
         sendFrame(buildWifiClearSta());
         showStatus('Saved WiFi network forgotten', 'ok');
     });
 
+    rightCol.querySelector('#btn-wifi-ws-connect').addEventListener('click', connectOverWifi);
+
     setWifiConfigButtonsEnabled(false); // until the first WIFI_GET_CONFIG reply arrives
     renderStaSection();
+}
+
+/** The line above the settings of the access point. */
+function apNote(text) {
+    const el = document.getElementById('wifi-adv-status');
+    el.className = text ? 'wifi-scan-status unavailable' : 'wifi-scan-status';
+    el.textContent = text;
+}
+
+/** Why the device cannot take a network, '' = it can. A command has 64 bytes for both. */
+function wifiProblem(ssid, pass) {
+    const bytes = (s) => new TextEncoder().encode(s).length;
+    if (bytes(ssid) > 32) return 'The name is too long: 32 characters at most';
+    if (pass && pass.length < 8) return 'A WiFi password has at least 8 characters';
+    if (bytes(ssid) + bytes(pass) > 62) return 'Name and password are too long for the device: 62 characters together at most';
+    return '';
+}
+
+/** From USB to WiFi. The USB connection stays until the other one is open. */
+async function connectOverWifi() {
+    const b = document.getElementById('btn-wifi-ws-connect'), address = store.wifi.ip;
+    b.disabled = true;
+    b.textContent = 'Connecting...';
+    const ok = await openWifi(address).then(() => true, () => false);
+    b.disabled = false;
+    b.textContent = 'Connect over WiFi';
+    apNote(ok ? '' : `No connection to ${address}. Is this computer in the network "${store.wifi.ssid}"?`);
+    if (ok) wifiOpened(address);
 }
 
 /** Renders the combined "WiFi Network (STA)" info box: live connection
@@ -869,9 +860,10 @@ function renderStaSection() {
     if (!el) return;
 
     const w = store.wifi;
-    const liveConnected = w.mode === 'STA' && w.ip && w.ip !== '0.0.0.0';
+    const direct = document.getElementById('btn-wifi-ws-connect');
+    if (direct) direct.hidden = isBrowser || !inNetwork() || store.system.transport !== 'serial';
 
-    if (liveConnected) {
+    if (inNetwork()) {
         el.innerHTML = `
             <div>SSID: <strong style="color:white;">${escapeHtml(w.ssid)}</strong></div>
             <div>IP: ${w.ip}</div>
@@ -943,129 +935,88 @@ function renderWifiConfigPanel() {
     renderStaSection();
 }
 
-// ─── STA connect flow: real "connecting..." feedback + failure detection ──
-// Firmware now pushes an unsolicited CMD_WIFI_GET_STATUS frame the moment
-// the async STA connect attempt actually resolves (success, or timed-out
-// and fell back to AP — see ParamController::pollWifiStatus() in firmware),
-// so updateWifiUI() picks the result up as soon as it arrives. The polling
-// below (serial transport only) and the 20s timeout are just a safety net
-// in case that push is ever missed/delayed.
+// ─── A new network for the device ────────────────────────────────────
+// It joins the network while its own access point stays open, reports how that went, and restarts 5 s after it is in. If it cannot join
+// within 10 s it goes on with its access point.
 
-function ensureWifiConnectStatusEl() {
+const JOIN_MS = 25000;
+const HERE = isBrowser ? 'this phone or computer' : 'this computer';
+let joining = null;                 // { ssid, limit, poll }: the device has not said yet how it went
+
+const inNetwork = () => store.wifi.mode === 'STA' && !!store.wifi.ip && store.wifi.ip !== '0.0.0.0';
+
+/** The connection may end in the next moment because the device opens its own network. */
+function expectAccessPoint(name) {
+    if (store.system.transport !== 'websocket') return;
+    moving = { addresses: ['192.168.4.1'], sure: true, ms: 180000, until: Date.now() + 30000, title: 'The device opens its own network', text: `Connect ${HERE} to the network "${name}".` };
+}
+
+function joinStatusEl() {
     let el = document.getElementById('wifi-connect-status');
     if (el) return el;
-    const box = document.getElementById('wifi-connect-box');
-    if (!box) return null;
     el = document.createElement('div');
     el.id = 'wifi-connect-status';
-    el.style.display = 'none';
-    el.style.textAlign = 'center';
-    el.style.padding = '14px 4px 4px';
-    box.appendChild(el);
+    el.style.cssText = 'display:none; text-align:center; padding:14px 4px 4px;';
+    document.getElementById('wifi-connect-box').appendChild(el);
     return el;
 }
 
-function setWifiConnectFormVisible(visible) {
-    ['wifi-pass', 'btn-wifi-connect-submit', 'wifi-pass-eye-toggle'].forEach(id => {
+/** The form for name and password, or what became of it. */
+function showJoinForm(visible) {
+    ['wifi-pass', 'wifi-pass-eye-toggle', 'btn-wifi-connect-submit', 'btn-wifi-connect-cancel'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.style.display = visible ? '' : 'none';
     });
-    const statusEl = document.getElementById('wifi-connect-status');
-    if (statusEl && visible) statusEl.style.display = 'none';
+    document.getElementById('wifi-join-error').textContent = '';
+    joinStatusEl().style.display = visible ? 'none' : 'block';
 }
 
-function startStaConnectWait(ssid) {
-    setWifiConnectFormVisible(false);
-    awaitingStaReboot = true;
-    awaitingStaSsid = ssid;
-
-    const statusEl = ensureWifiConnectStatusEl();
-    if (statusEl) {
-        statusEl.innerHTML = `
-            <div class="scan-spinner" style="width:30px; height:30px; margin:0 auto 10px;"></div>
-            <div style="font-weight:600;">Saving config — restarting to join "${escapeHtml(ssid)}"...</div>
-            <div class="scan-subtitle" style="margin:4px 0 0; font-size:12px;">The device restarts to apply new WiFi settings — this can take up to 15 seconds.</div>
-        `;
-        statusEl.style.display = 'block';
-    }
-    showStatus(`Restarting to join ${ssid}...`, 'info');
-
-    clearInterval(staConnectPollHandle);
-    clearTimeout(staConnectTimeoutHandle);
-
-    // Over Serial the COM port typically stays enumerated through the
-    // restart, so keep polling — it'll just go quiet for a few seconds
-    // while the board boots. Over WebSocket there's nothing to poll: the
-    // device's own AP/IP disappears the moment it restarts into STA mode,
-    // so we rely on the onDisconnected hook (see wsAPI.onDisconnected below)
-    // instead of polling a socket that's about to die.
-    if (store.system.transport === 'serial') {
-        staConnectPollHandle = setInterval(() => sendFrame(buildWifiGetStatus()), 2000);
-    }
-
-    // Reboot (~2-3s) + firmware's own 10s STA connect timeout + margin.
-    staConnectTimeoutHandle = setTimeout(() => {
-        if (awaitingStaReboot) showStaConnectFailed(ssid);
-    }, 20000);
+function joinNetwork(ssid, pass) {
+    endJoin();
+    showJoinForm(false);
+    joinStatusEl().innerHTML = `<div class="scan-spinner" style="width:30px; height:30px; margin:0 auto 10px;"></div><div style="font-weight:600;">Joining "${escapeHtml(ssid)}"...</div>`;
+    showStatus(`Joining ${ssid}...`, 'info');
+    joining = { ssid, limit: setTimeout(joinFailed, JOIN_MS) };
+    if (store.system.transport === 'serial') joining.poll = setInterval(() => sendFrame(buildWifiGetStatus()), 2000);
+    else moving = {     // out of the network it is in now it goes at once, without a word
+        addresses: [], named: true, ms: 180000, until: Date.now() + JOIN_MS, title: `The device joins "${ssid}"`,
+        text: `Connect ${HERE} to "${ssid}" as well. If the DSP cannot join it, it opens its own network again: "${store.wifi.apSsid || 'ESP32-DSP'}".`
+    };
+    sendFrame(buildWifiSetSTA(ssid, pass));
 }
 
-function showStaConnectFailed(ssid) {
-    clearInterval(staConnectPollHandle);
-    staConnectPollHandle = null;
-    staConnectTimeoutHandle = null;
-    awaitingStaReboot = false;
-
-    const statusEl = ensureWifiConnectStatusEl();
-    if (statusEl) {
-        statusEl.innerHTML = `
-            <div style="color:var(--accent-red); font-weight:700; margin-bottom:8px;">Couldn't connect to "${escapeHtml(ssid)}"</div>
-            <div class="scan-subtitle" style="font-size:13px; margin-bottom:14px;">
-                Double-check the password, or move closer to the router and try again.
-            </div>
-            <button id="wifi-connect-retry" class="btn btn-primary btn-sm">Try Again</button>
-        `;
-        statusEl.style.display = 'block';
-        document.getElementById('wifi-connect-retry')?.addEventListener('click', () => {
-            setWifiConnectFormVisible(true);
-            const passInp = document.getElementById('wifi-pass');
-            if (passInp) { passInp.value = ''; passInp.focus(); }
-        });
-    }
-    showStatus(`Couldn't connect to ${ssid}`, 'error');
+function endJoin() {
+    clearTimeout(joining?.limit);
+    clearInterval(joining?.poll);
+    joining = null;
 }
 
-/** Shown when the WebSocket connection drops right after submitting new STA
- *  credentials — expected, since the device's own AP disappears once it
- *  restarts and joins the new network. We can't poll a dead socket, so this
- *  is the best guidance available: tell the user where to look next. */
-function showStaRebootReconnectMessage(ssid) {
-    awaitingStaReboot = false;
-    clearInterval(staConnectPollHandle);
-    clearTimeout(staConnectTimeoutHandle);
-    staConnectPollHandle = null;
-    staConnectTimeoutHandle = null;
-
-    const statusEl = ensureWifiConnectStatusEl();
-    if (statusEl) {
-        statusEl.innerHTML = `
-            <div style="font-weight:700; margin-bottom:8px;">Device is restarting</div>
-            <div class="scan-subtitle" style="font-size:13px; line-height:1.6;">
-                It's switching to join <strong style="color:white;">${escapeHtml(ssid)}</strong>.
-                Reconnect this device to that WiFi network, then open:<br/>
-                <strong style="color: var(--accent-green);">http://esp32-dsp.local</strong>
-            </div>
-        `;
-        statusEl.style.display = 'block';
-    }
-    showStatus('Device restarting — reconnect to your WiFi network', 'info');
+function joined() {
+    const { ssid } = joining, { ip } = store.wifi;
+    endJoin();
+    showStatus(`The device is in ${ssid}, at ${ip}`, 'ok');
+    joinStatusEl().innerHTML = `<div style="font-weight:700; margin-bottom:8px;">The device is in "${escapeHtml(ssid)}" and restarts</div><div class="scan-subtitle" style="font-size:13px; margin:0;">Its address: <strong style="color:white;">${ip}</strong></div>`;
+    if (store.system.transport === 'serial') { link.restarts(Date.now() + 5000); restartUntil = Date.now() + 15000; }
+    else if (store.system.portPath !== ip) moving = {
+        addresses: [ip], sure: true, ms: 180000, until: Date.now() + 30000, title: `The device is in "${ssid}"`,
+        text: `Connect ${HERE} to "${ssid}" as well. The address of the DSP is ${ip}.`
+    };
 }
 
-function clearStaConnectWait() {
-    clearInterval(staConnectPollHandle);
-    clearTimeout(staConnectTimeoutHandle);
-    staConnectPollHandle = null;
-    staConnectTimeoutHandle = null;
-    awaitingStaReboot = false;
+function joinFailed() {
+    const { ssid } = joining;
+    endJoin();
+    moving = null;
+    showStatus(`The device could not join ${ssid}`, 'error');
+    if (!store.system.connected) return;
+    switchLobbyScreen('scan-wifi-content');         // also after the connection was lost in between
+    document.getElementById('wifi-connect-box').style.display = 'block';
+    showJoinForm(false);
+    joinStatusEl().innerHTML = `<div style="color:#fca5a5; font-weight:700; margin-bottom:8px;">The device could not join "${escapeHtml(ssid)}"</div><div class="scan-subtitle" style="font-size:13px; margin-bottom:14px;">Check the password, and whether the network is in reach of the device.</div><button id="wifi-connect-retry" class="btn btn-primary btn-sm">Try again</button>`;
+    document.getElementById('wifi-connect-retry').addEventListener('click', () => {
+        showJoinForm(true);
+        document.getElementById('wifi-pass').focus();
+    });
 }
 
 /** Wraps a password input so a 👁 toggle sits inside it, matching the AP
@@ -1101,32 +1052,34 @@ function renderWifiList() {
     document.getElementById('wifi-scanning-text').style.display = 'none';
     list.innerHTML = '';
     
-    if (store.wifi.scanResults.length === 0) {
-        list.innerHTML = '<li style="text-align:center; padding: 10px; color: var(--text-dim);">No networks found</li>';
-        return;
-    }
-    
-    store.wifi.scanResults.forEach(net => {
-        const li = document.createElement('li');
-        li.style.padding = '8px';
-        li.style.borderBottom = '1px solid var(--border)';
-        li.style.cursor = 'pointer';
-        li.style.display = 'flex';
-        li.style.justifyContent = 'space-between';
-        li.innerHTML = `<span>${escapeHtml(net.ssid)}</span> <span style="color:var(--text-dim); font-size:12px;">${net.rssi} dBm ${net.encrypted ? '🔒' : ''}</span>`;
-        
-        li.addEventListener('click', () => {
-            clearStaConnectWait();
-            setWifiConnectFormVisible(true);
-            document.getElementById('wifi-connect-box').style.display = 'block';
-            document.getElementById('wifi-selected-ssid-label').textContent = `Connect to ${net.ssid}`;
-            document.getElementById('wifi-selected-ssid').value = net.ssid;
-            document.getElementById('wifi-pass').value = '';
-            document.getElementById('wifi-pass').focus();
-        });
-        
+    const best = new Map();                         // a network with several stations is there several times
+    for (const net of store.wifi.scanResults) if (net.ssid && !(best.get(net.ssid)?.rssi >= net.rssi)) best.set(net.ssid, net);
+    const add = (name, more, then) => {
+        const li = document.createElement('li'), b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lobby-item';
+        b.innerHTML = `<span class="lobby-item-name">${escapeHtml(name)}</span><span class="lobby-item-more">${more}</span>`;
+        b.addEventListener('click', then);
+        li.appendChild(b);
         list.appendChild(li);
-    });
+    };
+    if (!best.size) list.innerHTML = '<li style="text-align:center; padding: 10px; color: var(--text-dim);">No networks found</li>';
+    for (const net of [...best.values()].sort((a, b) => b.rssi - a.rssi)) add(net.ssid, `${net.rssi} dBm ${net.encrypted ? '🔒' : ''}`, () => chooseNetwork(net));
+    add('Other network...', '', () => chooseNetwork(null));
+}
+
+/** null: one that does not show its name */
+function chooseNetwork(net) {
+    endJoin();
+    showJoinForm(true);
+    document.getElementById('wifi-connect-box').style.display = 'block';
+    document.getElementById('wifi-selected-ssid-label').textContent = net ? `Connect to ${net.ssid}` : 'Connect to another network';
+    const name = document.getElementById('wifi-selected-ssid'), pass = document.getElementById('wifi-pass');
+    name.value = net?.ssid ?? '';
+    name.hidden = !!net;
+    pass.value = '';
+    pass.dataset.needed = net?.encrypted ? '1' : '';
+    (net ? pass : name).focus();
 }
 
 
@@ -1164,35 +1117,21 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-connect').addEventListener('click', connectSerial);
     document.getElementById('btn-disconnect').addEventListener('click', async () => {
         if (store.system.transport === 'serial') await disconnectSerial();
-        else await disconnectWebSocket();
+        else { leftByHand = true; await disconnectWebSocket(); }
         showConnectionLobby();
     });
 
     document.getElementById('btn-wifi-config').addEventListener('click', () => {
-        document.getElementById('scan-overlay').classList.remove('hidden');
         switchLobbyScreen('scan-wifi-content');
         document.getElementById('wifi-network-list').innerHTML = '';
-
-        // Clear any stale "Connecting.../Couldn't connect" UI left over from
-        // a previous attempt — without this, reopening the screen after a
-        // connect had already succeeded (or failed) elsewhere kept showing
-        // the old state forever, since nothing here used to reset it.
-        clearStaConnectWait();
-        setWifiConnectFormVisible(true);
-        const connectBox = document.getElementById('wifi-connect-box');
-        if (connectBox) connectBox.style.display = 'none';
-        const connectStatusEl = document.getElementById('wifi-connect-status');
-        if (connectStatusEl) connectStatusEl.style.display = 'none';
+        endJoin();
+        showJoinForm(true);
+        document.getElementById('wifi-connect-box').style.display = 'none';
 
         sendFrame(buildWifiGetStatus());
         requestWifiConfig();
-        
-        if (store.wifi.mode === 'STA' && store.wifi.ip !== '0.0.0.0') {
-            document.getElementById('wifi-scanning-text').style.display = 'none';
-        } else {
-            document.getElementById('wifi-scanning-text').style.display = 'block';
-            askWifiScan();
-        }
+        document.getElementById('wifi-scanning-text').style.display = inNetwork() ? 'none' : 'block';
+        if (!inNetwork()) askWifiScan();
     });
 
     // Connection Choice Buttons
@@ -1206,94 +1145,10 @@ document.addEventListener('DOMContentLoaded', () => {
         refreshPorts();
     });
 
-    document.getElementById('btn-lobby-manual-back')?.addEventListener('click', showConnectionLobby);
+    document.getElementById('btn-lobby-manual-back')?.addEventListener('click', () => showConnectionLobby());
 
-    document.getElementById('btn-choice-wifi')?.addEventListener('click', async () => {
-        switchLobbyScreen('lobby-wifi-searching');
-        document.getElementById('wifi-search-spinner').style.display = 'block';
-        document.getElementById('wifi-search-title').textContent = 'Searching Network';
-        document.getElementById('wifi-search-status').textContent = 'Looking for esp32-dsp.local...';
-        document.getElementById('wifi-search-fallback').style.display = 'none';
-        document.getElementById('wifi-search-cancel-box').style.display = 'block';
-
-        const tasks = [probeWebSocket('ws://esp32-dsp.local/ws', 3000)];
-        let lastIp = null;
-        try { lastIp = localStorage.getItem('dsp_last_ip'); } catch (e) { /* the browser keeps nothing */ }
-        if (lastIp) {
-            document.getElementById('wifi-search-status').textContent = `Checking mDNS and last known IP (${lastIp})...`;
-            tasks.push(probeWebSocket(`ws://${lastIp}/ws`, 3000));
-        }
-        
-        const results = await Promise.all(tasks);
-        
-        if (results[0]) {
-            await connectWebSocket('ws://esp32-dsp.local/ws', true);
-        } else if (lastIp && results[1]) {
-            await connectWebSocket(`ws://${lastIp}/ws`, true);
-        } else {
-            document.getElementById('wifi-search-spinner').style.display = 'none';
-            document.getElementById('wifi-search-title').textContent = 'Device Not Found';
-            document.getElementById('wifi-search-status').textContent = 'mDNS resolution failed or timed out.';
-            document.getElementById('wifi-search-fallback').style.display = 'block';
-            document.getElementById('wifi-search-cancel-box').style.display = 'none';
-        }
-    });
-
-    document.getElementById('btn-wifi-auto-scan')?.addEventListener('click', async () => {
-        const btn = document.getElementById('btn-wifi-auto-scan');
-        const icon = document.getElementById('wifi-auto-scan-icon');
-        const text = document.getElementById('wifi-auto-scan-text');
-        const progress = document.getElementById('wifi-auto-scan-progress');
-        
-        btn.disabled = true;
-        icon.innerHTML = '<div class="scan-spinner" style="width:14px;height:14px;border-width:2px;border-top-color:var(--accent-purple);"></div>';
-        text.textContent = 'Scanning...';
-        progress.style.display = 'block';
-        progress.style.color = 'var(--accent-purple)';
-
-        const subnets = ['192.168.1', '192.168.0', '10.0.0', '192.168.4'];
-        let foundIp = null;
-
-        for (const sub of subnets) {
-            if (foundIp) break;
-            progress.textContent = `Sweeping: ${sub}.x...`;
-            
-            // Batch requests to avoid overwhelming the browser
-            for (let i = 1; i <= 254; i += 30) {
-                if (foundIp) break;
-                const batch = [];
-                for (let j = 0; j < 30 && (i + j) <= 254; j++) {
-                    const ip = `${sub}.${i + j}`;
-                    batch.push(
-                        probeWebSocket(`ws://${ip}/ws`, 1200).then(res => {
-                            if (res && !foundIp) foundIp = ip;
-                        })
-                    );
-                }
-                await Promise.all(batch);
-            }
-        }
-
-        if (foundIp) {
-            progress.textContent = `Found DSP at ${foundIp}! Connecting...`;
-            progress.style.color = 'var(--accent-green)';
-            await connectWebSocket(`ws://${foundIp}/ws`);
-        } else {
-            progress.textContent = 'Sweep completed. No DSP Core found.';
-            progress.style.color = 'var(--accent-red)';
-            btn.disabled = false;
-            icon.innerHTML = '🔍';
-            text.textContent = 'Auto Scan Subnets';
-        }
-    });
-
-    document.getElementById('btn-wifi-search-back')?.addEventListener('click', showConnectionLobby);
-    document.getElementById('btn-wifi-search-cancel')?.addEventListener('click', showConnectionLobby);
-
-    document.getElementById('btn-wifi-manual-connect')?.addEventListener('click', () => {
-        const ip = document.getElementById('wifi-manual-ip').value.trim();
-        if (ip) connectWebSocket(`ws://${ip}/ws`);
-    });
+    document.getElementById('btn-choice-wifi')?.addEventListener('click', () => wifiLobby.search({ auto: !leftByHand }));
+    wifiLobby.init({ show: switchLobbyScreen, lobby: showConnectionLobby, open: openWifi, opened: wifiOpened, close: () => window.wsAPI.disconnect(), versionOf: firmwareCore.text });
 
     // Lobby buttons
     const lobbyManual = document.getElementById('btn-lobby-manual');
@@ -1311,20 +1166,17 @@ document.addEventListener('DOMContentLoaded', () => {
             const port = document.getElementById('lobby-port-select').value;
             if (!port) return;
             await abortScanAndWait();
-            
+            const error = document.getElementById('lobby-manual-error');
+            error.textContent = '';
             lobbyConnect.disabled = true;
             lobbyConnect.textContent = 'Verifying...';
             try {
-                const isValid = await probePort(port);
-                if (isValid) {
+                if (await probePort(port)) {
                     await window.serialAPI.connect(port, 115200);
-                    onConnected(port);
-                } else {
-                    alert(probeFailure(port));
-                }
+                    onConnected(port, 'serial');
+                } else error.textContent = probeFailure(port);
             } catch (e) {
-                showStatus(`Connect failed: ${e}`, 'error');
-                alert(`Connect failed: ${e}`);
+                error.textContent = `Connect failed: ${e?.message ?? e}`;
             } finally {
                 lobbyConnect.disabled = false;
                 lobbyConnect.textContent = 'Connect';
@@ -1332,69 +1184,23 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    window.serialAPI.onData((bytes) => parser.feed(bytes));
+    // While the app changes from one to the other, only the one in use counts: two devices, or one twice, would mix their bytes
+    window.serialAPI.onData((bytes) => { if (store.system.transport === 'serial') parser.feed(bytes); });
     window.serialAPI.onDisconnected(() => {
-        if (store.system.transport !== 'serial') return; // Ignore if we switched transports
+        if (store.system.transport !== 'serial' || !store.system.connected) return;        // closed by the app itself
+        const port = store.system.portPath;
         store.setConnected(false); updateStatusUI();
-        if (awaitingStaReboot) {
-            // Expected — device is restarting to apply the new WiFi config.
-            // Keep the "Saving config..." UI up; startAutoScan() below will
-            // pick it back up once the COM port re-enumerates, and the
-            // connect-wait timeout/poll (already running) takes it from there.
-            showStatus('Device restarting...', 'info');
-        } else {
-            showStatus('Serial Disconnected', 'error');
-        }
-        manualMode = false; startAutoScan();
+        manualMode = false;
+        startAutoScan();
+        if (Date.now() > restartUntil) { showStatus('Serial Disconnected', 'error'); return; }
+        showStatus('Device restarting...', 'info');
+        reopenSerial(port, 15000);
     });
 
-    // WebSocket events
-    if (window.wsAPI) {
-        window.wsAPI.onData((bytes) => parser.feed(bytes));
-        window.wsAPI.onDisconnected(() => {
-            if (store.system.transport !== 'websocket') return;
-            store.setConnected(false); updateStatusUI();
-
-            if (awaitingStaReboot) {
-                // Expected — the device's own AP just disappeared because it
-                // restarted into STA mode. There's no old address left to
-                // reconnect to, so don't auto-reconnect; tell the user where
-                // to look instead.
-                showStaRebootReconnectMessage(awaitingStaSsid);
-                return;
-            }
-
-            showStatus('WiFi Disconnected', 'error');
-            
-            if (isBrowser) {
-                // Auto-reconnect on browser/mobile
-                showStatus('Reconnecting to WiFi...', 'info');
-                const host = window.location.hostname || '192.168.4.1';
-                setTimeout(() => connectWebSocket(`ws://${host}/ws`, true), 1000);
-            } else {
-                manualMode = false; showConnectionLobby();
-            }
-        });
-    }
+    window.wsAPI.onData((bytes) => { if (store.system.transport === 'websocket') parser.feed(bytes); });
+    window.wsAPI.onDisconnected(() => { if (store.system.transport === 'websocket' && store.system.connected) wifiLost(); });
 
     // WiFi Lobby UI bindings
-    document.getElementById('btn-lobby-wifi')?.addEventListener('click', () => {
-        document.getElementById('scan-auto-content').style.display = 'none';
-        document.getElementById('scan-wifi-content').style.display = 'block';
-        document.getElementById('wifi-network-list').innerHTML = '';
-        document.getElementById('wifi-scanning-text').style.display = 'block';
-
-        clearStaConnectWait();
-        setWifiConnectFormVisible(true);
-        const connectBox = document.getElementById('wifi-connect-box');
-        if (connectBox) connectBox.style.display = 'none';
-        const connectStatusEl = document.getElementById('wifi-connect-status');
-        if (connectStatusEl) connectStatusEl.style.display = 'none';
-
-        sendFrame(buildWifiGetStatus());
-        askWifiScan();
-    });
-    
     document.getElementById('btn-wifi-rescan')?.addEventListener('click', () => {
         document.getElementById('wifi-network-list').innerHTML = '';
         document.getElementById('wifi-scanning-text').style.display = 'block';
@@ -1402,61 +1208,43 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     document.getElementById('btn-wifi-back')?.addEventListener('click', () => {
-        clearStaConnectWait();
-        if (store.system.connected) {
-            document.getElementById('scan-overlay').classList.add('hidden');
-        } else {
-            showConnectionLobby();
-        }
+        if (store.system.connected) hideScanOverlay();
+        else showConnectionLobby();
     });
 
     document.getElementById('btn-wifi-connect-cancel')?.addEventListener('click', () => {
-        clearStaConnectWait();
-        setWifiConnectFormVisible(true);
         document.getElementById('wifi-connect-box').style.display = 'none';
     });
 
     document.getElementById('btn-wifi-connect-submit')?.addEventListener('click', () => {
-        const ssid = document.getElementById('wifi-selected-ssid').value;
-        const pass = document.getElementById('wifi-pass').value;
-        sendFrame(buildWifiSetSTA(ssid, pass));
-        startStaConnectWait(ssid);
+        const ssid = document.getElementById('wifi-selected-ssid').value, pass = document.getElementById('wifi-pass');
+        const wrong = !ssid ? 'Type the name of the network' : pass.dataset.needed && !pass.value ? 'This network has a password' : wifiProblem(ssid, pass.value);
+        document.getElementById('wifi-join-error').textContent = wrong;
+        if (!wrong) joinNetwork(ssid, pass.value);
     });
-
-    // "Switch to AP mode" buttons removed — forgetting the saved network
-    // (Advanced WiFi Settings → "Forget this network") already does this,
-    // and is clearer about what it actually does.
-    document.getElementById('btn-wifi-set-ap')?.remove();
-    document.getElementById('btn-wifi-connected-ap')?.remove();
 
     addPasswordEyeToggle('wifi-pass');
 
-    document.getElementById('btn-wifi-ws-connect')?.addEventListener('click', () => {
-        if (store.wifi.ip && store.wifi.ip !== '0.0.0.0') {
-            connectWebSocket(`ws://${store.wifi.ip}/ws`);
-        }
-    });
-
-    document.getElementById('btn-wifi-ws-back')?.addEventListener('click', () => {
-        if (store.system.connected) {
-            document.getElementById('scan-overlay').classList.add('hidden');
-        } else {
-            showConnectionLobby();
-        }
-    });
-
     // Build UI
-    schematic.init({ sendFrame, status: showStatus, connected: () => store.system.connected });
+    schematic.init({ sendFrame, status: showStatus, connected: () => store.system.connected, synced: () => store.emit('device:synced') });
     systemTab.init({
         sendFrame, status: showStatus, connected: () => store.system.connected, transport: () => store.system.transport,
-        busy: () => schematic.busy(), run: runCliLine, chooseSound
+        busy: () => schematic.busy(), run: runCliLine, chooseSound, task: schematic.task, where: () => store.system.portPath,
+        firmware: window.firmwareAPI && (() => store.emit('firmware:open'))
     });
+    if (window.firmwareAPI) import('./firmware-ui.js').then(({ firmwareUi }) => firmwareUi.init({         // not in the page of a device: it cannot write its own flash
+        show: switchLobbyScreen, lobby: showConnectionLobby, hide: hideScanOverlay, status: showStatus,
+        connected: () => store.system.connected, usbPort: () => store.system.connected && store.system.transport === 'serial' ? store.system.portPath : '',
+        firmware: () => schematic.model().firmware, busy: () => schematic.busy(), task: schematic.task,
+        leave: () => store.system.transport === 'serial' ? disconnectSerial() : disconnectWebSocket(), open: reopenSerial,
+        on: (event, then) => store.on(event, then)
+    }));
     store.on('connection:changed', () => { schematic.connection(); systemTab.connection(); });
     initDebugLog({
         sendFrame,
         loadPreset: (idx) => buildPresetLoad(idx),
         requestSync: () => sendFrame(buildGetAllState()),       // the Schematic tab follows every state dump
-        restarts: () => link.restarts(Date.now()),
+        restarts: () => { link.restarts(Date.now()); restartUntil = Date.now() + 10000; },
         isfOverrides: schematic.overrides,
         busy: () => schematic.busy()
     });
@@ -1497,8 +1285,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (isBrowser) {
         // Running in mobile browser, connect directly via WebSocket
-        const host = window.location.hostname || '192.168.4.1';
-        connectWebSocket(`ws://${host}/ws`);
+        wifiLobby.back([window.location.hostname || '192.168.4.1'], { title: 'ESP32 DSP Control', text: 'Connecting...' });
     } else {
         // Show choice lobby instead of auto-scan
         showConnectionLobby();

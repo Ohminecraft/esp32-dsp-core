@@ -10,11 +10,13 @@
  *   choice   options [{ value, label, hidden }]; a hidden one is only shown while it is set
  *   switch, text, level, info
  *   sound    slot, sound = its name in the CLI, volume = the number for its level
+ *   backup, restore      of all presets and settings, see backup.js
  *   action   line of the CLI, again = what the button says when it asks again, done = said afterwards
  */
 
 import { cliTables } from './cli-core.js';
 import { graphCore } from './graph-core.js';
+import { firmwareCore } from './firmware-core.js';
 
 export const sysCore = (() => {
 const { SYS, SYS_PARAMS, SYS_TEXTS, SOUNDS, soundLevel, RESET_REASONS, OFF_REASONS, crashOf } = cliTables;
@@ -69,7 +71,8 @@ function layout(model) {
         ['Tone controls', [ends('bass', 'Bass'), ends('mid', 'Mid'), ends('treble', 'Treble')]],
         ['Device', [
             s[SYS.WIFI_AVAIL] ? flag('wifi', 'WiFi') : false, s[SYS.WIFI_AVAIL] === 2 && info('wifi_problem', 'WiFi did not start'), s[SYS.DUAL_AVAIL] ? flag('dualcore', 'Both cores') : false, flag('guard', 'Output guard'),
-            info('master_mode', 'I2S clock from'), info('mute_pin', 'Mute pin'), info('last_reset', 'Last start'), crashOf(model) && { kind: 'info', name: 'crash', label: 'Last crash' }, info('last_off', 'Switched off by'), info('first_clock', 'First clock'),
+            model.firmware && { kind: 'info', name: 'firmware', label: 'Firmware' }, info('master_mode', 'I2S clock from'), info('mute_pin', 'Mute pin'), info('last_reset', 'Last start'), crashOf(model) && { kind: 'info', name: 'crash', label: 'Last crash' }, info('last_off', 'Switched off by'), info('first_clock', 'First clock'),
+            { kind: 'backup', name: 'backup', label: 'Save backup' }, { kind: 'restore', name: 'restore', label: 'Load backup' },
             { kind: 'action', name: 'reboot', label: 'Restart', again: 'Click again to restart', line: 'reboot', done: 'The device restarts' },
             { kind: 'action', name: 'defaults', label: 'Reset settings', again: 'Click again to reset', line: 'sys defaults', done: 'These settings are back to their defaults' }]]
     ];
@@ -90,7 +93,7 @@ const INFO = {
     first_clock: { key: SYS.FIRST_CLOCK, text: (v) => v < 0 ? 'none yet' : `${(v / 1000).toFixed(1)} s after the start` }
 };
 const crashText = (c) => c ? `${c.task}: ${c.reason}${c.same ? '' : ', other firmware'}` : 'none';
-const text = (model, row) => row.name === 'crash' ? crashText(crashOf(model)) : INFO[row.name].text(model.sys[INFO[row.name].key]);
+const text = (model, row) => row.name === 'crash' ? crashText(crashOf(model)) : row.name === 'firmware' ? firmwareCore.text(model.firmware) : INFO[row.name].text(model.sys[INFO[row.name].key]);
 
 /** { db, text, part = how far on the scale, 0..1 } */
 function level(model, name) {

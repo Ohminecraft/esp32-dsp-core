@@ -90,12 +90,14 @@ npm install
 npm start
 ```
 
+Without building the firmware: start only the control app, plug in the board and choose **Install firmware**, see [Firmware](docs/usage-guide.md#firmware).
+
 ### Documentation
 
 | | |
 |---|---|
 | [Getting Started](docs/getting-started.md) | wiring, build, flashing, first test |
-| [Usage Guide](docs/usage-guide.md) | the app: Schematic, System, CLI, presets, WiFi |
+| [Usage Guide](docs/usage-guide.md) | the app: Schematic, System, CLI, presets, WiFi, firmware updates |
 | [Parameters](docs/parameter-tuning.md) | what every effect does, ranges and factory values |
 | [Architecture](docs/architecture.md) | tasks, cores, effect graph, storage |
 | [Protocol](docs/protocol.md) | binary protocol for your own controller |
@@ -148,12 +150,14 @@ Xem [sơ đồ ở phần tiếng Anh](#signal-path-from-the-factory). MM Gain v
 
 Kiểm tra chân trong [pin_config.h](include/pin_config.h) và các tuỳ chọn trong [config.h](include/config.h), rồi chạy các lệnh ở phần [Quick start](#quick-start).
 
+Không muốn tự build firmware thì chỉ cần chạy app điều khiển, cắm board vào và chọn **Install firmware**, xem [Firmware](docs/usage-guide.md#nap-firmware).
+
 ### Tài liệu
 
 | | |
 |---|---|
 | [Bắt đầu](docs/getting-started.md#tiếng-việt) | nối dây, build, nạp firmware, thử lần đầu |
-| [Hướng dẫn sử dụng](docs/usage-guide.md#tiếng-việt) | dùng app: Schematic, System, CLI, preset, WiFi |
+| [Hướng dẫn sử dụng](docs/usage-guide.md#tiếng-việt) | dùng app: Schematic, System, CLI, preset, WiFi, cập nhật firmware |
 | [Tham số](docs/parameter-tuning.md#tiếng-việt) | tác dụng, phạm vi và giá trị xuất xưởng của từng hiệu ứng |
 | [Kiến trúc](docs/architecture.md#tiếng-việt) | các task, hai nhân, sơ đồ hiệu ứng, lưu trữ |
 | [Giao thức](docs/protocol.md#tiếng-việt) | giao thức nhị phân để tự viết bộ điều khiển |

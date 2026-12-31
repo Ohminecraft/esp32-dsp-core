@@ -101,6 +101,9 @@ export const CMD = {
     // What the chip recorded when the firmware crashed, MODULE.SYSTEM. See utils/crash_record.h
     CRASH:        0x6A,        // app -> device: [0 get | 1 forget]
     CRASH_REPORT: 0x6B,        // device -> app: [index][count][up to 60 bytes of text]; [0][0] = nothing recorded
+    // What this firmware is, MODULE.SYSTEM. See utils/firmware_info.h
+    FIRMWARE_GET:    0x6C,     // app -> device: no payload
+    FIRMWARE_REPORT: 0x6D,     // device -> app: [data format u16][build u32][version][0][variant]
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };
@@ -377,11 +380,7 @@ export function buildWifiSetSTA(ssid, pass, staticIpStr = "") {
         const parts = staticIpStr.split('.').map(p => parseInt(p));
         if (parts.length === 4) {
             data.push(...parts);
-        } else {
-            data.push(0,0,0,0);
         }
-    } else {
-        data.push(0,0,0,0);
     }
     return buildFrame(CMD.WIFI_SET_STA, MODULE.SYSTEM, data);
 }
@@ -461,6 +460,9 @@ export class FrameParser {
     }
 
     onFrame(cb) { this._callback = cb; }
+
+    /** Another connection: half a frame of the one before is worth nothing */
+    reset() { this._state = 'SYNC1'; }
 
     feed(bytes) {
         for (const byte of bytes) {

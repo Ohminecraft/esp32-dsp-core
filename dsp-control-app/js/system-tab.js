@@ -5,6 +5,7 @@
  *
  * The tab stays hidden until the device has reported a setting. While it is shown it asks for all of them twice a second: for the
  * levels, and for what was changed elsewhere (CLI, encoder). Sounds, a restart and a reset are lines of the CLI, see runCliLine().
+ * Presets and settings as a file: backup.js.
  */
 
 import { CMD, MODULE, buildFrame, floatToLE } from './protocol.js';
@@ -12,6 +13,8 @@ import { registerOutTab, setOutTabPresent, getActiveOutTab } from './out-tabs.js
 import { blockModel } from './block-model.js';
 import { cliTables } from './cli-core.js';
 import { sysCore } from './sys-core.js';
+import { backup } from './backup.js';
+import { chooseFile, downloadText } from './download.js';
 
 export const systemTab = (() => {
 const TAB = 'system', POLL_MS = 500, ANSWER_MS = 1500;
@@ -21,7 +24,8 @@ const { SYS, SYS_TEXTS, SYS_TEXT_MAX } = cliTables;
 
 let api, root, device = blockModel.createDevice();
 let built = '', painters = [], drawing = 0;
-let job = null;                 // a line of the CLI is running: { name, says }
+let job = null;                 // a line of the CLI is running, or a backup: { name, says }
+let notes = [];                 // what could not be restored from the last backup
 const sent = new Map();         // key, or 't' + key of a text -> { value, label, timer, out }: the device has not reported it yet
 
 function el(parent, tag, cls, text) {
@@ -110,6 +114,35 @@ async function load(row) {
     run(row.name, `sound ${row.sound} load`, undefined, file);
 }
 
+/** Does something with the whole device: work(transfer, device, progress) returns what is said then. */
+async function whole(name, work) {
+    if (!ready()) return;
+    job = { name, says: '' };
+    notes = [];
+    const progress = (text) => { job.says = text; api.status(text, 'info'); draw(); };
+    let said = '', error = '';
+    progress('Reading the device');
+    try { said = await api.task((t, d) => work(t, d, progress)); } catch (e) { error = e.message; }
+    job = null;
+    api.status(error || said, error ? 'error' : 'ok');
+    draw();
+}
+const saveBackup = () => whole('backup', async (t, d, progress) => `Saved: ${downloadText('dsp-backup', 'json', await backup.save(t, d, { where: api.where(), progress }))}`);
+
+/** Asks for the file in the click itself, see chooseFile(). */
+async function loadBackup() {
+    if (!ready()) return;
+    const file = await chooseFile('.json,application/json', 'backup');
+    if (!file) return;
+    let text = '';
+    try { text = await file.text(); backup.parse(text); } catch (e) { api.status(`${file.name}: ${e.message}`, 'error'); return; }
+    if (!api.connected() || !confirm(`Replace all presets and settings of the device with those of ${file.name}?`)) return;
+    whole('restore', async (t, d, progress) => {
+        notes = await backup.restore(t, d, text, { connected: api.connected, progress, keepWifi: api.transport() === 'websocket' });
+        return notes.length ? `Loaded: ${file.name}, but not all of it` : `Loaded: ${file.name}`;
+    });
+}
+
 // ── Rows: each function builds one and returns what paints its value ──
 
 function line(parent, row, tag = 'label') {
@@ -194,7 +227,12 @@ const ROWS = {
         };
     },
     info(parent, row) {
-        const v = el(line(parent, row, 'div'), 'span', 'sy-value');
+        const r = line(parent, row, 'div'), v = el(r, 'span', 'sy-value');
+        if (row.name === 'firmware' && api.firmware) {
+            const b = el(r, 'button', 'btn btn-outline btn-sm', 'Install...');
+            b.type = 'button';
+            b.addEventListener('click', () => { if (ready()) api.firmware(); });
+        }
         return () => { v.textContent = sysCore.text(device.model, row); };
     },
     sound(parent, row) {
@@ -216,12 +254,26 @@ const ROWS = {
             volume();
         };
     },
+    backup(parent, row) { return wholeButton(parent, row, saveBackup); },
+    restore(parent, row) {
+        const paint = wholeButton(parent, row, loadBackup), list = el(parent, 'ul', 'sy-notes');
+        return () => { paint(); if (list.childElementCount !== notes.length) list.replaceChildren(...notes.map(n => el(null, 'li', '', n))); };
+    },
     action(parent, row) {
-        const r = parent.querySelector('.sy-actions') ?? el(parent, 'div', 'sy-actions');
-        againButton(r, row.label, row.again, () => run(row.name, row.line, row.done));
+        againButton(actions(parent), row.label, row.again, () => run(row.name, row.line, row.done));
         return () => {};
     }
 };
+
+const actions = (parent) => parent.querySelector('.sy-actions') ?? el(parent, 'div', 'sy-actions');
+
+/** While it works it says what it does. */
+function wholeButton(parent, row, then) {
+    const b = el(actions(parent), 'button', 'btn btn-outline btn-sm', row.label);
+    b.type = 'button';
+    b.addEventListener('click', then);
+    return () => { b.textContent = job?.name === row.name && job.says || row.label; };
+}
 
 /** A button that has to be clicked twice. */
 function againButton(parent, label, again, then) {
@@ -264,6 +316,7 @@ function draw() {
 /** Every frame of the device; others need them too. */
 function onFrame(frame) {
     const state = device.onFrame(frame) === 'state';
+    if (state && !job && !api.busy() && backup.unfinished(api.where())) whole('backup', async (t, d) => { await backup.resume(t, d); return 'The device is as it was before the backup'; });
     if (frame.cmd === CMD.SYS_REPORT) {
         if (frame.data[0] === SYS.MUTE_SOURCE) setOutTabPresent(TAB, true);
         arrived(frame.data[0], device.model.sys[frame.data[0]]);
@@ -277,6 +330,7 @@ function connection() {
     device = blockModel.createDevice();
     sent.forEach(c => clearTimeout(c.timer));
     sent.clear();
+    notes = [];
     setOutTabPresent(TAB, false);
 }
 
@@ -285,6 +339,8 @@ function connection() {
  * @param io.busy()             a file goes to the device: nothing else meanwhile
  * @param io.run(line, print, file)   runs a line of the CLI
  * @param io.chooseSound()      the user chooses an audio file
+ * @param io.task(job)          the device for one job alone, see schematic.task().   io.where(): its port or address
+ * @param io.firmware()         opens the screen that installs one; missing where there is none
  */
 function init(io) {
     api = io;

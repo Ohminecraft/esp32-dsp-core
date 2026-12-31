@@ -33,5 +33,13 @@ int main() {
         printf("-- no memory for the driver\n");
         WiFiManager m;
         check(!m.init() && WiFi.starts == 0, "refused", WiFi.starts); }
+    {
+        WiFi = WiFiStub(); g_prefs.clear();
+        printf("-- the name of the access point\n");
+        WiFiManager m; m.init();
+        check(m.getSSID() == WIFI_AP_SSID, "the first one is reported", 0);
+        m.setAPMode("Living room", "secret12");
+        check(m.getSSID() == "Living room", "the one of the user, too", 0);
+    }
     return fails ? 1 : 0;
 }

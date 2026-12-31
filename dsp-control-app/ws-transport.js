@@ -5,12 +5,15 @@
 
 const WebSocket = require('ws');
 
+const CONNECT_MS = 4000;        // without an answer; an address that nobody has would take 20 s
+
 class WsTransport {
     constructor() {
         this.ws = null;
         this.url = '';
         this.onDataCb = null;
         this.onDisconnectCb = null;
+        this.connectMs = CONNECT_MS;
     }
 
     connect(url) {
@@ -23,10 +26,12 @@ class WsTransport {
             this.url = url;
             try {
                 // A closed socket whose device does not answer lives on for 30 s: it must not speak for the one opened since
-                const ws = this.ws = new WebSocket(url);
+                const ws = this.ws = new WebSocket(url, { handshakeTimeout: this.connectMs });
+                let open = false;
                 ws.binaryType = 'arraybuffer';
 
                 ws.on('open', () => {
+                    open = true;
                     resolve(true);
                 });
 
@@ -40,7 +45,7 @@ class WsTransport {
                 ws.on('close', () => {
                     if (this.ws !== ws) return;
                     this.ws = null;
-                    if (this.onDisconnectCb) this.onDisconnectCb();
+                    if (open && this.onDisconnectCb) this.onDisconnectCb();
                 });
 
                 ws.on('error', (err) => {

@@ -102,6 +102,9 @@ check(sysCore.level(plain, 'aux_level').text === 'not used', 'AUX level while th
 check(sysCore.soundText(undefined) === '' && sysCore.soundText({ channels: 2, frames: 36000 }) === '0.75 s' && sysCore.soundText({ channels: 1, frames: 0 }) === '', 'length of a sound');
 const crash = (elf) => ({ ...plain, crash: `task=Display\nreason=assert failed: x\ncause=0 00000000\nat=42000000 42000001\nelf=a1b2c3d4e ${elf}\n` });
 check(!row(plain, 'crash') && sysCore.text(crash(1), row(crash(1), 'crash')) === 'Display: assert failed: x' && sysCore.text(crash(0), row(crash(0), 'crash')).endsWith('other firmware'), 'last crash, only if there is one', sysCore.text(crash(1), { name: 'crash' }));
+const said = (firmware) => ({ ...plain, firmware });
+check(plain.firmware && row(plain, 'firmware') && !row(said(null), 'firmware') && sysCore.text(said({ version: '2.0', build: 68, variant: 'esp32s3_full' }), row(plain, 'firmware')) === '2.0, build 68, esp32s3_full', 'its firmware, if it says what it is', plain.firmware);
+check(row(plain, 'backup')?.kind === 'backup' && row(plain, 'restore')?.kind === 'restore', 'a backup can be saved and loaded');
 all.close();
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASS');

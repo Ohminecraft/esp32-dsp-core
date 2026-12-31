@@ -22,6 +22,7 @@ import {
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
+import { firmwareCore } from './firmware-core.js';
 
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
@@ -622,6 +623,7 @@ function createCli(io, opts = {}) {
         }
         for (const [k, id] of Object.entries(SYS_TEXTS)) if (model.sysText[id] !== undefined) print(`sys.${k} = ${model.sysText[id]}`);
         const dBFS = (level) => level <= -139 ? 'silent / not measured yet' : fmtNum(level) + ' dBFS';
+        if (model.firmware) print(`sys.firmware = ${firmwareCore.text(model.firmware)}`, 'cli-dim');
         print(`sys.mute_pin = ${s[SYS.PIN] < 0 ? 'none (define MUTE_PIN in pin_config.h)' : 'GPIO ' + fmtNum(s[SYS.PIN])}`, 'cli-dim');
         print(`sys.muted = ${s[SYS.MUTED] ? 'yes' : 'no'}`, 'cli-dim');
         print(`sys.input_level = ${dBFS(s[SYS.LEVEL])}`, 'cli-dim');

@@ -8,7 +8,7 @@
  * its low-pass.
  */
 
-import { CMD, MODULE, buildGetAllState, buildSetParam } from './protocol.js';
+import { CMD, MODULE, buildGetAllState, buildLoadPreset, buildSavePreset, buildSetParam } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
 import { blockSettings } from './block-settings.js';
@@ -173,7 +173,19 @@ function create(io, { replyMs = 3000, ackMs = 1000 } = {}) {
         return setMutes(muted);
     });
 
-    return { onFrame, cancel, apply, read: () => run(readState) };
+    /** A preset of the device becomes what runs, and its state the model. */
+    const load = (slot) => run(async () => {
+        await io.send(buildLoadPreset(slot));
+        const a = await take(m => m.state ? model().preset === slot : m.from === MODULE.SYSTEM && m.data[0] !== 0, replyMs);
+        if (!a?.state) throw failure(a ? `Preset ${slot + 1} cannot be loaded` : NO_ANSWER);
+    });
+    const save = (slot) => run(async () => {
+        await io.send(buildSavePreset(slot));
+        const a = await take(m => m.from === MODULE.SYSTEM, replyMs);
+        if (a?.data[0] !== 0) throw failure(a ? `Preset ${slot + 1} cannot be saved` : NO_ANSWER);
+    });
+
+    return { onFrame, cancel, apply, load, save, send: (frames) => run(() => sendAll(frames)), read: () => run(readState) };
 }
 
 return { create };

@@ -60,6 +60,7 @@ let mode = null;                                        // { place: type } | { f
 let drag = null;                                        // see onDown()
 let applying = null;                                    // { graph, settings }: on its way to the device; settings: those of a file
 let exporting = false;
+let working = false;                                    // see task()
 let refused = null;                                     // { text, block }
 let lit = null;                                         // { ids, at: time }: what the last Apply has changed
 let glide = 0;                                          // animation frame, 0: every block is at its place
@@ -124,12 +125,13 @@ const send = (key, frame) => { clearTimeout(debounce[key]); debounce[key] = setT
 function onFrame(frame) {
     const event = device.onFrame(frame);
     transfer.onFrame(frame, event);
+    const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < MODULE.SYSTEM && frame.cmd !== CMD.ERROR;
+    if (working) return ofBlock || OWN_FRAMES.has(frame.cmd);
     if (event === 'state' || event === 'graph') onGraph(event === 'state');
     else if (event === 'blocks') onBlocks();
     else if (frame.cmd === CMD.REPORT_CORE_LOAD) showCores();
     else if (frame.cmd === CMD.SYS_REPORT) showSource();
     else panel?.meter?.(frame);
-    const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < MODULE.SYSTEM && frame.cmd !== CMD.ERROR;
     if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${labelOf(frame.moduleId)}`, 'error');
     return ofBlock || OWN_FRAMES.has(frame.cmd);
 }
@@ -139,7 +141,8 @@ function onGraph(isDump) {
     const g = device.model.graph;
     if (isDump) {
         synced = true;
-        if (!applying && !exporting) api.status('State synchronized successfully!', 'ok');
+        api.synced?.();
+        if (!applying && !exporting && !working) api.status('State synchronized successfully!', 'ok');
         for (const id of ALWAYS_ON) {                   // a preset of the display left it off
             const b = device.model.blocks[id];
             if (b && !b.on && id !== MODULE.MMPARAMGAIN) { b.on = 1; api.sendFrame(buildEnableModule(id)); }
@@ -202,6 +205,23 @@ function finish(error, block) {
 }
 
 // ─── Files ───────────────────────────────────────────────────────────────────
+
+/**
+ * Something else has the device for itself: job(transfer, device). It may load other graphs; the drawing stands still until it is done, and
+ * edits that are not applied are still there if the graph is the same then.
+ */
+async function task(job) {
+    if (applying || exporting || working) throw new Error('Wait until the file is applied');
+    working = true;
+    draw();
+    try { return await job(transfer, device); }
+    finally {
+        if (api.connected()) onGraph(true);
+        working = false;
+        draw();
+        showPanel();
+    }
+}
 
 /** The drawing as it is shown, with the settings that the device has now. */
 async function exportFile() {
@@ -360,7 +380,7 @@ function draw() {
     dom.svg.textContent = '';
     dom.blocks = new Map();
     dom.wires = new Map();
-    dom.root.inert = !api.connected() || !!applying?.settings;
+    dom.root.inert = !api.connected() || !!applying?.settings || working;
     dom.empty.style.display = g && api.connected() ? 'none' : '';
     dom.empty.firstChild.textContent = !api.connected() ? 'Not connected' : synced ? 'This firmware has no effect graph. Update the firmware' : 'Loading the graph…';
     if (g) {
@@ -565,7 +585,7 @@ function showSelection() {
 
 function showBar() {
     const g = graph();
-    dom.apply.disabled = !draft.changed || !!applying;
+    dom.apply.disabled = !draft.changed || !!applying || working;
     dom.apply.textContent = applying ? 'Applying…' : 'Apply';
     dom.pending.style.visibility = draft.changed ? '' : 'hidden';
     dom.undo.disabled = !draft.canUndo;
@@ -1003,14 +1023,14 @@ function init(io) {
     registerOutTab('schem', 'Schematic', root, () => { if (graph() && !drag) placeAll(); });
     draw();
 
-    setInterval(() => { if (panel?.poll && !applying && shown() && api.connected() && device.model.blocks[panel.id]?.runs) api.sendFrame(panel.poll); }, 100);
+    setInterval(() => { if (panel?.poll && !applying && !working && shown() && api.connected() && device.model.blocks[panel.id]?.runs) api.sendFrame(panel.poll); }, 100);
     setInterval(() => {
-        if (!shown() || !api.connected() || !device.model.graph || applying) return;
+        if (!shown() || !api.connected() || !device.model.graph || applying || working) return;
         api.sendFrame(buildFrame(CMD.GET_BLOCKS, MODULE.SYSTEM));
         api.sendFrame(buildFrame(CMD.GET_CORE_LOAD, MODULE.SYSTEM));
     }, 1000);
 }
 
 /** busy(): a file goes to the device, a preset that is saved now would have half of it. */
-return { init, onFrame, connection, overrides, pending: () => draft.changed, busy: () => !!applying?.settings };
+return { init, onFrame, connection, overrides, task, model: () => device.model, pending: () => draft.changed, busy: () => working || !!applying?.settings };
 })();

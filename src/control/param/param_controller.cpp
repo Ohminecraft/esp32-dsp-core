@@ -19,6 +19,7 @@
 #include "../system_control.h"
 #include "../../effects/dsp_blocks.h"
 #include "../../utils/crash_record.h"
+#include "../../utils/firmware_info.h"
 #include "../../utils/debug_log.h"
 #include <math.h>
 #include <string.h>
@@ -254,6 +255,10 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_CRASH:                             // `crash` in the CLI of the app
             if (cmd.dataLen >= 1 && cmd.data[0] == 1) _uart->sendAck(MODULE_ID_SYSTEM, CrashRecord::forget() ? 0 : 1);
             CrashRecord::report(*_uart);
+            break;
+
+        case CMD_FIRMWARE_GET:
+            FirmwareInfo::report(*_uart);
             break;
 
         // ── Sounds for switching on and off (`sound` in the CLI of the app) ──
@@ -846,6 +851,7 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     reportSystem();
     if (_sounds) _sounds->report(*_uart);
     if (CrashRecord::text()[0]) CrashRecord::report(*_uart);
+    FirmwareInfo::report(*_uart);
 
     _graph.report(*_uart);
     _graph.reportOrder(false, *_uart);

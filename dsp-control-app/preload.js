@@ -1,6 +1,6 @@
 /**
  * @file preload.js
- * @brief Context bridge — exposes serial API to renderer safely
+ * @brief Context bridge: what the page may ask of the main process. In a browser none of it is there
  */
 
 const { contextBridge, ipcRenderer } = require('electron');
@@ -24,4 +24,24 @@ contextBridge.exposeInMainWorld('wsAPI', {
 
     onData:         (cb) => ipcRenderer.on('ws:data', (_, data) => cb(data)),
     onDisconnected: (cb) => ipcRenderer.on('ws:disconnected', () => cb()),
+});
+
+// Devices in the network, see discover.js
+contextBridge.exposeInMainWorld('netAPI', {
+    find:     (what) => ipcRenderer.invoke('net:find', what),
+    stop:     ()     => ipcRenderer.invoke('net:stop'),
+
+    onFound:  (cb) => ipcRenderer.on('net:found', (_, device) => cb(device)),
+    onTrying: (cb) => ipcRenderer.on('net:trying', (_, addresses) => cb(addresses)),
+});
+
+// Firmware updates, see firmware/index.js. Each answers { result } or { error, bootButton }
+contextBridge.exposeInMainWorld('firmwareAPI', {
+    list:    (channel, installed, again) => ipcRenderer.invoke('firmware:list', channel, installed, again),
+    look:    (port)  => ipcRenderer.invoke('firmware:look', port),
+    install: (order) => ipcRenderer.invoke('firmware:install', order),
+    cancel:  ()      => ipcRenderer.invoke('firmware:cancel'),
+    notes:   (tag)   => ipcRenderer.invoke('firmware:notes', tag),
+
+    onProgress: (cb) => ipcRenderer.on('firmware:progress', (_, progress) => cb(progress)),
 });

@@ -43,7 +43,7 @@ objects() {   # <dir>
     rm -rf "${B:?}/$d" && mkdir -p "$B/$d/inc" && cp -r "$t"/include/*.h "$t/include/assets" "$B/$d/inc/"
     sed -i -E 's/^#define USING_(ENCODER|TONE_POTS)\b/\/\/&/' "$B/$d/inc/config.h"
     if [ "${d#*_}" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$B/$d/inc/config.h"; fi
-    for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp "$t"/src/control/bt_link.cpp "$t"/src/utils/crash_record.cpp; do
+    for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp "$t"/src/control/bt_link.cpp "$t"/src/utils/crash_record.cpp "$t"/src/utils/firmware_info.cpp; do
         [ -f "$f" ] && job compile "$d" "$f"
     done
     stamps+=("$B/$d/stamp")
@@ -64,8 +64,8 @@ link() {      # <dir> <exe> <sources, objects and flags>
     # shellcheck disable=SC2086
     g++ $FLAGS -I"$B/$d/inc" -I"$(tree "$d")/src" -o "$B/$exe.exe" "$@" $LIBS || touch "$B/failed"
 }
-effects() { ls "$B/$1"/*.o | grep -v -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record; }
-control() { ls "$B/$1"/*.o | grep -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record; }
+effects() { ls "$B/$1"/*.o | grep -v -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record -e firmware_info; }
+control() { ls "$B/$1"/*.o | grep -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record -e firmware_info; }
 fw="$ROOT/src"
 fake="-DHOST_FAKE_TIME"
 wanted graph    && job link new_sub graph test_graph.cpp "$fw/effects/dsp_graph.cpp"
@@ -87,7 +87,7 @@ wanted system   && job link new_sub system -DRELEASE_BUILD $fake test_system.cpp
 # shellcheck disable=SC2046
 wanted menu_params && job link new_sub menu_params -DUSING_DISPLAY $fake test_menu_params.cpp "$fw"/control/display/menu_*.cpp $(control new_sub) $(effects new_sub)
 # shellcheck disable=SC2046
-wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" $(effects new_sub)
+wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" $(effects new_sub)
 wanted tft      && job link new_sub tft -DUSING_DISPLAY $fake test_tft.cpp "$fw/control/display/st7789.cpp" "$fw"/control/display/touch*.cpp
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
 wanted wifi     && job link new_sub wifi $fake -DREAL_WIFI test_wifi.cpp "$fw/control/wifi/wifi_manager.cpp"
@@ -96,7 +96,7 @@ wanted crash    && job link new_sub crash $fake test_crash.cpp "$fw/control/uart
 wanted usb      && job link new_sub usb $fake -DARDUINO_USB_MODE=1 test_usb.cpp "$fw/control/uart_protocol.cpp"
 # shellcheck disable=SC2046
 wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
-panel_src="$fw/control/panel.cpp $fw/control/display/encoder.cpp $(echo "$fw"/control/param/p*.cpp) $fw/control/graph_control.cpp $fw/control/bt_link.cpp $fw/utils/crash_record.cpp"
+panel_src="$fw/control/panel.cpp $fw/control/display/encoder.cpp $(echo "$fw"/control/param/p*.cpp) $fw/control/graph_control.cpp $fw/control/bt_link.cpp $fw/utils/crash_record.cpp $fw/utils/firmware_info.cpp"
 # shellcheck disable=SC2046,SC2086
 { wanted panel  && job link new_sub panel $fake -DUSING_ENCODER -DUSING_AT_COMMAND_FOR_BT test_panel.cpp "$fw/control/system_control.cpp" $panel_src $(effects new_sub)
   wanted panel  && job link new_nosub panel_pots $fake -DUSING_ENCODER -DUSING_TONE_POTS test_panel.cpp "$fw/control/system_control.cpp" $panel_src $(effects new_nosub); }
@@ -112,7 +112,7 @@ screens() {
     done
     # shellcheck disable=SC2046
     link new_sub screens -I"$LVGL" -I"$conf" -DLV_CONF_INCLUDE_SIMPLE -DRELEASE_BUILD -DUSING_DISPLAY -DUSING_BATTERY_MON $fake test_screens.cpp "$fw"/control/display/menu*.cpp "$fw/control/display/touch_setup.cpp" "$fw"/control/display/ui*.cpp \
-        "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" $(effects new_sub) "$B"/lvgl/*.c.o "$B/lvgl/liblvgl.a"
+        "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" $(effects new_sub) "$B"/lvgl/*.c.o "$B/lvgl/liblvgl.a"
 }
 if wanted screens && [ -n "$LVGL" ]; then job screens; fi
 for v in sub nosub; do
@@ -134,7 +134,7 @@ for v in sub nosub; do
     }
 done
 # shellcheck disable=SC2046
-wanted system_tab && job link new_sub device_full -DREAL_SOUNDS -DREAL_SYSTEM -DUSING_ENCODER cli_device.cpp "$fw/control/system_control.cpp" "$fw/audio/sound_player.cpp" "$fw/control/display/battery_monitor.cpp" $panel_src $(effects new_sub)
+{ wanted system_tab || wanted backup; } && job link new_sub device_full -DREAL_SOUNDS -DREAL_SYSTEM -DUSING_ENCODER cli_device.cpp "$fw/control/system_control.cpp" "$fw/audio/sound_player.cpp" "$fw/control/display/battery_monitor.cpp" $panel_src $(effects new_sub)
 # shellcheck disable=SC2046
 { wanted cli || wanted schematic || wanted schem_file; } && job link new_sub device -DREAL_SOUNDS -DUSING_ENCODER cli_device.cpp "$fw/audio/sound_player.cpp" "$fw/control/display/battery_monitor.cpp" $panel_src $(effects new_sub)
 wait
@@ -191,9 +191,17 @@ done
 if wanted system_tab; then
     if command -v node > /dev/null; then start system_tab node --no-warnings test_system_tab.mjs "$B/device_full.exe"; else echo "SKIP  system_tab: node not found"; fi
 fi
+if wanted backup; then
+    if command -v node > /dev/null; then start backup node --no-warnings test_backup.mjs "$B/device_full.exe"; else echo "SKIP  backup: node not found"; fi
+fi
 if wanted serial; then
     if command -v node > /dev/null; then start serial node --no-warnings test_serial.mjs; else echo "SKIP  serial: node not found"; fi
 fi
+for t in discover firmware reconnect; do
+    wanted "$t" || continue
+    if command -v node > /dev/null && [ -d "$ROOT/dsp-control-app/node_modules/ws" ]; then start $t node --no-warnings test_$t.mjs
+    else echo "SKIP  $t: node or the packages of the app not found"; fi
+done
 if wanted ws; then
     if command -v node > /dev/null && [ -d "$ROOT/dsp-control-app/node_modules/ws" ]; then start ws node --no-warnings test_ws.mjs
     else echo "SKIP  ws: node or the packages of the app not found"; fi

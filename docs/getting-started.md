@@ -132,6 +132,8 @@ Plug in the same USB port:
 
 Then click **Connect via Serial (USB)**. How to go on: [Usage Guide](./usage-guide.md).
 
+After `git pull`, run `npm install` once more if `package.json` has changed.
+
 Without `USE_BUILTIN_SERIAL` the control port is a UART for a USB-to-serial adapter: GPIO 43 (TX) and 44 (RX) on the ESP32-S3, GPIO 17 (TX) and 16 (RX) on the ESP32. On the ESP32 these are also the pins for AT commands, so change one of them or remove `USING_AT_COMMAND_FOR_BT`.
 
 ### 5. First test
@@ -144,6 +146,8 @@ Without `USE_BUILTIN_SERIAL` the control port is a UART for a USB-to-serial adap
 ---
 
 ## Flash a release
+
+The easiest way is the [control app](#4-control-app): **Install firmware** on its first screen loads the right file, writes it over USB and keeps presets and settings if that is possible. See [Firmware](./usage-guide.md#firmware). The rest of this chapter is for those who flash with other tools.
 
 The [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases) contain ready files for both chips. One file is enough. Its name says which:
 
@@ -356,6 +360,8 @@ Cắm đúng cổng USB:
 
 Sau đó bấm **Connect via Serial (USB)**. Cách dùng tiếp: [Hướng dẫn sử dụng](./usage-guide.md#tiếng-việt).
 
+Sau khi `git pull`, nếu `package.json` có thay đổi thì chạy lại `npm install` một lần.
+
 Nếu bỏ `USE_BUILTIN_SERIAL` thì cổng điều khiển là UART dành cho mạch chuyển USB sang serial: GPIO 43 (TX) và 44 (RX) trên ESP32-S3, GPIO 17 (TX) và 16 (RX) trên ESP32. Trên ESP32 đây cũng là chân của lệnh AT, nên phải đổi một bên hoặc bỏ `USING_AT_COMMAND_FOR_BT`.
 
 ### 5. Thử lần đầu
@@ -368,6 +374,8 @@ Nếu bỏ `USE_BUILTIN_SERIAL` thì cổng điều khiển là UART dành cho m
 <a name="nap-ban-release"></a>
 
 ### 6. Nạp bản release
+
+Cách dễ nhất là dùng [app điều khiển](#4-app-điều-khiển): nút **Install firmware** ở màn hình đầu tiên tự tải đúng file, nạp qua USB, và giữ lại preset cùng cài đặt nếu được. Xem [Firmware](./usage-guide.md#nap-firmware). Phần còn lại của mục này dành cho ai muốn nạp bằng công cụ khác.
 
 [Trang release](https://github.com/Ohminecraft/esp32-dsp-core/releases) có sẵn file cho cả hai chip. Chỉ cần nạp một file, chọn theo tên:
 

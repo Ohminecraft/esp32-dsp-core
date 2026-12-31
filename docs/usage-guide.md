@@ -14,7 +14,11 @@ The control app runs as a desktop app (USB or WiFi) or in a browser that opens t
 
 **Connect via Serial (USB)** tries all ports until a device answers. **Manual Selection** lets you pick the port yourself.
 
-**Connect via WiFi (mDNS)** looks for `esp32-dsp.local`. If that name is not found, enter the IP address or let the app search the network with **Auto Scan Subnets**.
+**Connect via WiFi** lists the devices in your network and connects at once if there is only one. **Search all addresses** looks again, more slowly. You can also type the address yourself.
+
+If a WiFi connection is lost, the app looks for the device for a minute and goes on where you were, with what was not applied yet. In a browser it waits until the device is back.
+
+**Install firmware** puts the firmware on a chip, also on one that has none: [Firmware](#firmware).
 
 The bar at the top shows the load of the DSP, the memory in use, the sample rate and the connection. At the bottom are the presets and a status line that says what was applied, saved or refused.
 
@@ -157,9 +161,38 @@ What belongs to the device and not to a preset. The tab shows only what your dev
 | Bluetooth | how the module is asked for the connected device, and what it answered |
 | Encoder | what each [gesture](#encoder) does, the steps in dB, the AT commands it can send |
 | Tone controls | how far bass, mid and treble go with a knob of the device or its display |
-| Device | WiFi, both cores, output guard; why the device started and what switched it off before. **Restart** and **Reset settings** want a second click. Reset leaves WiFi, battery and the stored sounds as they are |
+| Device | WiFi, both cores, output guard; which firmware runs, why the device started and what switched it off before; [backup](#backup). **Restart** and **Reset settings** want a second click. Reset leaves WiFi, battery and the stored sounds as they are |
 
 The table in the next chapter says what each setting does. The [hidden parameters](./parameter-tuning.md#hidden-parameters) of the effects are only in the CLI.
+
+<a name="backup"></a>
+
+#### Backup
+
+**Save backup** writes all five presets with their schematics, what runs at the moment and the settings of this tab into one file. **Load backup** puts them on the device again, also on another one.
+
+- The device only tells what runs, so the app loads one preset after the other. The outputs are silent meanwhile. Afterwards everything is as before.
+- Not in the file: the sounds, the volume of the knob, the names and passwords of WiFi networks.
+- What the device cannot take, such as a sub output it does not have, is listed at the end.
+- If the connection is lost on the way, connect again: the app brings the device back to where it was.
+
+<a name="firmware"></a>
+
+#### Firmware
+
+Only in the desktop app, and over USB. **Install firmware** is on the first screen, and beside **Firmware** in the System tab. If GitHub has a newer version than the connected device, a button at the bottom right says so.
+
+![Installing a firmware](./images/firmware.png)
+
+1. **Device**: the port. **Check device** reads what is on the chip. It restarts for that.
+2. **Channel**: **Release** has the finished versions, **Pre-release** also those in between. As long as there is no finished one, the app shows the pre-releases.
+3. **Built for**: which chip, and what is connected to it, see [Flash a release](./getting-started.md#flash-a-release). For an update it is the same as before.
+4. **Upgrade** keeps presets and settings. **Fresh install** erases the whole flash first.
+5. **Install**. Leave the device connected until the app says that it is done. Then it connects again by itself.
+
+Some versions cannot be installed over the old one, because the flash is divided in another way or presets are stored in another way. The app finds that out before it changes anything, lists what gets lost and offers **Save a backup**. After the installation it offers to load that backup again.
+
+If the app says that the chip does not answer: hold **BOOT**, press **RESET**, release **BOOT** and try again.
 
 ### 6. CLI tab
 
@@ -220,10 +253,12 @@ System settings are applied and stored at once:
 WiFi needs a firmware without `ONLY_SERIAL`. It is off until you turn it on with `wifi on`.
 
 1. The device opens the network `ESP32-DSP`, password `dsp12345`. Join it and open `http://192.168.4.1` or `http://esp32-dsp.local`.
-2. To use your own network, open the WiFi settings in the app, choose the network and enter its password. The device connects, saves the current preset and restarts after 5 seconds. Then it is at `http://esp32-dsp.local` in your network.
+2. To use your own network, open the WiFi settings in the app (📶 at the top), choose the network and enter its password. **Other network...** is for one that does not show its name. The device connects, saves the current preset and restarts after 5 seconds. The app shows its new address and goes on there, once your computer or phone is in that network too. Besides the address, `http://esp32-dsp.local` works.
 3. If it does not reach that network within 10 seconds after the start, it opens `ESP32-DSP` again.
 
 WiFi starts last and only takes the memory that the audio leaves. If a large effect graph leaves too little, it stays off while everything else works: the System tab, `sys` and the display then say `not enough memory`. Take a block out of the graph (AUX IN needs the most) and switch WiFi on again.
+
+If the device is connected with USB and in your network, **Connect over WiFi** on the same page changes over without the cable.
 
 Name and password of its own network can be changed on the same page. Anyone in the network can control the device, there is no login.
 
@@ -368,6 +403,8 @@ The status light answers (ESP32-S3):
 | Problem | Try |
 |---|---|
 | no device found | another USB cable or port, **Manual Selection**. On the ESP32-S3 it is the USB port of the chip itself |
+| no device found with WiFi | is the computer in the same network? A device that does not reach its network opens `ESP32-DSP`. Guest networks often keep devices apart from each other |
+| a firmware was only half written | install it again, the device does not start before that. If the chip does not answer: hold **BOOT**, press **RESET**, release **BOOT** |
 | no sound | is the rate shown at the top? If not, there is no input clock. Otherwise look at Pre Gain, Post Gain and the source |
 | no sub | switch of Sub Gain, drawing applied, way to **OUT SUB** complete |
 | distorted when loud | lower Pre Gain or Post Gain, or add a Limiter between Post Gain and OUT |
@@ -390,7 +427,11 @@ App điều khiển chạy dưới dạng ứng dụng trên máy tính (USB ho�
 
 **Connect via Serial (USB)** thử lần lượt các cổng cho đến khi có thiết bị trả lời. **Manual Selection** để tự chọn cổng.
 
-**Connect via WiFi (mDNS)** tìm `esp32-dsp.local`. Không thấy thì nhập địa chỉ IP, hoặc để app dò trong mạng bằng **Auto Scan Subnets**.
+**Connect via WiFi** liệt kê các thiết bị trong mạng, nếu chỉ có một thì kết nối luôn. **Search all addresses** dò lại kỹ hơn nhưng lâu hơn. Bạn cũng có thể tự nhập địa chỉ.
+
+Mất kết nối WiFi thì app tìm lại thiết bị trong một phút rồi làm tiếp chỗ đang dở, kể cả những thay đổi chưa Apply. Trong trình duyệt thì app chờ đến khi thiết bị trở lại.
+
+**Install firmware** nạp firmware cho chip, kể cả chip chưa có gì: [Firmware](#nap-firmware).
 
 Thanh trên cùng cho biết tải của DSP, bộ nhớ đang dùng, tần số lấy mẫu và kết nối. Phía dưới là các preset và dòng trạng thái: việc gì đã áp dụng, đã lưu hay bị từ chối.
 
@@ -533,9 +574,38 @@ Tab này chứa những cài đặt của thiết bị, không thuộc preset n�
 | Bluetooth | cách hỏi module xem thiết bị nào đang kết nối, và module đã trả lời gì |
 | Encoder | mỗi [thao tác](#num-xoay) làm việc gì, mỗi nấc bao nhiêu dB, các lệnh AT gửi được |
 | Tone controls | giới hạn của bass, mid, treble khi chỉnh bằng núm trên thiết bị hoặc màn hình |
-| Device | WiFi, hai nhân, bảo vệ ngõ ra; vì sao thiết bị khởi động và trước đó cái gì đã tắt nó. **Restart** và **Reset settings** phải bấm hai lần. Reset không động đến WiFi, pin và các âm đã lưu |
+| Device | WiFi, hai nhân, bảo vệ ngõ ra; đang chạy firmware nào, vì sao thiết bị khởi động và trước đó cái gì đã tắt nó; [sao lưu](#sao-luu). **Restart** và **Reset settings** phải bấm hai lần. Reset không động đến WiFi, pin và các âm đã lưu |
 
 Bảng ở mục sau cho biết từng cài đặt có tác dụng gì. [Thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng chỉ có trong CLI.
+
+<a name="sao-luu"></a>
+
+#### Sao lưu
+
+**Save backup** ghi cả năm preset kèm sơ đồ, phần đang chạy và các cài đặt của tab này vào một file. **Load backup** đưa chúng trở lại thiết bị, hoặc sang một thiết bị khác.
+
+- Thiết bị chỉ cho biết preset đang chạy, nên app phải lần lượt mở từng preset. Trong lúc đó ngõ ra im lặng, xong thì mọi thứ trở lại như cũ.
+- Không có trong file: các âm báo, âm lượng của núm xoay, tên và mật khẩu của các mạng WiFi.
+- Những gì thiết bị không nhận được, ví dụ ngõ ra sub mà nó không có, sẽ được liệt kê khi xong.
+- Mất kết nối giữa chừng thì kết nối lại, app sẽ đưa thiết bị về trạng thái ban đầu.
+
+<a name="nap-firmware"></a>
+
+#### Firmware
+
+Chỉ có trong app trên máy tính, và phải dùng cáp USB. Nút **Install firmware** ở màn hình đầu tiên, hoặc cạnh dòng **Firmware** trong tab System. Khi GitHub có bản mới hơn bản đang chạy trên thiết bị, một nút ở góc dưới bên phải sẽ báo.
+
+![Nạp firmware](./images/firmware.png)
+
+1. **Device**: cổng của thiết bị. **Check device** đọc xem trên chip có gì, thiết bị sẽ khởi động lại.
+2. **Channel**: **Release** chỉ gồm các bản chính thức, **Pre-release** có thêm các bản thử. Khi chưa có bản chính thức nào thì app hiện các bản thử.
+3. **Built for**: chip nào và gắn những gì, xem [Nạp bản release](./getting-started.md#nap-ban-release). Khi cập nhật thì giữ như cũ.
+4. **Upgrade** giữ nguyên preset và cài đặt. **Fresh install** xoá sạch flash trước.
+5. **Install**. Không rút thiết bị cho đến khi app báo xong. Sau đó app tự kết nối lại.
+
+Có những bản không cài đè lên bản cũ được, vì flash được chia khác đi hoặc preset được lưu theo cách khác. App kiểm tra việc này trước khi thay đổi bất cứ thứ gì, liệt kê những gì sẽ mất và cho bấm **Save a backup**. Nạp xong, app hỏi có đưa bản sao lưu đó trở lại không.
+
+Nếu app báo chip không trả lời: giữ **BOOT**, nhấn **RESET**, thả **BOOT** rồi thử lại.
 
 ### 6. Tab CLI
 
@@ -581,10 +651,12 @@ Các cài đặt hệ thống có tác dụng và được lưu ngay:
 Cần firmware không có `ONLY_SERIAL`. WiFi tắt cho đến khi bật bằng `wifi on`.
 
 1. Thiết bị phát mạng `ESP32-DSP`, mật khẩu `dsp12345`. Vào mạng đó rồi mở `http://192.168.4.1` hoặc `http://esp32-dsp.local`.
-2. Muốn dùng mạng nhà: mở cài đặt WiFi trong app, chọn mạng và nhập mật khẩu. Thiết bị kết nối, lưu preset hiện tại và khởi động lại sau 5 giây. Sau đó mở `http://esp32-dsp.local` trong mạng nhà.
+2. Muốn dùng mạng nhà: mở cài đặt WiFi trong app (📶 ở phía trên), chọn mạng và nhập mật khẩu. **Other network...** dành cho mạng ẩn tên. Thiết bị kết nối, lưu preset hiện tại và khởi động lại sau 5 giây. App hiện địa chỉ mới và tự nối tới đó, khi máy tính hoặc điện thoại của bạn cũng đã vào mạng này. Ngoài địa chỉ còn dùng được `http://esp32-dsp.local`.
 3. Nếu trong 10 giây sau khi khởi động không vào được mạng đó, thiết bị phát lại mạng `ESP32-DSP`.
 
 WiFi khởi động sau cùng và chỉ dùng phần bộ nhớ mà âm thanh để lại. Nếu sơ đồ hiệu ứng lớn quá thì WiFi không bật, mọi thứ khác vẫn chạy: tab System, lệnh `sys` và màn hình sẽ báo `not enough memory`. Khi đó bỏ bớt khối trong sơ đồ (AUX IN tốn nhiều nhất) rồi bật WiFi lại.
+
+Khi thiết bị đang cắm USB và đã vào mạng nhà, nút **Connect over WiFi** ở cùng trang chuyển sang dùng không cần cáp.
 
 Tên và mật khẩu của mạng do thiết bị phát đổi được ở cùng trang này. Ai ở trong mạng cũng điều khiển được thiết bị, không có đăng nhập.
 
@@ -727,6 +799,8 @@ Ví dụ: `set sys enc_click1=at1 enc_hold=tone`. Việc nào firmware không l�
 | Vấn đề | Thử |
 |---|---|
 | không tìm thấy thiết bị | đổi cáp hoặc cổng USB, dùng **Manual Selection**. Với ESP32-S3 phải cắm vào cổng USB của chính con chip |
+| tìm bằng WiFi không thấy thiết bị | máy tính có ở cùng mạng không? Thiết bị không vào được mạng của nó sẽ phát mạng `ESP32-DSP`. Mạng dành cho khách thường không cho các máy thấy nhau |
+| nạp firmware bị ngắt giữa chừng | nạp lại, trước đó thiết bị không khởi động được. Nếu chip không trả lời: giữ **BOOT**, nhấn **RESET**, thả **BOOT** |
 | không có tiếng | phía trên có hiện tần số không? Không có là mất clock ngõ vào. Nếu có thì xem Pre Gain, Post Gain và nguồn phát |
 | sub không có tiếng | công tắc của Sub Gain, đã bấm Apply chưa, đường đến **OUT SUB** có liền không |
 | méo khi mở lớn | giảm Pre Gain hoặc Post Gain, hoặc thêm Limiter vào giữa Post Gain và OUT |

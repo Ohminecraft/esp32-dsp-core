@@ -4,6 +4,7 @@
 #include "fake_control.h"
 #include "edit_graph.h"
 #include "effects/dsp_blocks.h"
+#include "utils/firmware_info.h"
 
 static int fails = 0;
 static void check(bool ok, const char* name, int value = 0) { printf("%s  control: %s (%d)\n", ok ? "PASS" : "FAIL", name, value); if (!ok) fails++; }
@@ -415,8 +416,22 @@ static void menuRecord() {
     pm.saveMainMenuParam(&menu);
 }
 
+/** What the firmware is: the app offers updates by it. */
+static void firmware() {
+    const std::string version = FIRMWARE_VERSION, variant = "unknown";       // no build script here
+    Bytes want{ (uint8_t)FirmwareInfo::DATA_FORMAT, 0, 0, 0, 0, 0 };
+    want.insert(want.end(), version.begin(), version.end()); want.push_back(0); want.insert(want.end(), variant.begin(), variant.end());
+    const Frames answer = send(CMD_FIRMWARE_GET);
+    check(answer.size() == 1 && answer[0] == Frame{ CMD_FIRMWARE_REPORT, MODULE_ID_SYSTEM, want }, "firmware: data format, build, version and variant", (int)answer.size());
+    int n = 0; for (const Frame& f : send(CMD_GET_ALL_STATE)) n += f.cmd == CMD_FIRMWARE_REPORT && f.data == want;
+    check(n == 1, "firmware: part of a state dump", n);
+    const uint8_t* raw = (const uint8_t*)&FirmwareInfo::own;
+    check(!memcmp(raw, "DSPCORE", 8) && raw[8] == 64 && raw[10] == FirmwareInfo::DATA_FORMAT && !strcmp((const char*)raw + 16, FIRMWARE_VERSION) && !strcmp((const char*)raw + 32, "unknown"), "firmware: the record as the app reads it from the flash");
+}
+
 int main() {
     startDevice();
+    firmware();
     presetHead();
     menuRecord();
     twins();

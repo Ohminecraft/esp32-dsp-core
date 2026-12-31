@@ -60,4 +60,15 @@ for (const [name, leave] of [['disconnect, connect again', (t) => t.disconnect()
     check(await a.send(3) === 'sent', 'and works again when there is one');
     next.stop();
 }
+{
+    // An address where something takes the connection and says nothing: a device that hangs
+    const net = require('node:net'), mute = net.createServer(() => {}), a = app();
+    await new Promise(r => mute.listen(0, '127.0.0.1', r));
+    a.t.connectMs = 200;
+    const from = Date.now(), said = await a.t.connect(`ws://127.0.0.1:${mute.address().port}/ws`).then(() => 'open', (e) => e.message);
+    await wait(50);
+    check(said !== 'open' && Date.now() - from < 1000, 'an address that says nothing is given up', [said, Date.now() - from]);
+    check(a.lost === 0, 'and what was never connected is not reported as lost', a.lost);
+    mute.close();
+}
 process.exit(fails ? 1 : 0);

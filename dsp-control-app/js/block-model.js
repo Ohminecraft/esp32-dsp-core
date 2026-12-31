@@ -37,6 +37,7 @@ function empty() {
         cores: null,        // load of core 0 and 1 in %, null = it does no audio
         sys: {}, sysText: {},       // system settings by key
         crash: '', crashRx: '',     // what the chip recorded when the firmware crashed, see utils/crash_record.h
+        firmware: null,     // { dataFormat, build, version, variant }, null = firmware that does not say it
         sounds: undefined   // sounds[slot] = { channels, frames }: what is stored; undefined = the device cannot store sounds
     };
 }
@@ -131,6 +132,12 @@ function update(model, frame) {
             model.crashRx = (d[0] ? model.crashRx : '') + new TextDecoder().decode(Uint8Array.from(d.slice(2)));
             if (d[0] + 1 >= d[1]) model.crash = model.crashRx;
             return;
+        case CMD.FIRMWARE_REPORT: {
+            if (d.length < 7) return;
+            const [version, variant = ''] = new TextDecoder().decode(Uint8Array.from(d.slice(6))).split('\0');
+            model.firmware = { dataFormat: d[0] | (d[1] << 8), build: leToInt32(d, 2) >>> 0, version, variant };
+            return;
+        }
         case CMD.SOUND_REPORT:
             if (d[0] === 0) (model.sounds ||= [])[d[1]] = { channels: d[2], frames: leToInt32(d, 3) >>> 0 };
             return;

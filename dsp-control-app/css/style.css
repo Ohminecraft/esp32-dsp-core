@@ -1188,6 +1188,23 @@ body {
     margin-top: 20px;
 }
 
+/* Lists and lines in the screens of the lobby: devices in the network, WiFi networks */
+.lobby-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.lobby-list:empty { display: none; }
+.lobby-item { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; padding: 9px 12px; font: 600 13px var(--font-ui); text-align: left; color: white; background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: var(--radius-sm); cursor: pointer; }
+.lobby-item:hover { border-color: var(--accent); }
+.lobby-item-name { overflow-wrap: anywhere; }
+.lobby-item-more { flex-shrink: 0; max-width: 65%; font-size: 12px; font-weight: 400; text-align: right; color: #94a3b8; }
+.lobby-line { display: flex; gap: 8px; }
+.lobby-line .wifi-scan-input { flex: 1; min-width: 0; margin: 0; }
+.lobby-status { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 21px; margin-bottom: 16px; }
+.lobby-spinner { flex-shrink: 0; width: 14px; height: 14px; border: 2px solid rgba(255, 255, 255, 0.2); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; }
+.lobby-error { margin-top: 10px; font-size: 13px; line-height: 1.4; color: #fca5a5; }
+.lobby-error:empty { display: none; }
+.lobby-buttons { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 18px; }
+#scan-overlay [hidden] { display: none; }
+#scan-overlay :is(button, input, select):focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+
 @keyframes spin {
     to {
         transform: rotate(360deg);
@@ -1453,7 +1470,9 @@ body {
 .sy-row[data-kind=sound] .num-input { width: 46px; }
 .sy-buttons, .sy-actions { display: flex; gap: 4px; }
 .sy-buttons .btn { padding: 4px 8px; }
-.sy-actions { gap: 8px; margin-top: 10px; }
+.sy-actions { flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.sy-notes { margin-top: 8px; padding-left: 16px; font-size: 12px; color: var(--text-secondary); }
+.sy-notes:empty { display: none; }
 .sy-again { background: var(--accent-red); border-color: var(--accent-red); color: #fff; }
 .sy-again:hover { color: #fff; border-color: #dc2626; background: #dc2626; }
 @media (max-width: 760px) {
