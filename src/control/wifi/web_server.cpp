@@ -238,14 +238,15 @@ void DspWebServer::_setupRoutes() {
     // ── Serve embedded UI (gzip from PROGMEM — zero SPI bus usage) ───────────
     // Single handler used for / and SPA fallback.
     // Browser decompresses gzip automatically via Content-Encoding header.
+    // The browser keeps the page, but asks each time whether it is still the one of this firmware (304 = yes): with a time in its place it
+    // went on with the old page for days after an update.
     auto serveUI = [](AsyncWebServerRequest* req) {
-        AsyncWebServerResponse* res = req->beginResponse(
-            200, "text/html",
-            UI_HTML_GZ,
-            UI_HTML_GZ_LEN
-        );
-        res->addHeader("Content-Encoding", "gzip");
-        res->addHeader("Cache-Control", "public, max-age=604800");
+        const AsyncWebHeader* has = req->getHeader("If-None-Match");
+        const bool same = has && has->value().indexOf(UI_HTML_ETAG) >= 0;
+        AsyncWebServerResponse* res = same ? req->beginResponse(304) : req->beginResponse(200, "text/html", UI_HTML_GZ, UI_HTML_GZ_LEN);
+        if (!same) res->addHeader("Content-Encoding", "gzip");
+        res->addHeader("ETag", UI_HTML_ETAG);
+        res->addHeader("Cache-Control", "no-cache");
         req->send(res);
     };
 

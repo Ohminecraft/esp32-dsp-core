@@ -215,7 +215,7 @@ def _get_content_hash(data: bytes) -> str:
     return hashlib.md5(data).hexdigest()
 
 
-def _write_header(compressed: bytes, original_len: int):
+def _write_header(compressed: bytes, original_len: int, content_hash: str):
     os.makedirs(INCLUDE_DIR, exist_ok=True)
 
     hex_lines = []
@@ -240,7 +240,8 @@ def _write_header(compressed: bytes, original_len: int):
         f.write("#pragma once\n")
         f.write("#include <pgmspace.h>\n\n")
         f.write(f"static const uint32_t UI_HTML_ORIGINAL_LEN = {original_len}U;\n")
-        f.write(f"static const uint32_t UI_HTML_GZ_LEN       = {len(compressed)}U;\n\n")
+        f.write(f"static const uint32_t UI_HTML_GZ_LEN       = {len(compressed)}U;\n")
+        f.write(f"static const char     UI_HTML_ETAG[]       = \"\\\"{content_hash}\\\"\";\n\n")
         f.write("static const uint8_t UI_HTML_GZ[] PROGMEM = {\n")
         f.write(",\n".join(hex_lines))
         f.write("\n};\n")
@@ -274,7 +275,7 @@ def embed_ui():
     ratio = len(compressed) * 100 // original_len
     print(f"[WebUI-Embed] {original_len:,} B -> {len(compressed):,} B gzip ({ratio}%)")
 
-    _write_header(compressed, original_len)
+    _write_header(compressed, original_len, new_hash)
     print("[WebUI-Embed] Written: include/embedded_ui.h")
 
     with open(HASH_FILE, "w") as f:

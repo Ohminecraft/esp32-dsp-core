@@ -17,7 +17,7 @@ import { registerOutTab, setOutTabPresent } from './out-tabs.js';
 import { downloadText } from './download.js';
 import { createCli } from './cli-core.js';
 import { store } from './store.js';
-import { pickSound } from './sound-file.js';
+import { chooseSound, readSound } from './sound-file.js';
 
 const DBG_MAX_LINES = 3000;
 const DBG_KEEPALIVE_MS = 3000;
@@ -66,7 +66,8 @@ export function initDebugLog(api) {
         loadPreset: (i) => (api.loadPreset ? api.loadPreset(i) : dbgSendFn(buildLoadPreset(i))),
         savePreset: (i) => { store.setActivePreset(i); dbgSendFn(buildSavePreset(i)); },
         isfOverrides: api.isfOverrides,
-        pickSound,
+        chooseSound,
+        readSound,
         log: dbgSetCapture,
         profile: dbgSetProfile,
         clear: () => { dbg.lines = []; dbg.partial = ''; dbgRerender(); }
@@ -85,8 +86,8 @@ export function initDebugLog(api) {
 /** The CLI reads the device's reports: call for EVERY frame, before any handler consumes it. */
 export function watchCliFrame(frame) { if (dbgCli) dbgCli.onFrame(frame); }
 
-/** Runs a line for another tab, after those that are waiting. print(text, cls) gets what it prints; the log does not show it. */
-export function runCliLine(line, print) { return dbgCli.exec(line, print); }
+/** Runs a line for another tab, after those that are waiting. print(text, cls) gets what it prints; the log does not show it. file: for `sound ... load` */
+export function runCliLine(line, print, file) { return dbgCli.exec(line, print, file); }
 
 /** Called for every frame; returns true when the frame belonged to the log / CLI only. */
 export function handleDebugFrame(frame) {

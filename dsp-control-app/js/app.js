@@ -14,6 +14,7 @@ import { schematic } from './schematic.js';
 import { systemTab } from './system-tab.js';
 import { LinkWatch } from './link-watch.js';
 import { initDebugLog, handleDebugFrame, resetDebugLog, watchCliFrame, runCliLine } from './debug-log.js';
+import { chooseSound } from './sound-file.js';
 
 let parser = new FrameParser();
 const link = new LinkWatch();
@@ -1448,7 +1449,7 @@ document.addEventListener('DOMContentLoaded', () => {
     schematic.init({ sendFrame, status: showStatus, connected: () => store.system.connected });
     systemTab.init({
         sendFrame, status: showStatus, connected: () => store.system.connected, transport: () => store.system.transport,
-        busy: () => schematic.busy(), run: runCliLine
+        busy: () => schematic.busy(), run: runCliLine, chooseSound
     });
     store.on('connection:changed', () => { schematic.connection(); systemTab.connection(); });
     initDebugLog({

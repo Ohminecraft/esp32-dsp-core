@@ -369,7 +369,7 @@ const DUMP_FRAMES = new Set([CMD.SET_PARAM, CMD.SET_EQ_BAND, CMD.SET_DYNEQ_LOW_B
  * @param io.restarts()             the device restarts now
  * @param io.loadPreset(i) / savePreset(i)      0-based, keep the app's preset buttons in step
  * @param io.isfOverrides          { module ID: dB } of the ISFs that have one; the device does not report it
- * @param io.pickSound(s)         the user chooses an audio file, see sound-file.js
+ * @param io.chooseSound() / readSound(file, s)      the user chooses an audio file; what is in it, see sound-file.js
  * @param io.log(on) / profile(on) / clear()
  */
 function createCli(io, opts = {}) {
@@ -386,6 +386,7 @@ function createCli(io, opts = {}) {
     let draft = null;           // edited graph that is not applied yet: { graph, base = the device's graph it started from }
 
     let out = null;             // where the line that runs now prints, if not in the CLI tab
+    let soundFile = null;       // the file for that line, if it is `sound ... load`
 
     const print = (t, c = '') => (out ?? io.print)(t, c);
 
@@ -1265,9 +1266,9 @@ function createCli(io, opts = {}) {
             return print(`playing the ${name} sound (only heard while there is an input clock)`, 'cli-ok');
         }
         if (what === 'load') {
+            if (!soundFile) fail('the device had not reported its sounds yet, try again');
             let sound;
-            try { sound = await io.pickSound(SOUND_SECONDS); } catch (e) { fail(e.message); }
-            if (!sound) return print('nothing was chosen', 'cli-dim');
+            try { sound = await io.readSound(soundFile, SOUND_SECONDS); } catch (e) { fail(e.message); }
             if (!sound.pcm.length) fail(`${sound.name} is empty`);
             print(`${sound.name}: ${Math.round(sound.pcm.length * 2 / 1024)} KB to send${sound.cut ? ', only the first ' + SOUND_SECONDS + ' s' : ''}`);
             await sendSound(slot, sound);
@@ -1445,9 +1446,20 @@ function createCli(io, opts = {}) {
         }
     }
 
-    /** Run one line; lines are executed one after another. Never rejects. to(text, cls): takes what it prints instead of io.print. */
-    function exec(line, to = null) {
-        queue = queue.then(() => { out = to; return run(line); }).catch((e) => {
+    /** `sound ... load`, and the device can have that sound as far as it is known */
+    function wantsSound(line) {
+        const w = line.trim().toLowerCase().split(/\s+/), slot = SOUNDS.indexOf(w[1]);
+        return w.length === 3 && w[0] === 'sound' && w[2] === 'load' && slot >= 0 && io.connected() && (waiter || !lastDump || model.sounds?.[slot]);
+    }
+
+    /**
+     * Run one line; lines are executed one after another. Never rejects. to(text, cls): takes what it prints instead of io.print.
+     * The file for a sound is asked for at once, in the click or key press that this comes from (see chooseSound()), and the line gets
+     * in the queue when there is one.
+     */
+    function exec(line, to = null, file = null) {
+        if (!file && wantsSound(line)) return io.chooseSound().then((f) => f ? exec(line, to, f) : (to ?? io.print)('nothing was chosen', 'cli-dim'));
+        queue = queue.then(() => { out = to; soundFile = file; return run(line); }).catch((e) => {
             print(e instanceof CliError ? e.message : `internal error: ${e && e.message}`, 'cli-err');
             if (!(e instanceof CliError)) console.error(e);
         }).then(() => { out = null; });

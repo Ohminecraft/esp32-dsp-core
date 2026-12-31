@@ -6,14 +6,22 @@
 
 const SOUND_FILE_RATE = 48000;
 
-function chooseAudioFile() {
+let soundChoice = null;         // answers the last question: a browser without the event `cancel` never says that nothing was chosen
+
+/**
+ * The user chooses an audio file, null = none. Call it in the click itself: Safari on the iPhone opens nothing later than that, and
+ * tells nobody. So nothing may be locked while this waits.
+ */
+export function chooseSound() {
+    soundChoice?.(null);
     return new Promise((resolve) => {
         const input = document.createElement('input');
         input.type = 'file';
         input.accept = 'audio/*,.wav,.mp3,.ogg,.flac,.m4a';
         input.hidden = true;
         input.dataset.sound = '';
-        const done = (f) => { input.remove(); resolve(f); };
+        const done = (f) => { if (soundChoice === done) soundChoice = null; input.remove(); resolve(f); };
+        soundChoice = done;
         input.addEventListener('change', () => done(input.files[0] || null));
         input.addEventListener('cancel', () => done(null));
         document.body.appendChild(input);
@@ -21,10 +29,8 @@ function chooseAudioFile() {
     });
 }
 
-/** { name, channels, pcm: Int16Array, cut: longer than what fits }, null = nothing chosen. Throws if it is no audio file. */
-export async function pickSound(seconds) {
-    const file = await chooseAudioFile();
-    if (!file) return null;
+/** { name, channels, pcm: Int16Array, cut: longer than what fits }. Throws if it is no audio file. */
+export async function readSound(file, seconds) {
     let audio;
     try { audio = await new OfflineAudioContext(1, 1, SOUND_FILE_RATE).decodeAudioData(await file.arrayBuffer()); }        // also converts the sample rate
     catch (e) { throw new Error(`${file.name}: not an audio file that can be read`); }

@@ -11,7 +11,7 @@ const check = (ok, name, out) => { console.log(`${ok ? 'PASS' : 'FAIL'}  CLI: ${
 
 let hook = null;                // collects what is printed instead of `out`, also after the command has ended
 // `slow`: the answers come in portions of 10 frames, one every few ms
-function connect({ filter = () => true, timeoutMs = 2000, slow = false, args = [], pickSound, lose = () => false, port = null, restarts } = {}) {
+function connect({ filter = () => true, timeoutMs = 2000, slow = false, args = [], sound, chooseSound = async () => 'a file', lose = () => false, port = null, restarts } = {}) {
     const dev = spawn(process.argv[2], args);
     const out = [];
     const hex = (b) => Buffer.from(b).toString('hex');
@@ -19,7 +19,7 @@ function connect({ filter = () => true, timeoutMs = 2000, slow = false, args = [
     const cli = createCli({
         print: (t) => (hook ?? out).push(t), connected: () => true, transport: () => 'serial', clear() {}, log() {}, profile() {},
         requestSync: () => write(CMD.GET_ALL_STATE, MODULE.SYSTEM),
-        pickSound, restarts, savePreset: (i) => write(CMD.SAVE_PRESET, MODULE.SYSTEM, [i]), loadPreset: (i) => write(CMD.LOAD_PRESET, MODULE.SYSTEM, [i]),
+        chooseSound, readSound: sound, restarts, savePreset: (i) => write(CMD.SAVE_PRESET, MODULE.SYSTEM, [i]), loadPreset: (i) => write(CMD.LOAD_PRESET, MODULE.SYSTEM, [i]),
         send: async (f) => {
             if (port) return port.send(Array.from(f), (b) => write(b[2], b[3], b.slice(6, -1)));
             const b = Array.from(f);
@@ -300,7 +300,7 @@ tab.close();
 const pcm = (n, seed) => Int16Array.from({ length: n }, (_, i) => Math.round(9000 * Math.sin(i * seed) + 300 * Math.sin(i * i)));
 let chosen = { name: 'hello.wav', channels: 2, pcm: pcm(2 * 36000, 0.01), cut: false }, lost = 0, pieces = 0;
 let seconds = 0;
-const snd = connect({ args: ['system'], pickSound: async (s) => { seconds = s; if (chosen instanceof Error) throw chosen; return chosen; }, lose: (b) => b[2] === CMD.SOUND_DATA && ++pieces % 701 === 0 && ++lost > 0 });
+const snd = connect({ args: ['system'], chooseSound: async () => chosen && 'a file', sound: async (f, s) => { seconds = s; if (chosen instanceof Error) throw chosen; return chosen; }, lose: (b) => b[2] === CMD.SOUND_DATA && ++pieces % 701 === 0 && ++lost > 0 });
 o = await snd.run('sound'); check(has(o, 'startup: none', 'shutdown: none', 'connect: none', 'disconnect: none', 'source_bt: none', 'source_aux: none', 'pairing: none'), 'sound: none at first', o);
 o = await snd.run('sound startup load', 'sound'); check(has(o, 'hello.wav', 'ok  startup: 0.75 s, stereo', 'startup: 0.75 s, stereo, -10 dB', 'shutdown: none') && lost >= 3, `sound: sent and stored, ${lost} lost pieces are sent again`, o);
 chosen = { name: 'bye.mp3', channels: 1, pcm: pcm(24000, 0.02), cut: true };
@@ -357,12 +357,23 @@ function usbPort(size) {
 }
 chosen = { name: 'usb.wav', channels: 2, pcm: pcm(2 * 24000, 0.01), cut: false };
 for (const size of [4096, 256]) {
-    const port = usbPort(size), dev = connect({ args: ['system'], pickSound: async () => chosen, port }), from = Date.now();
+    const port = usbPort(size), dev = connect({ args: ['system'], sound: async () => chosen, port }), from = Date.now();
     o = await Promise.race([dev.run('sound startup load'), new Promise(r => setTimeout(() => r(['still sending']), 8000))]);
     check(size === 256 ? has(o, 'loses parts of the sound') : has(o, '10 %', '90 %', 'ok  startup: 0.5 s, stereo') && !port.lost, `sound: through a USB port with a buffer of ${size} bytes (${Date.now() - from} ms, ${port.lost} lost, ${port.most} at most)`, o);
     port.stop(); dev.close();
 }
-const bare = connect(); o = await bare.run('sound'); bare.close(); check(has(o, 'cannot store sounds'), 'sound: a device without room for them', o);
+// Safari on the iPhone opens the window for a file only in the click itself, else nothing happens and nobody is told
+let asked = 0;
+const phone = connect({ args: ['system'], sound: async () => chosen, chooseSound: () => { asked++; return new Promise(() => {}); } });
+await phone.run('sound');
+phone.cli.exec('sound startup load');
+check(asked === 1, 'sound: the file is asked for at once, not after an answer of the device', [`${asked}`]);
+o = await Promise.race([phone.run('get sys.source_db'), new Promise(r => setTimeout(() => r(['waits']), 3000))]);
+check(o.length === 1 && o[0] === 'sys.source_db = -10 dB', 'sound: while no file is chosen, other commands go on', o);
+o = []; await phone.cli.exec('sound startup load', (t) => o.push(t), 'a file of another tab');
+check(asked === 1 && has(o, 'ok  startup: 0.5 s'), 'sound: a file that another tab has asked for', o);
+phone.close();
+const bare = connect({ chooseSound: async () => { asked++; return null; } }); o = await bare.run('sound', 'sound startup load'); bare.close(); check(asked === 1, 'sound: no file is asked for if the device has no room for sounds', o); check(has(o, 'cannot store sounds'), 'sound: a device without room for them', o);
 
 // The record of a crash
 const crashed = connect({ args: ['crash'] });

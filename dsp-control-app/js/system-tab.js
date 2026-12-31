@@ -84,8 +84,8 @@ function arrived(id, value) {
     api.status(`${change.label}: stored`, 'ok');
 }
 
-/** Runs a line of the CLI. says(text) gets its progress. */
-async function run(name, line, done) {
+/** Runs a line of the CLI. done: what is said then instead of its answer; file: for `sound ... load` */
+async function run(name, line, done, file) {
     if (!ready()) return;
     job = { name, says: '' };
     draw();
@@ -95,10 +95,19 @@ async function run(name, line, done) {
         else if (cls === 'cli-ok') last = text;
         job.says = /^\d+ %$/.test(text) ? text : /^storing/.test(text) ? 'storing' : /to send/.test(text) ? '0 %' : job.says;
         draw();
-    });
+    }, file);
     job = null;
     if (error || last) api.status(error || done || last.replace(/^ok\s+/, ''), error ? 'error' : 'ok');
     draw();
+}
+
+/** Asks for the file in the click itself, see chooseSound(). Nothing is locked until there is one. */
+async function load(row) {
+    if (!ready()) return;
+    const file = await api.chooseSound();
+    if (!file) return;
+    if (!api.connected()) { api.status(`${row.label}: the connection was lost, load the file again`, 'error'); return; }
+    run(row.name, `sound ${row.sound} load`, undefined, file);
 }
 
 // ── Rows: each function builds one and returns what paints its value ──
@@ -190,15 +199,15 @@ const ROWS = {
     },
     sound(parent, row) {
         const r = line(parent, row, 'div'), length = el(r, 'span', 'sy-length'), volume = row.volume ? numberBox(r, row.volume) : () => {};
-        const buttons = el(r, 'span', 'sy-buttons'), act = (label, what) => {
+        const buttons = el(r, 'span', 'sy-buttons'), act = (label, then) => {
             const b = el(buttons, 'button', 'btn btn-outline btn-sm', label);
             b.type = 'button';
             b.setAttribute('aria-label', `${label}: ${row.label}`);
-            b.addEventListener('click', () => run(row.name, `sound ${row.sound} ${what}`));
+            b.addEventListener('click', then);
             return b;
         };
-        act('Load', 'load');
-        const play = act('Play', 'play'), remove = act('Remove', 'remove');
+        act('Load', () => load(row));
+        const play = act('Play', () => run(row.name, `sound ${row.sound} play`)), remove = act('Remove', () => run(row.name, `sound ${row.sound} remove`));
         return () => {
             const s = device.model.sounds?.[row.slot], mine = job?.name === row.name;
             length.textContent = mine ? job.says : sysCore.soundText(s);
@@ -274,7 +283,8 @@ function connection() {
 /**
  * @param io.sendFrame(frame), io.status(text, 'ok' | 'error'), io.connected(), io.transport()
  * @param io.busy()             a file goes to the device: nothing else meanwhile
- * @param io.run(line, print)   runs a line of the CLI
+ * @param io.run(line, print, file)   runs a line of the CLI
+ * @param io.chooseSound()      the user chooses an audio file
  */
 function init(io) {
     api = io;

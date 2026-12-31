@@ -371,6 +371,7 @@ The status light answers (ESP32-S3):
 | clicks or gaps | load of the cores near 100 %? Switch off or remove effects. The largest ones are shown by `graph` |
 | the device restarts by itself | `sys.last_reset` in `sys` says why. After a crash, `crash` shows the record; keep it with the `firmware.elf` of that build, which turns the addresses into lines of the source |
 | "The device does not answer" | the connection is there, but nothing comes back. After 15 seconds the app gives it up. Pull the USB cable out and in, or restart the device |
+| the browser still shows the old app after an update | reload the page once. Firmware up to 2026-12-31 told the browser to keep it for 7 days |
 | settings gone after a restart | press **SAVE** |
 | no sound after a file was interrupted | connect again, the app switches the outputs back on. If it was closed meanwhile, switch off **Mute** in Post Gain and Sub Gain |
 
@@ -726,5 +727,6 @@ Ví dụ: `set sys enc_click1=at1 enc_hold=tone`. Việc nào firmware không l�
 | tiếng lách tách hoặc bị ngắt | tải của nhân có gần 100 % không? Tắt hoặc bỏ bớt hiệu ứng, lệnh `graph` cho biết khối nào nặng nhất |
 | thiết bị tự khởi động lại | `sys.last_reset` trong lệnh `sys` cho biết vì sao. Nếu là crash thì lệnh `crash` hiện bản ghi; hãy giữ nó cùng file `firmware.elf` của đúng bản build đó để đổi các địa chỉ ra dòng code |
 | "The device does not answer" | cổng vẫn mở nhưng thiết bị không trả lời. Sau 15 giây app sẽ bỏ kết nối. Rút cáp USB rồi cắm lại, hoặc khởi động lại thiết bị |
+| nạp firmware mới mà trình duyệt vẫn hiện app cũ | tải lại trang một lần. Firmware đến ngày 2026-12-31 bảo trình duyệt giữ trang trong 7 ngày |
 | mất thông số sau khi khởi động lại | bấm **SAVE** |
 | mất tiếng sau khi việc áp dụng file bị ngắt giữa chừng | kết nối lại, app sẽ bật ngõ ra trở lại. Nếu lúc đó app đã bị đóng thì tắt **Mute** trong Post Gain và Sub Gain |
