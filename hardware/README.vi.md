@@ -19,7 +19,7 @@ Kênh sub dùng PCM5102A ở cả hai bản. ES9018K2M chạy bằng giá trị 
 |---|---|
 | Pin | Li-ion 2S hoặc 3S, cầu chì 15 A, chống cắm ngược cực, INA226 với shunt 5 mOhm |
 | Sạc | IP2326 có cổng USB-C riêng, khoảng 1.2 A |
-| Nguồn | HT7178 tăng áp lên 19.3 V cho amp, buck 5 V và 3.3 V, ổn áp riêng cho DAC và module |
+| Nguồn | HT7178 tăng áp lên 19.3 V cho amp, buck 5 V, sau nó là các ổn áp AP2112K-3.3: một con chỉ cho ESP32 (`3V3_ESP`), một con cho màn hình, encoder, ADC và mạch đo pin (`3V3`), DAC và module có ổn áp riêng |
 | Mạch chốt nguồn | nút ở J101, GPIO 38 và 39 như trong firmware |
 | Điều khiển | ESP32-S3-WROOM-1-N16R8 có USB-C |
 | Bluetooth | SJR-BTM395 (QCC3095) có USB-C, ăng-ten qua đầu IPEX |
@@ -91,7 +91,7 @@ Tất cả mới là tính toán, chưa đo.
 
 ## Cấp nguồn lần đầu
 
-1. Chưa cắm pin và loa: cấp 5 V vào J3. Đo V3IN, 3V3, 3V3A rồi nạp firmware.
+1. Chưa cắm pin và loa: cấp 5 V vào J3. Đo V3IN, 3V3 (TP102), 3V3A và 3V3_ESP (đo tại C401, đường này không có điểm đo riêng) rồi nạp firmware.
 2. Nguồn phòng lab giới hạn 0.5 A vào J1, 7.4 V. Giữ nút nguồn; đo 5 V (TP101), rồi PVCC (TP104): 19.3 V, không bao giờ được quá 20 V.
 3. Thử tải bậc ở PVCC, 0.5 A lên 2 A, xem bằng oscilloscope: mạch bù của boost mới chỉ là tính toán.
 4. Dùng trở tải 8 ohm thay loa, mở nhỏ, xem có nhiễu hay điện áp DC không. Bật tắt vài lần, xem ngõ ra có bị bụp không.
@@ -109,4 +109,4 @@ Tất cả mới là tính toán, chưa đo.
 
 ## File cho nhà sản xuất
 
-`gerber/<phiên bản>/` file Gerber và khoan, `<phiên bản>-bom.csv` linh kiện, `<phiên bản>-position.csv` vị trí, `<phiên bản>.pdf` sơ đồ, `<phiên bản>-assembly.pdf` vị trí từng linh kiện. Đặt mạch: 4 lớp, 1.6 mm, đồng ngoài 1 oz (2 oz tốt hơn cho phần công suất), lỗ nhỏ nhất 0.2 mm, dây nhỏ nhất 0.15 mm. Ở những chỗ quá chật, khoảng 50 linh kiện nhỏ không có tên in trên mạch: tra chúng trong bản vẽ lắp ráp. Tụ không ghi gì thêm: X7R, từ 25 V. BTM395 phải được sấy trước khi hàn, xem datasheet của nó.
+`gerber/<phiên bản>/` file Gerber và khoan, `<phiên bản>-bom.csv` linh kiện, `<phiên bản>-position.csv` vị trí theo KiCad, `<phiên bản>-cpl.csv` vị trí cho bên lắp ráp (chỉ gồm linh kiện có gắn, cùng gốc tọa độ với file Gerber), `<phiên bản>.pdf` sơ đồ, `<phiên bản>-assembly.pdf` vị trí từng linh kiện. Đặt mạch: 4 lớp, 1.6 mm, đồng ngoài 1 oz (2 oz tốt hơn cho phần công suất), lỗ nhỏ nhất 0.3 mm, dây nhỏ nhất 0.15 mm. Ở những chỗ quá chật, 50 đến 60 linh kiện nhỏ không có tên in trên mạch: tra chúng trong bản vẽ lắp ráp. Góc xoay trong file CPL là góc của KiCad. Có bên lắp ráp tính góc khác với một số loại vỏ: kiểm tra chân 1 của từng IC, diode, transistor và LED trong bản xem trước của họ. Tụ không ghi gì thêm: X7R, từ 25 V. BTM395 phải được sấy trước khi hàn, xem datasheet của nó.

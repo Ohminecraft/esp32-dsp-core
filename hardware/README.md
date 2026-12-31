@@ -19,7 +19,7 @@ The sub channel has a PCM5102A in both. The ES9018K2M runs on its values after r
 |---|---|
 | Battery | 2S or 3S Li-ion, 15 A fuse, reverse polarity protection, INA226 with 5 mOhm |
 | Charger | IP2326 with its own USB-C, about 1.2 A |
-| Supplies | HT7178 boost to 19.3 V for the amplifiers, 5 V and 3.3 V bucks, separate regulators for DAC and module |
+| Supplies | HT7178 boost to 19.3 V for the amplifiers, 5 V buck, AP2112K-3.3 regulators behind it: one for the ESP32 alone (`3V3_ESP`), one for display, encoder, ADC and battery monitor (`3V3`), separate ones for DAC and module |
 | Power latch | button on J101, GPIO 38 and 39 as in the firmware |
 | Control | ESP32-S3-WROOM-1-N16R8 with USB-C |
 | Bluetooth | SJR-BTM395 (QCC3095) with USB-C, antenna on an IPEX connector |
@@ -91,7 +91,7 @@ All of this is calculated, not measured.
 
 ## Bringing it up
 
-1. Without battery and speakers: 5 V on J3. Check V3IN, 3V3, 3V3A, then flash the firmware.
+1. Without battery and speakers: 5 V on J3. Check V3IN, 3V3 (TP102), 3V3A and 3V3_ESP (at C401, it has no test point), then flash the firmware.
 2. Laboratory supply with a current limit of 0.5 A at J1, 7.4 V. Hold the power button; check 5 V (TP101), then PVCC (TP104): 19.3 V, never above 20 V.
 3. Load step at PVCC, 0.5 A to 2 A, with an oscilloscope: the compensation of the boost converter is only calculated.
 4. Load resistors of 8 ohm instead of speakers, low level, look for noise and DC. Switch it on and off a few times and look for a pop at the outputs.
@@ -109,4 +109,4 @@ All of this is calculated, not measured.
 
 ## Files for the manufacturer
 
-`gerber/<version>/` Gerber and drill files, `<version>-bom.csv` parts, `<version>-position.csv` positions, `<version>.pdf` schematic, `<version>-assembly.pdf` where each part goes. Order: 4 layers, 1.6 mm, copper 1 oz outside (2 oz helps the power part), smallest hole 0.2 mm, smallest track 0.15 mm. Where the parts stand close together, about 50 small ones have no name on the board: look them up in the assembly drawing. Capacitors without a mark: X7R, 25 V or more. The BTM395 has to be dried before soldering, see its data sheet.
+`gerber/<version>/` Gerber and drill files, `<version>-bom.csv` parts, `<version>-position.csv` positions as KiCad writes them, `<version>-cpl.csv` the same for an assembler (only parts that are fitted, same origin as the Gerber files), `<version>.pdf` schematic, `<version>-assembly.pdf` where each part goes. Order: 4 layers, 1.6 mm, copper 1 oz outside (2 oz helps the power part), smallest hole 0.3 mm, smallest track 0.15 mm. Where the parts stand close together, 50 to 60 small ones have no name on the board: look them up in the assembly drawing. The angles in the CPL file are those of KiCad. Some assemblers count them differently for some packages: check pin 1 of every IC, diode, transistor and the LED in their preview. Capacitors without a mark: X7R, 25 V or more. The BTM395 has to be dried before soldering, see its data sheet.
