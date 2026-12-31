@@ -3,10 +3,12 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <vector>
 #include <Arduino.h>
 #include "config.h"
 #include "pin_config.h"
+#include "control/quiet_pins.h"
 #include "control/sys_cmd.h"
 #include "control/system_control.h"
 #include "control/uart_protocol.h"
@@ -22,13 +24,18 @@ static void check(bool ok, const char* name) { printf("%s  system: %s\n", ok ? "
 
 // ── Fakes ───────────────────────────────────────────────────────────────────
 uint32_t g_ms = 0;
-static int g_pin = -1;
+static int g_pin = -1, g_mutePin = -1;              // the level of the mute output; what the firmware set, which counts while it is not held
+static std::set<int> g_held;
+static std::vector<uint8_t> g_ready;                // CMD_INSTALL_READY
+static int g_readyCount = 0;
 static std::vector<uint8_t> g_blob, g_power;        // NVS "sys"/"cfg" and "sys"/"power"
 static std::vector<uint8_t>& stored(const char* key) { return strcmp(key, "cfg") ? g_power : g_blob; }
 static std::map<int, float> g_report;
 HardwareSerial Serial, Serial0;
 void pinMode(uint8_t, uint8_t) {}
-void digitalWrite(uint8_t pin, uint8_t level) { if (pin == MUTE_PIN) g_pin = level; }
+void digitalWrite(uint8_t pin, uint8_t level) { if (pin != MUTE_PIN) return; g_mutePin = level; if (!g_held.count(pin)) g_pin = level; }
+esp_err_t gpio_hold_en(gpio_num_t pin) { g_held.insert(pin); return ESP_OK; }
+esp_err_t gpio_hold_dis(gpio_num_t pin) { g_held.erase(pin); if (pin == MUTE_PIN) g_pin = g_mutePin; return ESP_OK; }
 void logPrintf(Print*, const char*, ...) {}
 esp_err_t nvs_open(const char*, nvs_open_mode_t mode, nvs_handle_t* h) { *h = 1; return mode == NVS_READONLY && g_blob.empty() && g_power.empty() ? ESP_ERR_NVS_NOT_FOUND : ESP_OK; }
 esp_err_t nvs_get_blob(nvs_handle_t, const char* key, void* out, size_t* len) {
@@ -41,7 +48,9 @@ esp_err_t nvs_set_blob(nvs_handle_t, const char* key, const void* d, size_t n) {
 esp_err_t nvs_erase_key(nvs_handle_t, const char* key) { stored(key).clear(); return ESP_OK; }
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void nvs_close(nvs_handle_t) {}
-void UartProtocol::sendFrame(uint8_t, uint8_t, const uint8_t* d, uint16_t) { float v; memcpy(&v, d + 1, 4); g_report[d[0]] = v; }
+void UartProtocol::sendFrame(uint8_t cmd, uint8_t, const uint8_t* d, uint16_t n) {
+    if (cmd == CMD_INSTALL_READY) { g_ready.assign(d, d + n); g_readyCount++; return; }
+    float v; memcpy(&v, d + 1, 4); g_report[d[0]] = v; }
 bool SettingsManager::getWifiEnabled() { return false; }
 void SettingsManager::setWifiEnabled(bool) {}
 
@@ -232,6 +241,26 @@ int main() {
       check(during && !s.holding(), "digital silence lasts as long as the hold"); }
     { Playing s; s.set(SYS_KEY_MUTE_SOURCE, 0); restart(s, true); check(!s.holding(), "mute_source off: no digital silence"); g_blob.clear(); }
     { Playing s; restart(s, true); s.shutdownMute(); check(mutedFor(s, 10000) == 10000, "shutdown stays muted"); }
+
+    for (float source : { 0.0f, 1.0f, 2.0f }) {      // an app is about to restart the chip into its bootloader, which drives no pins
+        Playing s; s.set(SYS_KEY_MUTE_SOURCE, source); const float loud[2] = { 0.5f, 0.5f };
+        auto pass = [&](uint32_t ms, bool drained) { while (ms--) { g_ms++; s.feedLevel(loud, 2); s.updateMute(); s.serviceInstall(drained, uart); } };
+        const std::set<int> pins = { MUTE_PIN, I2S_IN_OUT_DATA_OUT_PIN, I2S_SUB_DATA_OUT_PIN };
+        g_ready.clear(); g_readyCount = 0; pass(5, true);
+        const bool before = !s.holding() && !muted() && g_held.empty() && !g_readyCount;
+        s.prepareInstall(); pass(60, false);
+        check(before && s.holding() && !muted() && g_held.empty() && !g_readyCount, "firmware update: the output fades out before the pin mutes");
+        pass(1, true);
+        check(muted() && g_held == pins && g_readyCount == 1 && std::set<int>(g_ready.begin(), g_ready.end()) == pins, "firmware update: then mute and data lines are held, and the app knows which");
+        pass(8000, true); s.prepareInstall(); pass(9000, true);
+        check(muted() && g_held == pins && s.holding() && g_readyCount == 2, "firmware update: asked again, answered again, and the time starts anew");
+        pass(1100, true);
+        check(g_held.empty() && !muted() && !s.holding() && g_readyCount == 2, "firmware update: the chip was not restarted, so the music goes on");
+        g_blob.clear();
+    }
+    {   Playing s; s.prepareInstall(); s.serviceInstall(true, uart);        // the new firmware starts with the pins still held
+        SystemControl next; next.muteEarly(); const bool still = muted() && g_held.size() == 3; QuietPins::hold(false);
+        check(still && muted() && g_held.empty(), "firmware update: the new one takes over without a gap"); }
 
     { Playing s; const float nan = NAN;
       check(!s.set(SYS_KEY_RATE_MUTE_MS, 99) && !s.set(SYS_KEY_RATE_MUTE_MS, 60001) && !s.set(SYS_KEY_RATE_MUTE_MS, nan)

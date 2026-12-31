@@ -426,7 +426,9 @@ static void firmware() {
     int n = 0; for (const Frame& f : send(CMD_GET_ALL_STATE)) n += f.cmd == CMD_FIRMWARE_REPORT && f.data == want;
     check(n == 1, "firmware: part of a state dump", n);
     const uint8_t* raw = (const uint8_t*)&FirmwareInfo::own;
-    check(!memcmp(raw, "DSPCORE", 8) && raw[8] == 64 && raw[10] == FirmwareInfo::DATA_FORMAT && !strcmp((const char*)raw + 16, FIRMWARE_VERSION) && !strcmp((const char*)raw + 32, "unknown"), "firmware: the record as the app reads it from the flash");
+    check(!memcmp(raw, "DSPCORE", 8) && raw[8] == 68 && raw[10] == FirmwareInfo::DATA_FORMAT && (raw[64] & FirmwareInfo::FREES_PINS) && !strcmp((const char*)raw + 16, FIRMWARE_VERSION) && !strcmp((const char*)raw + 32, "unknown"), "firmware: the record as the app reads it from the flash");
+    const bool before = g_system.installing();
+    check(send(CMD_INSTALL).empty() && !before && g_system.installing(), "firmware: about to be replaced, the answer comes once the output is silent");
 }
 
 int main() {

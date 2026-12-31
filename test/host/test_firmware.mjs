@@ -4,9 +4,10 @@
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { firmwareCore } from '../../dsp-control-app/js/firmware-core.js';
 const require = createRequire(import.meta.url), at = '../../dsp-control-app/firmware/';
-const image = require(at + 'image.js'), releases = require(at + 'releases.js'), { WebPort } = require(at + 'port.js'), { create } = require(at + 'index.js');
+const image = require(at + 'image.js'), releases = require(at + 'releases.js'), { WebPort } = require(at + 'port.js'), { create } = require(at + 'index.js'), { quiet } = require(at + 'quiet.js');
 
 let fails = 0;
 const check = (ok, name, more) => { console.log(`${ok ? 'PASS' : 'FAIL'}  firmware: ${name}`); if (!ok) { fails++; if (more !== undefined) console.log('      ' + JSON.stringify(more)); } };
@@ -22,7 +23,7 @@ function table(list) {
     list.forEach(([name, type, sub, offset, size], i) => { const o = i * 32; b.fill(0, o, o + 32); b.writeUInt16LE(0x50AA, o); b[o + 2] = type; b[o + 3] = sub; b.writeUInt32LE(offset, o + 4); b.writeUInt32LE(size, o + 8); b.write(name, o + 12); });
     return b;
 }
-/** The file as scripts/merge_firmware.py makes it. info null: firmware that does not say what it is */
+/** The file as scripts/merge_firmware.py makes it. info null: firmware that does not say what it is; frees: it takes the hold off its pins */
 function file({ chip = S3, parts = TABLE, info = {}, size = 20000 } = {}) {
     const b = Buffer.alloc(0x10000 + size, 0xFF), head = (o) => { b.fill(0x11, o, o + 24); b[o] = 0xE9; b[o + 3] = chip.flash << 4; b.writeUInt16LE(chip.id, o + 12); };
     head(chip.boot); b.fill(0x22, chip.boot + 24, chip.boot + 5000);
@@ -30,18 +31,20 @@ function file({ chip = S3, parts = TABLE, info = {}, size = 20000 } = {}) {
     b.fill(0x33, 0xE000, 0xE020);
     b.fill(info?.fill ?? 0x44, 0x10000); head(0x10000);
     if (info) {
-        const o = 0x10120, { dataFormat = 1, build = 68, version = '2.0', variant = 'esp32s3_full' } = info;
+        const o = 0x10120, { dataFormat = 1, build = 68, version = '2.0', variant = 'esp32s3_full', frees } = info;
         b.fill(0, o, o + 64); b.write('DSPCORE', o); b.writeUInt16LE(64, o + 8); b.writeUInt16LE(dataFormat, o + 10); b.writeUInt32LE(build, o + 12); b.write(version, o + 16); b.write(variant, o + 32);
+        if (frees !== undefined) { b.writeUInt16LE(68, o + 8); b.writeUInt32LE(frees ? 1 : 0, o + 64); }
     }
     return b;
 }
 {
     const p = image.readInstall(file());
-    check(p.chip === 'ESP32-S3' && p.flash === 16 << 20 && same(p.info, { dataFormat: 1, build: 68, version: '2.0', variant: 'esp32s3_full' }), 'a file for the S3', [p.chip, p.flash, p.info]);
+    check(p.chip === 'ESP32-S3' && p.flash === 16 << 20 && same(p.info, { dataFormat: 1, build: 68, version: '2.0', variant: 'esp32s3_full', freesPins: false }), 'a file for the S3', [p.chip, p.flash, p.info]);
     check(p.parts.map(x => `${x.name} ${x.address.toString(16)} ${x.data.length}`).join() === 'bootloader 0 8192,partition table 8000 4096,boot data e000 4096,firmware 10000 20000', 'its parts, without the empty space between them', p.parts.map(x => [x.name, x.address, x.data.length]));
     check(!p.parts.some(x => x.address < 0xE000 && x.address + x.data.length > 0x9000), 'and never the stored settings');
     const c = image.readInstall(file({ chip: CLASSIC, info: { variant: 'esp32_full' } }));
     check(c.chip === 'ESP32' && c.parts[0].address === 0x1000 && c.flash === 4 << 20, 'a file for the ESP32: its bootloader is at another place', [c.chip, c.parts[0].address]);
+    check(image.readInstall(file({ info: { frees: true } })).info.freesPins && !image.readInstall(file({ info: { frees: false } })).info.freesPins, 'firmware that takes the hold off its pins says so');
     const older = image.readInstall(file({ info: null })); check(older.info === null && older.parts.length === 4, 'firmware that does not say what it is');
     const wrong = file(); wrong[0x10000 + 12] = 0;
     const bad = [Buffer.alloc(100), Buffer.alloc(0x20000, 0xFF), file().subarray(0x10000), wrong, file({ size: 1024 * K + 1 })];
@@ -121,7 +124,7 @@ class FakePort extends EventEmitter {
     static list = async () => [FakePort.ids];
     constructor(o) { super(); Object.assign(this, { o, isOpen: false, said: [], lines: [] }); FakePort.all.push(this); }
     open(cb) { if (FakePort.refuses) return cb(new Error(FakePort.refuses)); this.isOpen = true; cb(null); }
-    write(b, cb) { this.said.push(...b); cb(null); }
+    write(b, cb) { this.said.push(...b); if (FakePort.stuck) return; cb(null); FakePort.device?.(this, [...b]); }
     set(l, cb) { this.lines.push(`${+l.dtr}${+l.rts}`); cb(null); }
     update({ baudRate }, cb) { this.baud = baudRate; cb(null); }
     close(cb) { this.isOpen = false; this.emit('close'); cb?.(null); }
@@ -138,6 +141,23 @@ class FakePort extends EventEmitter {
     FakePort.refuses = 'Opening COM7: Access denied'; check(/in use by another program/.test(await error(() => new WebPort(FakePort, 'COM7').open({ baudRate: 1 }))), 'in use'); FakePort.refuses = '';
 }
 
+// ─── Silence before the chip restarts ────────────────────────────────────────
+
+const frame = (cmd, module, data) => { const b = [cmd, module, data.length, 0, ...data]; return Buffer.from([0xAA, 0x55, ...b, b.reduce((x, y) => x ^ y, 0)]); };
+const ASK = [...frame(0x6E, 0xF0, [])], ready = (...pins) => frame(0x6F, 0xF0, pins);
+{
+    const header = readFileSync(new URL('../../src/control/sys_cmd.h', import.meta.url), 'utf8');
+    check(/CMD_INSTALL +0x6E/.test(header) && /CMD_INSTALL_READY +0x6F/.test(header), 'the commands are those of the firmware');
+    const ask = async (device, ms = 60) => { FakePort.device = device; const t = Date.now(), r = await quiet(FakePort, 'COM7', FakePort.ids, ms); FakePort.device = null; return [r, Date.now() - t, FakePort.all.at(-1)]; };
+    const [pins, , port] = await ask((p) => { const b = Buffer.concat([Buffer.from([0xAA, 1, 2, 0x55]), frame(0x42, 1, [0xAA, 0x55, 0x6F]), ready(8, 5, 15)]); p.emit('data', b.subarray(0, 14)); setTimeout(() => p.emit('data', b.subarray(14)), 5); }, 2000);
+    check(same(pins, [8, 5, 15]) && same(port.said, ASK) && !port.isOpen, 'asked, answered in two pieces between other things, port closed again', [pins, port.said]);
+    const [none, ms] = await ask(null); check(none === null && ms >= 50 && ms < 500, 'no answer: it does not wait for long', [none, ms]);
+    const broken = ready(8, 5, 15); broken[7] ^= 1; check((await ask((p) => p.emit('data', broken)))[0] === null, 'a damaged answer is none');
+    check((await ask((p) => p.emit('data', frame(0xFF, 0xF0, [1]))))[0] === null, 'nor is an error of older firmware');
+    FakePort.stuck = true; check((await ask(null))[0] === null, 'a device that reads nothing'); FakePort.stuck = false;
+    FakePort.refuses = 'x'; check((await ask(null))[0] === null, 'a port that does not open: the bootloader says so'); FakePort.refuses = '';
+}
+
 // ─── The whole way ───────────────────────────────────────────────────────────
 
 /** A chip with a flash. The bootloader of the chip and esptool-js are played: that part was tried on emulated chips. */
@@ -146,7 +166,7 @@ function chip({ name = 'ESP32-S3', flash = Buffer.alloc(2 << 20, 0xFF), size = '
     class ESPLoader {
         constructor() { this.chip = null; }
         async detectChip() { this.chip = { CHIP_NAME: name, getChipRevision: async () => { c.revisions++; } }; }
-        async main() { if (c.dead) throw new Error('Failed to connect'); await this.detectChip(); await this.chip.getChipRevision?.(this); }
+        async main() { c.log.push(FakePort.all.some(p => p.isOpen) ? 'port still open' : 'boot'); if (c.dead) throw new Error('Failed to connect'); await this.detectChip(); await this.chip.getChipRevision?.(this); }
         async detectFlashSize() { return size; }
         async readFlash(o, n) { return new Uint8Array(c.flash.subarray(o, o + n)); }
         async flashMd5sum(o, n) { return createHash('md5').update(c.flash.subarray(o, o + n)).digest('hex'); }
@@ -155,7 +175,7 @@ function chip({ name = 'ESP32-S3', flash = Buffer.alloc(2 << 20, 0xFF), size = '
             if (c.breaks) throw new Error('timeout');
             c.log.push(`write ${address.toString(16)}`); Buffer.from(data).copy(c.flash, address); reportProgress(0, data.length / 2, data.length); reportProgress(0, data.length, data.length); c.kept = flashSize;
         }
-        async writeReg(a, v) { c.log.push(`reg ${a.toString(16)}=${v}`); }
+        async writeReg(a, v, mask) { c.log.push(`reg ${a.toString(16)}=${v} ${(mask >>> 0).toString(16)}`); }
         async after(m) { if (m === 'hard_reset') c.resets++; }
     }
     class Transport { async disconnect() { c.closed = (c.closed ?? 0) + 1; } }
@@ -171,7 +191,7 @@ function flashed(o) {
 }
 function setup(c, more) {
     const s = { steps: [], released: 0, web: github(more) };
-    s.fw = create({ fetch: s.web.fetch, serial: () => FakePort, load: c.load, release: async () => { s.released++; }, progress: (p) => s.steps.push(p) });
+    s.fw = create({ fetch: s.web.fetch, serial: () => FakePort, load: c.load, release: async () => { s.released++; }, progress: (p) => s.steps.push(p), quietMs: 20 });
     s.names = () => [...new Set(s.steps.map(p => p.step))].join();
     s.install = (o) => s.fw.install({ port: 'COM7', tag: 'v2.0', variant: 'esp32s3_full', ...o });
     return s;
@@ -213,6 +233,23 @@ const holds = (f, b = bytes) => image.readInstall(b).parts.every(p => f.subarray
     check(e?.bootButton && /COM7 does not answer/.test(e.message) && !s.fw.busy(), 'a chip that does not answer: with its BOOT button it may', e?.message);
     c.dead = false; c.breaks = true; check(await error(() => s.install({ erase: true })) === 'timeout' && c.resets === 1 && !s.fw.busy() && !s.fw.writing(), 'it breaks off: the port is free again');
     c.breaks = false; check((await s.install({ erase: true })).written.length === 4 && holds(c.flash), 'and it can be done once more');
+}
+{
+    // Pins that the old firmware left held: the new one takes the hold off, or the app does it for one that does not know of it
+    const frees = file({ info: { frees: true } }), run = async (o, b, pins = [8, 5, 15], dies) => {
+        const c = chip({ flash: flashed({ info: { build: 60, fill: 0x77 } }), ...o }), s = setup(c, b && ((u) => /\.bin$/.test(u) ? { body: b } : /latest|per_page/.test(u) ? { json: /latest/.test(u) ? rel('v2.0', 'Release v2.0 (build 70)', 31, [asset('esp32s3_full_install.bin', b), asset('esp32_full_install.bin', b)]) : [] } : null));
+        FakePort.device = (p, m) => { if (same(m, ASK)) { c.log.push('quiet'); p.emit('data', ready(...pins)); } };
+        if (dies) { c.breaks = true; await error(() => s.install({ erase: false })); c.breaks = false; FakePort.device = null; c.log.length = 0; }
+        const r = await (o?.look ? s.fw.look('COM7') : s.install({ erase: false, variant: o?.name === 'ESP32' ? 'esp32_full' : 'esp32s3_full' }));
+        FakePort.device = null;
+        return { log: c.log, regs: c.log.filter(x => /^reg 600080d/.test(x)), r };
+    };
+    const a = await run({}, frees); check(a.log[0] === 'quiet' && a.log[1] === 'boot' && a.r.written.join() === 'firmware' && !a.regs.length, 'silent before the chip restarts, and the new firmware takes the hold off', a.log);
+    const b = await run({}); check(b.regs.join() === 'reg 600080d8=0 8120' && b.log.indexOf(b.regs[0]) > b.log.findIndex(x => /write/.test(x)), 'older firmware would stay silent for ever: the app takes it off', b.log);
+    check((await run({}, undefined, [21, 38, 48])).regs.join() === 'reg 600080d8=0 200000,reg 600080dc=0 8020000', 'pins from 22 on have another register');
+    const l = await run({ look: true }); check(l.log[0] === 'quiet' && !l.regs.length, 'a look: the same firmware starts again', l.log);
+    check((await run({}, undefined, undefined, true)).regs.join() === 'reg 600080d8=0 8120', 'also if it is written only at the second try, when nobody answers');
+    const e = await run({ name: 'ESP32', size: '4MB', flash: flashed({ chip: CLASSIC, info: { build: 60, fill: 0x77 } }) }, file({ chip: CLASSIC })); check(e.log[0] === 'quiet' && !e.log.some(x => /^reg/.test(x)), 'the classic ESP32 loses every hold with its reset', e.log);
 }
 {
     const c = chip({ flash: flashed() }), s = setup(c, (u) => /\.bin$/.test(u) ? { hangs: true } : null), before = Buffer.from(c.flash), job = error(() => s.install({ erase: false }));

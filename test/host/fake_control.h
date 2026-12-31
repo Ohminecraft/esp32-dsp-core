@@ -45,6 +45,9 @@ void SystemControl::report(UartProtocol& u) {
     for (auto& s : g_sys) if (g_hasSystem) { uint8_t p[5] = { s.first }; memcpy(p + 1, &s.second, 4); u.sendFrame(0x5A, MODULE_ID_SYSTEM, p, 5); }
 }
 bool SystemControl::set(uint8_t key, float v) { g_sys[key] = v; return true; }
+#if __has_include("control/quiet_pins.h")
+void SystemControl::prepareInstall() { _installing = true; }
+#endif
 #if __has_include("control/panel.h")
 static float g_step = 1, g_low = -16, g_high = 16;           // of the knob, and the range of the tone
 float SystemControl::toneMin(uint8_t) const { return g_low; }

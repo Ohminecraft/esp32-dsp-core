@@ -260,6 +260,9 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_FIRMWARE_GET:
             FirmwareInfo::report(*_uart);
             break;
+        case CMD_INSTALL:                           // answered by SystemControl::serviceInstall()
+            g_system.prepareInstall();
+            break;
 
         // ── Sounds for switching on and off (`sound` in the CLI of the app) ──
         case CMD_SOUND:

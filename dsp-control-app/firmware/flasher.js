@@ -9,6 +9,7 @@ const image = require('./image');
 
 const BAUD = 460800;                                    // of a USB-UART chip; the USB port of the S3 itself has no baud rate
 const S3_BOOT_MODE = 0x6000812C;                        // RTC_CNTL_OPTION1_REG, bit 0: stay in the bootloader after the next reset
+const S3_HOLD = [0x600080D8, 0x600080DC];              // RTC_CNTL_PAD_HOLD_REG: GPIO 0 to 21, RTC_CNTL_DIG_PAD_HOLD_REG: from 22 on, bit 1 is GPIO 22
 const MB = 1 << 20;
 
 const tidy = (e) => String(e?.message ?? e);
@@ -75,14 +76,19 @@ class Flasher {
         return todo.map(p => p.name);
     }
 
-    /** restart: start the firmware */
-    async close(restart = true) {
+    /** restart: start the firmware. held: pins that it does not take the hold off itself, see quiet.js */
+    async close(restart = true, held = []) {
         const { loader, transport } = this;
         this.loader = this.transport = null;
         if (!transport) return;
         try {
             if (restart) {
-                if (loader.chip.CHIP_NAME === 'ESP32-S3') await loader.writeReg(S3_BOOT_MODE, 0, 1).catch(() => {});
+                if (loader.chip.CHIP_NAME === 'ESP32-S3') {
+                    await loader.writeReg(S3_BOOT_MODE, 0, 1).catch(() => {});
+                    const bits = [0, 0];
+                    for (const pin of held) pin < 22 ? bits[0] |= 1 << pin : bits[1] |= 1 << pin - 21;
+                    for (const i of [0, 1]) if (bits[i]) await loader.writeReg(S3_HOLD[i], 0, bits[i] >>> 0).catch(() => {});
+                }
                 await loader.after('hard_reset');
             }
         } catch (e) { /* the port went away with the reset */ }

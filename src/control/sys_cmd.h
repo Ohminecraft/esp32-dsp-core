@@ -7,6 +7,9 @@
  *  device -> app  CMD_SYS_REPORT  [key u8][value f32]   also sent inside every GET_ALL_STATE dump
  *  app -> device  CMD_SYS_TEXT_SET     [SysText u8][1..48 bytes UTF-8]   ACK and reports as for CMD_SYS_SET
  *  device -> app  CMD_SYS_TEXT_REPORT  [SysText u8][text]                with the others, if the device has the setting
+ *
+ *  app -> device  CMD_INSTALL        no payload    the app is about to restart the chip into its bootloader: fades out, mutes and holds the pins in quiet_pins.h
+ *  device -> app  CMD_INSTALL_READY  [GPIO u8]...  silent, these pins are held. Not restarted within 10 s: the music goes on
  */
 #ifndef SYS_CMD_H
 #define SYS_CMD_H
@@ -24,6 +27,8 @@
 #endif
 #define CMD_SYS_TEXT_SET     0x68
 #define CMD_SYS_TEXT_REPORT  0x69
+#define CMD_INSTALL          0x6E
+#define CMD_INSTALL_READY    0x6F
 
 constexpr int8_t SOUND_LEVEL_DB = -45;      // factory level of all sounds and tones of the device (chosen by the user). They go straight to the output, so 0 is as loud as it can get
 

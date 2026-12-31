@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Host tests of the firmware: filters, compander, bass enhancer, DC blocker, loudness, level of the ISF, effect graph (compiler, blocks, switching), presets, commands, CLI, Schematic tab and its files,
 # pipeline, mute logic, I2S clock setup, output fades, the TFT menu and its pages, and the WebSocket connection of the app. Needs g++ with
-# C++20, node for the CLI, the tab and the connection, and the packages of the app (npm install) for the last one; run from anywhere.
+# C++20, node for the CLI, the tab and the connection, the packages of the app (npm install) for the last one, and python with pyserial for
+# the script that runs before an upload; run from anywhere.
 #   test/host/run.sh [seeds]
 #   REF=<commit>            compare with this version instead of firmware v20
 #   ONLY="swap control"     only these tests
@@ -205,6 +206,9 @@ done
 if wanted ws; then
     if command -v node > /dev/null && [ -d "$ROOT/dsp-control-app/node_modules/ws" ]; then start ws node --no-warnings test_ws.mjs
     else echo "SKIP  ws: node or the packages of the app not found"; fi
+fi
+if wanted quiet_upload; then
+    if python -c 'import serial' 2> /dev/null; then start quiet_upload python -B test_quiet_upload.py; else echo "SKIP  quiet_upload: python with pyserial not found"; fi
 fi
 if wanted protocol; then for v in sub nosub; do start protocol_$v same protocol $v "$SEEDS"; done; fi
 if wanted slots; then for v in sub nosub; do start slots_$v slots $v; done; fi

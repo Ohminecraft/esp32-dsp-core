@@ -23,8 +23,9 @@ function parseTable(b) {
 
 /** What a firmware says about itself, b = its first 0x200 bytes at least. null: it is another one, or from before it did */
 function parseInfo(b) {
-    if (b.length < INFO + 64 || text(b, INFO, 8) !== 'DSPCORE') return null;
-    return { dataFormat: u16(b, INFO + 10), build: u32(b, INFO + 12), version: text(b, INFO + 16, 16), variant: text(b, INFO + 32, 32) };
+    if (b.length < INFO + 68 || text(b, INFO, 8) !== 'DSPCORE') return null;
+    return { dataFormat: u16(b, INFO + 10), build: u32(b, INFO + 12), version: text(b, INFO + 16, 16), variant: text(b, INFO + 32, 32),
+             freesPins: u16(b, INFO + 8) >= 68 && (b[INFO + 64] & 1) === 1 };      // see quiet.js
 }
 
 const find = (table, name) => table?.find(p => p.name === name);

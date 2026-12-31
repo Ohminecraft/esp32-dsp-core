@@ -104,6 +104,7 @@ export const CMD = {
     // What this firmware is, MODULE.SYSTEM. See utils/firmware_info.h
     FIRMWARE_GET:    0x6C,     // app -> device: no payload
     FIRMWARE_REPORT: 0x6D,     // device -> app: [data format u16][build u32][version][0][variant]
+    // 0x6E, 0x6F: silent before the chip is restarted for a new firmware, used by firmware/quiet.js
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };

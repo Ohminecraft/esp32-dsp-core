@@ -30,6 +30,7 @@
 #include "control/bt_link.h"
 #include "control/log_stream.h"
 #include "control/system_control.h"
+#include "control/quiet_pins.h"
 #include "control/soft_latch.h"
 #include "control/panel.h"
 #include "control/param/param_controller.h"
@@ -413,6 +414,7 @@ void controlTask(void* param) {
 
     while (true) {
         g_system.updateMute();
+        g_system.serviceInstall(!g_pipelineReady || g_audioIO.outputDrained(), g_uart);
         if (g_system.takeRebootRequest()) {
             LOG_INFO("SYS", "Reboot requested from the CLI");
             g_system.shutdownMute();
@@ -735,6 +737,7 @@ static void mustRun(BaseType_t created, const char* task) {
 void setup() {
     g_system.muteEarly();           // amplifier muted from the first moment
     AudioIO::quietLines();          // before the waiting below: the source may give a clock already
+    QuietPins::hold(false);         // still held if an app has just installed this firmware
     SoftLatch::begin(g_system.readPowerOnMs());             // holds the power on, or goes back to sleep if the device was switched off
     g_system.setStartInfo((uint8_t)esp_reset_reason(), SoftLatch::lastOff());
     g_startupSound = esp_reset_reason() == ESP_RST_POWERON || SoftLatch::lastOff() != SoftLatch::OFF_NONE;      // not after a restart

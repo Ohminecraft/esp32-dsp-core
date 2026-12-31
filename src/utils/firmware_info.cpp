@@ -21,7 +21,7 @@ static_assert(sizeof(FIRMWARE_VERSION) <= sizeof(FirmwareInfo::version) && sizeo
 #define AT_THE_START
 #endif
 
-const FirmwareInfo FirmwareInfo::own AT_THE_START = { "DSPCORE", sizeof(FirmwareInfo), DATA_FORMAT, FIRMWARE_BUILD, FIRMWARE_VERSION, FIRMWARE_VARIANT };
+const FirmwareInfo FirmwareInfo::own AT_THE_START = { "DSPCORE", sizeof(FirmwareInfo), DATA_FORMAT, FIRMWARE_BUILD, FIRMWARE_VERSION, FIRMWARE_VARIANT, FREES_PINS };
 
 void FirmwareInfo::report(UartProtocol& uart) {
     uint8_t p[6 + sizeof(own.version) + sizeof(own.variant)] = {

@@ -17,6 +17,8 @@ static long g_knob = 0;
 static float g_mv[3] = { 1650, 1650, 1650 };
 static bool g_wifi = false;
 void pinMode(uint8_t, uint8_t) {}
+esp_err_t gpio_hold_en(gpio_num_t) { return ESP_OK; }
+esp_err_t gpio_hold_dis(gpio_num_t) { return ESP_OK; }
 void digitalWrite(uint8_t, uint8_t) {}
 int digitalRead(uint8_t pin) { return pin == ENCODER_BTN_PIN && g_pressed ? LOW : HIGH; }
 long RotaryEncoder::getPosition() { return g_knob; }

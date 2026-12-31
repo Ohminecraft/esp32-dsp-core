@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "pin_config.h"
+#include "quiet_pins.h"
 #include "soft_latch.h"
 #include "sys_cmd.h"
 #include "uart_protocol.h"
@@ -18,9 +19,6 @@
 
 #define TAG "SYSTEM"
 
-#ifndef MUTE_PIN
-#define MUTE_PIN -1
-#endif
 #ifndef MUTE_PIN_LOGIC
 #define MUTE_PIN_LOGIC LOW
 #endif
@@ -77,6 +75,7 @@ struct PowerBlob { uint16_t magic, setMask, onMs, offMs, autoOffMin; int8_t soun
 constexpr int8_t  TONE_RANGE_DB = 16, TONE_LIMIT_DB = 24;
 constexpr uint8_t KNOB_STEP[3] = { 20, 10, 10 };    // 0.1 dB: volume, tone, sub
 constexpr uint32_t MUSIC_GAP_MS = 1000;
+constexpr uint32_t INSTALL_MS = 10000;              // so long after CMD_INSTALL the app has restarted the chip, or never will
 constexpr uint8_t  SOURCE_MIX = 2;                  // value + 1 = GRAPH_INPUT_* of what is heard
 }
 
@@ -344,7 +343,7 @@ void SystemControl::holdMute(uint32_t ms) {
 }
 
 bool SystemControl::holding() const {
-    return _hold && effectiveSource() != SRC_OFF;
+    return _installing || (_hold && effectiveSource() != SRC_OFF);
 }
 
 // The new rate is known, so this replaces what is left of the hold for the clock gap, also when it is shorter
@@ -358,6 +357,29 @@ void SystemControl::rateChanged() {
 void SystemControl::shutdownMute() {
     _shutdown = true;
     updateMute();
+}
+
+void SystemControl::prepareInstall() {
+    _installAtMs = millis();
+    _installHeld = false;
+    _installing  = true;
+}
+
+void SystemControl::serviceInstall(bool drained, UartProtocol& uart) {
+    if (!_installing) return;
+    if (millis() - _installAtMs >= INSTALL_MS) {
+        QuietPins::hold(false);
+        _installHeld = _installing = false;
+        LOG_WARN(TAG, "Firmware update: the chip was not restarted, sound on again");
+        return;
+    }
+    if (_installHeld || !drained) return;
+    _installHeld = true;
+    updateMute();
+    QuietPins::hold(true);                          // the data lines are low: only zeros are being sent
+    uint8_t pins[sizeof(QuietPins::LIST) / sizeof(QuietPins::LIST[0])], n = 0;
+    for (const int pin : QuietPins::LIST) if (pin >= 0) pins[n++] = (uint8_t)pin;
+    uart.sendFrame(CMD_INSTALL_READY, MODULE_ID_SYSTEM, pins, n);
 }
 
 void SystemControl::updateMute() {
@@ -375,7 +397,7 @@ void SystemControl::updateMute() {
 
     if (_hold && (int32_t)(millis() - _holdUntilMs) >= 0) _hold = false;
 
-    const bool muted = _shutdown || !_started || (src != SRC_OFF && (!_clock || _hold)) || quiet;
+    const bool muted = _shutdown || _installHeld || !_started || (src != SRC_OFF && (!_clock || _hold)) || quiet;
     const bool changed = (int8_t)muted != _pinMuted;
     if (changed) {
         _pinMuted = muted ? 1 : 0;

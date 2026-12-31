@@ -19,6 +19,8 @@ void SettingsManager::setWifiEnabled(bool on) { g_wifi = on; }
 void digitalWrite(uint8_t, uint8_t) {}
 #endif
 void pinMode(uint8_t, uint8_t) {}
+esp_err_t gpio_hold_en(gpio_num_t) { return ESP_OK; }
+esp_err_t gpio_hold_dis(gpio_num_t) { return ESP_OK; }
 int digitalRead(uint8_t) { return HIGH; }
 long RotaryEncoder::getPosition() { return 0; }
 

@@ -32,6 +32,8 @@ pio run -e esp32s3 -t merged      # build one file for address 0x0: firmware_mer
 - A push to `dev` or `release` builds the twelve release variants and publishes them, see [build.yml](../.github/workflows/build.yml). The app offers them as updates: it compares version and build number.
 - Every firmware carries a record with version, build number and variant at `0x120` of `firmware.bin` ([firmware_info.h](../src/utils/firmware_info.h)). The build number comes from the environment variable `FIRMWARE_BUILD`, which only GitHub sets. A build of your own has 0, and the app offers it only a higher version.
 - Raise `DATA_FORMAT` in `firmware_info.h` only if older presets or settings cannot be used any more. The app then insists on erasing the flash and offers a backup before. The same happens when `nvs` or `nvs2` move in the partition table.
+- Before the app restarts the chip for an installation, the firmware mutes and holds the pins in [quiet_pins.h](../src/control/quiet_pins.h). `setup()` takes the hold off, once it drives them low itself. The record says so (`FREES_PINS`): for firmware without it the app takes the hold off.
+- `-t upload` and `-t erase` ask for the same silence before `esptool` restarts the chip (`scripts/quiet_upload.py`, only for the ESP32-S3). It needs the protocol on the port of the upload (`USE_BUILTIN_SERIAL`), and that has to be the USB port of the chip itself. `Silent, GPIO held: ...` says that it worked; without an answer the upload goes on, and the DAC may play noise. After `-t erase` the pins stay held until this firmware runs again, or until RESET or a loss of power.
 
 ### Switches
 
@@ -198,6 +200,8 @@ pio run -e esp32s3 -t merged      # build một file duy nhất cho địa chỉ
 - Push lên `dev` hoặc `release` sẽ build mười hai bản release và phát hành chúng, xem [build.yml](../.github/workflows/build.yml). App dựa vào phiên bản và số build để báo có bản mới.
 - Firmware nào cũng mang một bản ghi gồm phiên bản, số build và tên biến thể, nằm ở `0x120` của `firmware.bin` ([firmware_info.h](../src/utils/firmware_info.h)). Số build lấy từ biến môi trường `FIRMWARE_BUILD`, chỉ GitHub đặt biến này. Bản tự build có số 0, app chỉ báo khi có phiên bản cao hơn.
 - Chỉ tăng `DATA_FORMAT` trong `firmware_info.h` khi preset hoặc cài đặt cũ không dùng được nữa. Khi đó app bắt buộc xoá flash và cho sao lưu trước. Đổi chỗ `nvs` hoặc `nvs2` trong bảng phân vùng cũng vậy.
+- Trước khi app khởi động lại chip để nạp, firmware tắt tiếng và khoá các chân trong [quiet_pins.h](../src/control/quiet_pins.h). `setup()` mở khoá sau khi đã tự kéo các chân đó xuống thấp. Bản ghi có cờ `FREES_PINS` cho biết điều này: firmware nào không có cờ thì app mở khoá thay.
+- `-t upload` và `-t erase` cũng yêu cầu tắt tiếng như vậy trước khi `esptool` khởi động lại chip (`scripts/quiet_upload.py`, chỉ cho ESP32-S3). Cổng dùng để nạp phải là cổng USB có sẵn của chip và phải chạy protocol (`USE_BUILTIN_SERIAL`). Dòng `Silent, GPIO held: ...` cho biết đã tắt tiếng được; nếu thiết bị không trả lời thì vẫn nạp tiếp, và DAC có thể phát ra nhiễu. Sau `-t erase`, các chân bị khoá cho tới khi firmware này chạy lại, hoặc khi nhấn RESET hay mất nguồn.
 
 Các tuỳ chọn nằm trong [config.h](../include/config.h), chân nằm trong [pin_config.h](../include/pin_config.h). Tác dụng của từng tuỳ chọn: [bảng Switches](#switches).
 

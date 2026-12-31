@@ -45,7 +45,7 @@ public:
     void  gateBluetooth(float* in, size_t frames);          // the input of the Bluetooth module: silent while holdBluetooth()
     void soundPlaying();                // a sound of the device counts for mute and automatic off like music
     bool dualCore() const { return _dualCore; }
-    bool holding() const;               // holdMute() in progress: the output stays digitally silent too, and fades in after it
+    bool holding() const;               // holdMute() or prepareInstall() in progress: the output stays digitally silent too, and fades in after it
 
     // ── mute ───────────────────────────────────────────────────────────────
     void setClock(bool present);        // false while there is no clock or the pipeline is being rebuilt
@@ -53,6 +53,11 @@ public:
     void rateChanged();                 // audio is about to run at a new sample rate: hold for rate_mute_ms
     void shutdownMute();                // muted for good (power off / reboot)
     void updateMute();                  // drive the pin; call often
+
+    // ── firmware update: silent while the chip is in its bootloader (quiet_pins.h) ──
+    void prepareInstall();              // CMD_INSTALL
+    bool installing() const { return _installing; }
+    void serviceInstall(bool drained, UartProtocol& uart);  // control task, call often. drained: the output has faded out
 
     // ── power off by itself ────────────────────────────────────────────────
     uint8_t autoOff();                  // SoftLatch::OffReason once there was no music or no clock for auto_off_min, else 0; call often
@@ -156,6 +161,8 @@ private:
     volatile bool _clock = false;
     volatile bool _started = false;                         // the audio ran at least once
     volatile bool _shutdown = false;
+    volatile bool _installing = false, _installHeld = false;
+    volatile uint32_t _installAtMs = 0;
     uint8_t  _resetReason = 0, _lastOff = 0;
     volatile int32_t _firstClockMs = -1;
     volatile int8_t _pinMuted = -1;                         // -1 = never written

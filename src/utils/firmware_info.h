@@ -23,14 +23,18 @@ struct FirmwareInfo {
      */
     static constexpr uint16_t DATA_FORMAT = 1;
 
+    /** setup() takes the hold off the pins in quiet_pins.h. For firmware without it the app does that after installing, or it would stay silent. */
+    static constexpr uint32_t FREES_PINS = 1;
+
     char     magic[8];          // "DSPCORE"
     uint16_t size;              // of this record: append only
     uint16_t dataFormat;
     uint32_t build;             // number of the run of GitHub Actions, 0 = built elsewhere
     char     version[16];       // FIRMWARE_VERSION
     char     variant[32];       // environment of platformio.ini
+    uint32_t can;               // FREES_PINS
 
     static const FirmwareInfo own;
     static void report(UartProtocol& uart);
 };
-static_assert(sizeof(FirmwareInfo) == 64, "the app reads it from the flash");
+static_assert(sizeof(FirmwareInfo) == 68, "the app reads it from the flash");

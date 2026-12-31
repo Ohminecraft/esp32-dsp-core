@@ -192,6 +192,10 @@ Only in the desktop app, and over USB. **Install firmware** is on the first scre
 
 Some versions cannot be installed over the old one, because the flash is divided in another way or presets are stored in another way. The app finds that out before it changes anything, lists what gets lost and offers **Save a backup**. After the installation it offers to load that backup again.
 
+**Sound meanwhile:** the device fades out, and its mute output and data lines stay low until the new firmware runs. That needs an ESP32-S3 on its own USB port and firmware newer than build 69 on it. An upload with PlatformIO does the same. In all other cases the pins are open for as long as it takes, and the DAC may play noise, also without music: switch the amplifier off before, or put in the [two resistors](./getting-started.md#noise-resistors) that keep it silent.
+
+**Power latch:** on the USB port of the ESP32-S3 the device stays on. With a USB-UART chip, and always on a classic ESP32, the latch lets go: hold the power button down unless the USB cable supplies the board.
+
 If the app says that the chip does not answer: hold **BOOT**, press **RESET**, release **BOOT** and try again.
 
 ### 6. CLI tab
@@ -604,6 +608,10 @@ Chỉ có trong app trên máy tính, và phải dùng cáp USB. Nút **Install 
 5. **Install**. Không rút thiết bị cho đến khi app báo xong. Sau đó app tự kết nối lại.
 
 Có những bản không cài đè lên bản cũ được, vì flash được chia khác đi hoặc preset được lưu theo cách khác. App kiểm tra việc này trước khi thay đổi bất cứ thứ gì, liệt kê những gì sẽ mất và cho bấm **Save a backup**. Nạp xong, app hỏi có đưa bản sao lưu đó trở lại không.
+
+**Âm thanh trong lúc nạp:** thiết bị giảm nhỏ dần rồi giữ ngõ mute và các chân data ở mức thấp cho tới khi firmware mới chạy. Cần ESP32-S3 cắm qua cổng USB có sẵn của nó, và firmware đang chạy phải mới hơn build 69. Nạp bằng PlatformIO cũng vậy. Các trường hợp khác thì những chân này thả nổi trong suốt lúc nạp, DAC có thể phát ra nhiễu dù không mở nhạc: hãy tắt ampli trước, hoặc gắn [hai điện trở](./getting-started.md#dien-tro-chong-re) để DAC luôn im.
+
+**Khoá nguồn:** cắm qua cổng USB có sẵn của ESP32-S3 thì thiết bị vẫn giữ nguồn. Nếu qua chip USB-UART, và với ESP32 thường thì luôn luôn, khoá nguồn sẽ nhả: hãy giữ nút nguồn suốt lúc nạp, trừ khi cáp USB đã cấp nguồn cho board.
 
 Nếu app báo chip không trả lời: giữ **BOOT**, nhấn **RESET**, thả **BOOT** rồi thử lại.
 
