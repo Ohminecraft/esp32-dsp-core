@@ -229,7 +229,7 @@ void SoundPlayer::abort() {
     _cut = _music = _musicTo = 1.0f;
 }
 
-void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate, float* other) {
+void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate, float* sub) {
     if (writing()) {                                // its memory is about to go away
         if (_now >= 0 || _next >= 0 || _playing) { _now = _next = -1; _request = -1; _playing = false; }
         _cut = 1.0f;
@@ -240,7 +240,7 @@ void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate, float* 
     const int request = _request.exchange(-1);
     if (request >= 0) {
         _next    = request & 255;
-        _musicTo = request >= 256 ? 0.0f : _next >= SOUND_SOURCE ? DUCKED : 1.0f;
+        _musicTo = request >= 256 ? 0.0f : _next >= SOUND_SOURCE ? DUCKED : fmaxf(DUCKED, 1.0f - _level[_next]);
     }
     if (_next >= 0 && (_now < 0 || _lead || _cut <= 0.0f)) {
         _now   = _next;
@@ -269,7 +269,7 @@ void IRAM_ATTR SoundPlayer::mix(float* io, size_t frames, uint32_t rate, float* 
         if (_music != 1.0f) {
             io[0] *= _music;
             io[1] *= _music;
-            if (other) { other[2 * i] *= _music; other[2 * i + 1] *= _music; }
+            if (sub) { sub[2 * i] *= _music; sub[2 * i + 1] *= _music; }
         }
         if (_now < 0) continue;
         if (_lead) { _lead--; continue; }

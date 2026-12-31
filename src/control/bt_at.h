@@ -54,8 +54,8 @@ public:
     /** Forward whatever the BT module sent to the app (bounded work per call). Control task only. */
     static void poll(UartProtocol& uart);
 
-    /** Asks for the connected device and plays the sounds for it. Control task, after poll().
-     *  running: the output is not muted and the audio not being restarted. */
+    /** Asks for the connected device, plays the sounds for it and lets its music wait for them. Control task, after poll().
+     *  running: the output is not muted, the audio not being restarted, and the sound for switching on is over. */
     static void watch(SoundPlayer& sounds, bool running);
 
     /** Tell the app the passthrough exists (and at which baud rate). */

@@ -1,11 +1,13 @@
 /**
  * @file sound_player.h
  * @brief The user's own sounds for switching on and off, for a Bluetooth device that connects or disconnects or is waited for, and for
- *        the source that was picked (sys.source): stored in the partition "sounds", played into the input of the DSP. And short tones that the firmware
+ *        the source that was picked (sys.source): stored in the partition "sounds". And short tones that the firmware
  *        makes itself: they say what the encoder changes now.
  *
- * They go through the effects like music, so a crossover and a Limiter hold for them as well. The music goes on under them,
- * 20 dB lower for the source and the tones. Only when switching off it fades out and does not come back.
+ * They are added to the main output, behind all effects (wish of the user, 2026-12-31): volume, preset and graph do not change them, only
+ * their own levels do. No crossover and no Limiter holds for them, so the sub gets none. The music goes on under them, 20 dB lower for the
+ * source, for waiting and the tones, else only so much that both together stay below full scale. When switching off it fades out and does
+ * not come back.
  *
  * Stored: 16-bit PCM at 48 kHz, one or two channels, at most 5 s, 1 MB for each. The app converts the file. The header is written last,
  * so a header that is there means that the sound is complete.
@@ -72,7 +74,7 @@ public:
     void service(bool silent, UartProtocol& uart);       // one step of storing or removing
 
     // ── audio task ──
-    void mix(float* io, size_t frames, uint32_t rate, float* other = nullptr);  // interleaved stereo; other: a second input, whose music fades out with that in io
+    void mix(float* io, size_t frames, uint32_t rate, float* sub = nullptr);    // the main output, interleaved stereo; sub: the block of the sub, where only the music gets lower
 
 private:
     enum State : uint8_t { IDLE, ERASE, WRITE, CHECK };
@@ -114,12 +116,13 @@ private:
 
 extern SoundPlayer g_sounds;
 
-/** Plays a sound for something that happened. A phone that connects may change the sample rate: what the mute and the restart cut off
- *  is played again, from its start, when the output is back. Control task. */
+/** Plays a sound for something that happened, switching on too. A phone that connects may change the sample rate: what the mute and the
+ *  restart cut off is played again, from its start, when the output is back. Control task. */
 class SoundCue {
 public:
     void set(uint8_t slot);                         // replaces one that is still waiting, and SOUND_PAIRING also while it plays
     bool idle() const { return _slot < 0; }
+    bool has(uint8_t slot) const { return _slot == slot; }          // this one waits or plays
     void service(SoundPlayer& sounds, bool running);        // running: the output is not muted and the audio not being restarted
 
 private:

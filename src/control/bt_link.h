@@ -10,6 +10,8 @@
  * An answer without that text means no device; while one was connected, it has to come twice in a row. No answer at all changes
  * nothing. More devices than one count as one.
  *
+ * It also says when the music of the module has to wait, so that the sound for a device that connects is heard before its music.
+ *
  * Knows no UART and no sounds: bt_at.cpp brings all of it together.
  */
 #ifndef BT_LINK_H
@@ -43,6 +45,9 @@ public:
     bool answered();                            // true once: the answer is complete, or none came
     int  takeEvent();                           // +1 connected, -1 disconnected, 0 nothing new
     bool waiting();                             // the module said that no device is there
+    /** Call often. music: the module plays something. true: keep it silent, no device was there, so the sound for this one comes first.
+     *  Not for long: if the module still says after a moment that there is none, the music is let in, until a device has come and gone. */
+    bool holdsMusic(bool music);
 
 private:
     enum State : uint8_t { UNKNOWN, NONE, CONNECTED };
@@ -54,8 +59,8 @@ private:
     uint8_t  _shown = NOT_ASKED;
     uint8_t  _misses = 0;                       // answers without a device in a row
     int8_t   _event = 0;
-    bool     _asking = false, _any = false, _found = false;
-    uint32_t _askedMs = 0, _heardMs = 0, _doneMs = 0;
+    bool     _asking = false, _any = false, _found = false, _letIn = false;
+    uint32_t _askedMs = 0, _heardMs = 0, _doneMs = 0, _noMusicMs = 0;
     char     _line[128] = {};
     size_t   _len = 0;
 };

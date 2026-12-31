@@ -70,7 +70,8 @@ struct SysBlob {
 // Power button, automatic off, sounds. New fields at the end, as in SysBlob. Not in SysBlob: older firmware refuses a longer one with all its settings.
 constexpr bool     HAS_LATCH = POWER_PIN_OUT >= 0 && POWER_PIN_OFF >= 0;
 constexpr uint16_t POWER_MAGIC = 0x5057;
-constexpr uint16_t F_POWER_ON = 1, F_POWER_OFF = 2, F_AUTO_OFF = 4, F_SOUND = 8, F_SOURCE = 128, F_SOURCE_DB = 256, F_PAIRING_DB = 512, F_PAIRING_S = 1024, F_TONE = 2048, F_STEP = 4096;      // F_SOUND << slot; F_TONE, F_STEP: all of them
+constexpr uint16_t F_POWER_ON = 1, F_POWER_OFF = 2, F_AUTO_OFF = 4, F_SOUND = 8, F_SOURCE = 128, F_SOURCE_DB = 256, F_PAIRING_DB = 512, F_PAIRING_S = 1024, F_TONE = 2048, F_STEP = 4096,      // F_SOUND << slot; F_TONE, F_STEP: all of them
+                   F_DIRECT = 8192;     // the levels of the sounds are those at the output. Up to 2026-12-31 the volume and the effects came behind them
 constexpr uint8_t  IDLE_BLOCKS = 16;                // only for the automatic off and musicPlaying(): every 16th block is measured (at most 93 ms apart)
 struct PowerBlob { uint16_t magic, setMask, onMs, offMs, autoOffMin; int8_t soundDb[4]; uint8_t source; int8_t sourceDb, pairingDb; uint16_t pairingS; int8_t toneRange[3][2]; uint8_t knobStep[3]; };
 constexpr int8_t  TONE_RANGE_DB = 16, TONE_LIMIT_DB = 24;
@@ -126,8 +127,8 @@ void SystemControl::loadPower() {
     _powerOnMs  = 1000;
     _powerOffMs = SHUTDOWN_COUNTDOWN_MS;
     _autoOffMin = AUTO_SHUTDOWN_TIMER_MS / 60000;
-    for (volatile int8_t& db : _soundDb) db = -10;
-    _sourceDb = _pairingDb = -10;
+    for (volatile int8_t& db : _soundDb) db = SOUND_LEVEL_DB;
+    _sourceDb = _pairingDb = SOUND_LEVEL_DB;
     _pairingS = 10;
     _source = 0;
     for (int i = 0; i < 3; i++) { _toneRange[i][0] = -TONE_RANGE_DB; _toneRange[i][1] = TONE_RANGE_DB; _knobStep[i] = KNOB_STEP[i]; }
@@ -142,10 +143,11 @@ void SystemControl::loadPower() {
     if (_powerSet & F_POWER_ON)  _powerOnMs  = b.onMs;
     if (_powerSet & F_POWER_OFF) _powerOffMs = b.offMs;
     if (_powerSet & F_AUTO_OFF)  _autoOffMin = b.autoOffMin;
-    for (int i = 0; i < 4; i++) if (_powerSet & (F_SOUND << i)) _soundDb[i] = b.soundDb[i];
+    auto level = [this](int8_t db) { return (_powerSet & F_DIRECT) || db < SOUND_LEVEL_DB ? db : SOUND_LEVEL_DB; };      // one from then would be much louder now
+    for (int i = 0; i < 4; i++) if (_powerSet & (F_SOUND << i)) _soundDb[i] = level(b.soundDb[i]);
     if ((_powerSet & F_SOURCE) && b.source <= SOURCE_MIX) _source = b.source;
-    if (_powerSet & F_SOURCE_DB)  _sourceDb  = b.sourceDb;
-    if (_powerSet & F_PAIRING_DB) _pairingDb = b.pairingDb;
+    if (_powerSet & F_SOURCE_DB)  _sourceDb  = level(b.sourceDb);
+    if (_powerSet & F_PAIRING_DB) _pairingDb = level(b.pairingDb);
     if (_powerSet & F_PAIRING_S)  _pairingS  = b.pairingS;
     for (int i = 0; i < 3; i++) {
         if (_powerSet & F_TONE) { _toneRange[i][0] = b.toneRange[i][0]; _toneRange[i][1] = b.toneRange[i][1]; }
@@ -154,6 +156,7 @@ void SystemControl::loadPower() {
 }
 
 void SystemControl::savePower() {
+    _powerSet |= F_DIRECT;
     PowerBlob b = { POWER_MAGIC, _powerSet, _powerOnMs, _powerOffMs, _autoOffMin, { _soundDb[0], _soundDb[1], _soundDb[2], _soundDb[3] }, _source, _sourceDb, _pairingDb, _pairingS };
     for (int i = 0; i < 3; i++) { b.toneRange[i][0] = _toneRange[i][0]; b.toneRange[i][1] = _toneRange[i][1]; b.knobStep[i] = _knobStep[i]; }
     nvs_handle_t h;
@@ -240,9 +243,9 @@ uint8_t SystemControl::heardInputs() const {
 
 bool SystemControl::bluetoothHeard() const { return heardInputs() == GRAPH_INPUT_MAIN; }
 
-float* IRAM_ATTR SystemControl::pickSource(float* in, float* aux, size_t frames) {
+void IRAM_ATTR SystemControl::pickSource(float* in, float* aux, size_t frames) {
     const uint8_t graph = _pipeline ? _pipeline->heardInputs() : GRAPH_INPUT_MAIN;
-    if (!(graph & GRAPH_INPUT_AUX)) { _sourceGain[0] = 1.0f; return in; }
+    if (!(graph & GRAPH_INPUT_AUX)) { _sourceGain[0] = 1.0f; return; }
     const uint8_t heard = heardInputs();
     float* const  buf[2] = { in, aux };
     for (int k = 0; k < 2; k++) {
@@ -254,7 +257,20 @@ float* IRAM_ATTR SystemControl::pickSource(float* in, float* aux, size_t frames)
         float* b = buf[k];
         for (size_t i = 0; i < frames; i++, b += 2) { g += step; b[0] *= g; b[1] *= g; }
     }
-    return graph & GRAPH_INPUT_MAIN ? in : aux;
+}
+
+void IRAM_ATTR SystemControl::gateBluetooth(float* in, size_t frames) {
+    const bool held = _btHeld;
+    float g = _btGain;
+    if (!held && g == 1.0f) return;
+    const float step = held ? -g / (float)frames : 1.0f / 8192.0f;      // out within the block, back in 85 to 186 ms
+    for (size_t i = 0; i < frames; i++, in += 2) {
+        g += step;
+        if (g > 1.0f) g = 1.0f;
+        in[0] *= g;
+        in[1] *= g;
+    }
+    _btGain = held ? 0.0f : g;
 }
 
 void IRAM_ATTR SystemControl::soundPlaying() {

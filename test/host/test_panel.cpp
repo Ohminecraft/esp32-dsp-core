@@ -107,14 +107,17 @@ static void encoder() {
     g_played.clear(); int colours[4]; for (int i = 0; i < 3; i++) { click(1); colours[i] = light(); turn(i + 2); }
     check(near(tone(0), 2) && near(tone(1), 3) && near(tone(2), 4) && volume() == -4, "clicked: the knob changes bass, mid, treble", tone(2));
     check(colours[0] > 0 && colours[1] > 0 && colours[2] > 0 && colours[0] != colours[1] && colours[1] != colours[2] && colours[0] != colours[2], "each has its colour");
-    check(g_played == std::vector<int>({ SOUND_BASS, SOUND_MID, SOUND_TREBLE }) && g_playLevel == -10, "and its tone", g_playLevel);
+    check(g_played == std::vector<int>({ SOUND_BASS, SOUND_MID, SOUND_TREBLE }) && g_playLevel == -45, "and its tone", g_playLevel);
     g_told.clear(); run(400); check(told(CMD_SET_EQ_BAND, MODULE_ID_PRE_EQ), "the app sees the tone");
     click(1); turn(1); check(volume() == -2 && g_played.size() == 4 && g_played[3] == SOUND_VOLUME, "clicked again: volume", volume());
     click(1); turn(-40); check(tone(0) == -16, "bass down to -16 dB", tone(0)); run(8100); turn(-1); check(volume() == -4 && tone(0) == -16 && light() == -1, "back to the volume after 8 s", volume());
     click(1); turn(16); check(tone(0) == 0, "exactly 0 dB in the middle", tone(0)); turn(2); run(8100);
     check(g_played.size() == 6, "no tone when it goes back by itself", (double)g_played.size());
     check(set(SYS_KEY_TONE_DB, -20) && shown(SYS_KEY_TONE_DB) == -20 && !set(SYS_KEY_TONE_DB, 1) && !set(SYS_KEY_TONE_DB, -61), "level of the tones"); click(1); run(8100); check(g_playLevel == -20 && g_played.size() == 7, "is used", g_playLevel);
-    set(SYS_KEY_TONE_DB, -60); click(1); run(8100); check(g_played.size() == 7, "-60 dB: no tones"); restart(); check(shown(SYS_KEY_TONE_DB) == -60, "stored"); set(SYS_KEY_TONE_DB, -10);
+    set(SYS_KEY_TONE_DB, -60); click(1); run(8100); check(g_played.size() == 7, "-60 dB: no tones"); restart(); check(shown(SYS_KEY_TONE_DB) == -60, "stored");
+    {   // from when the tones went through the volume: a level that would be much louder now
+        auto old = [&](float db) { set(SYS_KEY_TONE_DB, db); g_nvs["sys"]["panel"][3] &= 127; restart(); return shown(SYS_KEY_TONE_DB); };
+        check(old(-60) == -60 && old(-20) == -45 && old(-52) == -52, "level of the tones: an older one is at most that of the factory"); set(SYS_KEY_TONE_DB, -10); restart(); check(shown(SYS_KEY_TONE_DB) == -10, "level of the tones: what is set now counts as it is"); }
     g_heard = false; click(1); run(8100); g_heard = true; check(g_played.size() == 7, "nothing is heard: no tone, later neither");
 #else
     check(shown(SYS_KEY_TONE_DB) == -1 && !set(SYS_KEY_TONE_DB, -20), "with potentiometers there are no tones");

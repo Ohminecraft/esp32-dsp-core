@@ -21,6 +21,8 @@ BtLink g_btLink;
 namespace {
 constexpr uint32_t ASK_MS     = 1000;           // from one question to the next
 constexpr uint32_t CONFIRM_MS = 200;            // the device seems to be gone: ask again
+constexpr uint32_t HURRY_MS   = 300;            // music without a device: one has just connected
+constexpr uint32_t HOLD_MS    = 3000;           // ... but it does not wait longer than this for the answer
 constexpr uint32_t QUIET_MS   = 150;            // the module says no more: the answer is complete
 constexpr uint32_t WAIT_MS    = 1000;           // longest time for an answer
 constexpr uint8_t  GONE       = 2;              // answers without a device in a row
@@ -46,6 +48,8 @@ void BtLink::begin(bool switchedOn) {
     _shown  = NOT_ASKED;
     _misses = 0;
     _event  = 0;
+    _letIn  = false;
+    _noMusicMs = millis();
 }
 
 bool BtLink::setText(uint8_t key, const uint8_t* text, size_t n) {
@@ -105,7 +109,7 @@ bool BtLink::due(bool wanted, bool quiet) {
     if (!wanted) { _state = UNKNOWN; _shown = NOT_ASKED; _misses = 0; return false; }
     const bool confirm = _state == CONNECTED && _misses;
     if (_state == CONNECTED && !quiet && !confirm) return false;
-    return confirm ? millis() - _doneMs >= CONFIRM_MS : millis() - _askedMs >= ASK_MS;
+    return confirm ? millis() - _doneMs >= CONFIRM_MS : millis() - _askedMs >= (_state == NONE && !quiet && !_letIn ? HURRY_MS : ASK_MS);
 }
 
 void BtLink::copyQuery(char out[MAX_TEXT + 1]) {
@@ -163,6 +167,16 @@ bool BtLink::answered() {
         _misses = 0;
     }
     return true;
+}
+
+bool BtLink::holdsMusic(bool music) {
+    std::lock_guard<std::mutex> lock(_lock);
+    const uint32_t now = millis();
+    if (_state != NONE) _letIn = false;
+    if (_state != NONE || !music) _noMusicMs = now;
+    if (_state != NONE) return false;
+    if (music && (_shown == NO_ANSWER || now - _noMusicMs >= HOLD_MS)) _letIn = true;
+    return !_letIn && _shown != NO_ANSWER;
 }
 
 bool BtLink::waiting() {

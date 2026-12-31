@@ -127,8 +127,8 @@ public:
     size_t getSubSplit() const   { return _subSplit; }
     DspModule& profStageATotal() { return _profStageA; }
 #ifdef USING_SUB_OUT
-    const float* processSubFrame(DspFrame& f);     // nullptr while the sub output is off
-    const float* silentSub(float* buf, size_t numSamples);     // same, but silence instead of audio, in `buf`
+    float*       processSubFrame(DspFrame& f);     // nullptr while the sub output is off
+    float*       silentSub(float* buf, size_t numSamples);     // same, but silence instead of audio, in `buf`
 #endif
 #endif
 
@@ -194,7 +194,7 @@ public:
      * @return interleaved stereo buffer or nullptr when the sub output is off.
      * The returned buffer stays valid until the next call.
      */
-    const float* processSub(size_t numSamples);
+    float*       processSub(size_t numSamples);
 #endif
     uint32_t getSubNanResets() const { return _subNanResets; }
 

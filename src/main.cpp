@@ -112,6 +112,7 @@ volatile bool               g_softLatchPinIsAvailable = (POWER_PIN_OUT != -1 && 
 
 volatile bool     g_userShutdownRequest = false;
 static bool       g_startupSound = false;                   // switched on, and the sound for it was not played yet
+static volatile bool g_startupDue = false;                  // the first clock is there: now
 static constexpr uint32_t STARTUP_SOUND_MS = 10000;
 volatile uint8_t  g_offReason = SoftLatch::OFF_BUTTON;      // SoftLatch::OffReason
 
@@ -165,7 +166,7 @@ static void reinitPipeline(uint32_t newRateHz) {
         if (rateChanged) g_system.rateChanged();        // before setClock(): the pin must not open in between
         g_system.setClock(true);
         // The first clock. If it comes late, with the first connection perhaps, nobody expects the sound any more
-        if (g_startupSound && millis() < STARTUP_SOUND_MS) g_sounds.play(SOUND_STARTUP);
+        if (g_startupSound && millis() < STARTUP_SOUND_MS) g_startupDue = true;
         g_startupSound = false;
         LOG_INFO("SYNC", "Pipeline reinit done: %lu Hz", (unsigned long)newRateHz);
     } else {
@@ -235,20 +236,23 @@ static void IRAM_ATTR watchClockGap(size_t framesRead) {
     if (missed == 2) g_system.holdMute(AudioSync::maxDetectMs());
 }
 
-/** After every block of the main input: the block of the second input that goes with it, the source the user picked, and the
- *  sounds of the device, which are heard with every source. */
+/** After every block of the main input: the block of the second input that goes with it, and the source the user picked. */
 static void IRAM_ATTR prepareInputs(float* in, float* aux, size_t frames) {
     g_system.feedLevel(in, frames * DSP_NUM_CHANNELS);
-    float* own = in;
+    g_system.gateBluetooth(in, frames);
 #ifdef USING_AUX_IN
     if (!g_pipeline.hasAux() && !g_audioIO.auxOpen()) aux = nullptr;        // nobody hears it, also not a graph that is fading out
     if (aux) {
         g_audioIO.readAux(aux, frames);
         g_system.feedAux(aux, frames * DSP_NUM_CHANNELS);
-        own = g_system.pickSource(in, aux, frames);
+        g_system.pickSource(in, aux, frames);
     }
 #endif
-    g_sounds.mix(own, frames, g_currentSampleRate, own == in ? aux : in);
+}
+
+/** Before the output: the sounds of the device, behind all effects. main and sub are the blocks to play, sub may be nullptr. */
+static inline void addSounds(float* main, float* sub, size_t frames) {
+    g_sounds.mix(main, frames, g_currentSampleRate, sub);
     if (g_sounds.playing()) g_system.soundPlaying();
 }
 
@@ -297,6 +301,7 @@ void IRAM_ATTR audioTask(void* param) {
         g_lastFrameUs = out.busyUs;                       // the busier core: that is what limits the load
         if (out.busyUs > g_maxFrameUs) g_maxFrameUs = out.busyUs;
 
+        addSounds(out.main, out.sub, out.n);
         g_audioIO.writeFrame(out.main, out.n);
 #ifdef USING_SUB_OUT
         if (out.sub) g_audioIO.writeSub(out.sub, out.n);
@@ -315,12 +320,14 @@ void IRAM_ATTR audioTask(void* param) {
 
         // 2. DSP pipeline
         uint32_t startUs = micros();
-        const float* mainOut = g_pipeline.processFrame(g_audioBuf, sampleReadSize, aux);
+        float* mainOut = g_pipeline.processFrame(g_audioBuf, sampleReadSize, aux);
 #ifdef USING_SUB_OUT
         // Sub out: tap where the graph takes it from the main path (inside processFrame) -> sub chain. Done BEFORE the blocking writes so
         // main and sub are written back to back (aligned), and its CPU counts in the frame time below.
         // processSub() returns nullptr while the sub output is switched off (no CPU, no write).
-        const float* subOut = g_pipeline.processSub(sampleReadSize);
+        float* subOut = g_pipeline.processSub(sampleReadSize);
+#else
+        float* subOut = nullptr;
 #endif
         uint32_t elapsed = micros() - startUs;
 
@@ -328,6 +335,7 @@ void IRAM_ATTR audioTask(void* param) {
         if (elapsed > g_maxFrameUs) g_maxFrameUs = elapsed;
 
         // 3. Write output frame to PCM5102A
+        addSounds(mainOut, subOut, sampleReadSize);
         g_audioIO.writeFrame(mainOut, sampleReadSize);
 #ifdef USING_SUB_OUT
         if (subOut) g_audioIO.writeSub(subOut, sampleReadSize);
@@ -501,9 +509,12 @@ void controlTask(void* param) {
             g_paramCtrl.handleCommand(g_uart.getCommand());
         }
         const bool heard = g_pipelineReady && !g_system.holding();
+        static SoundCue startCue;          // a phone that connects by itself now changes the sample rate: played again then
+        if (g_startupDue) { g_startupDue = false; startCue.set(SOUND_STARTUP); }
+        startCue.service(g_sounds, heard);
         #ifdef USING_AT_COMMAND_FOR_BT
         BtAt::poll(g_uart);           // BT module -> CLI of the app
-        BtAt::watch(g_sounds, heard);      // sounds for a device that connects or disconnects
+        BtAt::watch(g_sounds, heard && startCue.idle());      // sounds for a device that connects or disconnects
         #endif
         const bool app = g_uart.isSerialConnected() || (g_usingWifi && g_webServer.isWsConnected());
         #if defined(HAS_PANEL)

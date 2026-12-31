@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "pin_config.h"
+#include "sys_cmd.h"
 
 #if (defined(USING_ENCODER) || defined(USING_TONE_POTS)) && (!defined(USING_DISPLAY) || defined(CONFIG_IDF_TARGET_ESP32))
 #define HAS_PANEL 1
@@ -108,7 +109,7 @@ private:
     char          _at[TEXTS][MAX_TEXT + 1] = {};
     MainMenuParam _mm = {};
     volatile float _subDb = 0.0f;
-    volatile int8_t _toneDb = -10;              // SYS_KEY_TONE_DB
+    volatile int8_t _toneDb = SOUND_LEVEL_DB;              // SYS_KEY_TONE_DB
     volatile bool _subSet = false;              // the sub level was set here: it counts for every preset
     bool     _muted = false;
 

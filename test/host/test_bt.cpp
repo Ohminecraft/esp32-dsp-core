@@ -41,6 +41,8 @@ static bool g_running = true;
 static int  g_heard[SOUND_SLOTS];                                     // how often each sound started where it can be heard
 static std::string g_shown;                                 // what the app got from the module
 static uint32_t g_startMs[SOUND_SLOTS], g_endMs[SOUND_SLOTS];
+static SoundCue g_start;                                    // the sound for switching on, as in main.cpp
+static uint32_t g_musicFrom = 0;                            // music has been heard since then, 0 = it is not
 static void loop(uint32_t ms) {
     static int last = -1;
     while (ms--) {
@@ -48,7 +50,9 @@ static void loop(uint32_t ms) {
         bt.run();
         g_sent.clear();
         BtAt::poll(uart);
-        BtAt::watch(g_sounds, g_running);
+        g_start.service(g_sounds, g_running);
+        BtAt::watch(g_sounds, g_running && g_start.idle());
+        if (!g_music || !g_running || g_system._btHeld) g_musicFrom = 0; else if (!g_musicFrom) g_musicFrom = g_ms;
         for (const Frame& f : g_sent) if (f.cmd == CMD_BT_AT_RX) g_shown.append(f.data.begin() + 1, f.data.end());
         if (g_ms % 5) continue;
         float x[480] = {};
@@ -165,6 +169,31 @@ int main() {
     check(g_heard[2] == 0, "too late: it is left out", g_heard[2]);
     bt.devices.clear(); fresh(); loop(2000); bt.devices = { "Phone" }; loop(1200); g_running = false; loop(1000); bt.devices.clear(); loop(4000); g_running = true; loop(4000);
     check(g_heard[2] == 0 && g_heard[3] == 1, "connected and gone again meanwhile: only the last one", g_heard[3]);
+
+    // ── switched on, and the phone connects by itself: as on a recording of the user ──
+    bt.devices.clear(); fresh(); g_start.set(SOUND_STARTUP); loop(1170); check(g_heard[0] == 1, "switched on: its sound starts"); bt.devices = { "Phone" }; rateChange(3000); from = g_ms; g_music = true; untilHeard(2); loop(1000);
+    check(g_heard[0] == 2 && g_endMs[0] - g_startMs[0] > 980, "switched on: the phone changes the sample rate: the sound is played again, whole", g_endMs[0] - g_startMs[0]);
+    check(g_heard[2] == 1 && g_startMs[2] - g_endMs[0] > 500 && g_startMs[2] - g_endMs[0] < 1000, "switched on: then a pause, then the one for connecting, ms", g_startMs[2] - g_endMs[0]);
+    check(g_musicFrom >= g_endMs[2] && g_musicFrom - g_endMs[2] < 50, "switched on: and only then the music, ms", (double)g_musicFrom - g_endMs[2]); check(g_endMs[2] - from < 4000, "... ms after the restart", g_endMs[2] - from);
+    g_music = false; loop(5000); check(g_heard[0] == 2 && g_heard[2] == 1, "switched on: ... once");
+
+    // ── the music waits for the sound ──
+    for (int first = 0; first < 1000; first += 130) {
+        bt.devices.clear(); fresh(); loop(3000 + first); g_running = true; from = g_ms; bt.devices = { "Phone" }; g_music = true; untilHeard(2); loop(1000);
+        if (!(g_heard[2] == 1 && g_musicFrom >= g_endMs[2] && g_musicFrom - g_endMs[2] < 50 && g_startMs[2] - from < 1300)) { check(false, "a phone connects and plays at once: first the sound, then the music", g_startMs[2] - from); break; }
+        if (first == 910) check(true, "a phone connects and plays at once: first the sound, then the music, ms until the sound", g_startMs[2] - from);
+        g_music = false; }
+    loop(3000); g_music = true; loop(100); check(g_musicFrom != 0, "the phone is there: music is heard at once"); rateChange(3000); loop(20); check(g_musicFrom != 0 && g_heard[2] == 1, "the phone is there, a new sample rate: so is the music after it");
+    for (int during = 0; during < 2; during++) {
+        g_music = false; bt.devices.clear(); fresh(); loop(2000); bt.devices = { "Phone" }; g_music = true; if (during) untilHeard(2); loop(during ? 200 : 300); rateChange(3000); loop(20);
+        check(!g_musicFrom && g_heard[2] == during, during ? "a new sample rate during the sound: the music still waits" : "a new sample rate before the sound: the music still waits"); loop(3000);
+        check(g_heard[2] == 1 + during && g_musicFrom >= g_endMs[2], "... until it was heard whole", (double)g_musicFrom - g_endMs[2]); }
+    g_music = false; bt.devices.clear(); fresh(); loop(3000); from = g_ms; g_music = true; loop(5000); check(g_musicFrom - from > 2500 && g_musicFrom - from < 3500, "music while the module says that no device is there: heard after a moment, ms", g_musicFrom - from);
+    g_music = false; loop(5000); g_music = true; loop(100); check(g_musicFrom != 0, "... the next time at once"); bt.devices = { "Phone" }; { uint32_t gone = 0; for (int i = 0; i < 3000; i++) { loop(1); gone += !g_musicFrom; } check(!gone, "... and does not stop when a device connects", gone); } check(g_heard[2] == 1, "... and what is heard already goes on under the sound", g_heard[2]);
+    g_music = false; bt.devices.clear(); loop(5000); bt.devices = { "Phone" }; g_music = true; untilHeard(2); check(g_heard[2] == 2 && !g_musicFrom, "... after that phone it is as before");
+    g_music = false; bt.silent = true; fresh(); loop(3000); g_music = true; loop(20); check(g_musicFrom != 0, "the module does not answer: the music does not wait"); bt.silent = false;
+    g_music = false; fresh(false); loop(200); g_music = true; loop(20); check(g_musicFrom != 0, "only the firmware restarted: the music does not wait");
+    g_music = false; removeSound(SOUND_CONNECT); bt.devices.clear(); fresh(); loop(3000); g_music = true; loop(20); check(g_musicFrom != 0, "no sound for connecting is stored: the music does not wait"); g_music = false; store(SOUND_CONNECT, 0.5);
 
     // ── the user talks to the module ──
     fresh();

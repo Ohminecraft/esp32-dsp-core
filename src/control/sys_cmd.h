@@ -25,6 +25,8 @@
 #define CMD_SYS_TEXT_SET     0x68
 #define CMD_SYS_TEXT_REPORT  0x69
 
+constexpr int8_t SOUND_LEVEL_DB = -45;      // factory level of all sounds and tones of the device (chosen by the user). They go straight to the output, so 0 is as loud as it can get
+
 enum SysText : uint8_t {
     SYS_TEXT_BT_QUERY     = 1,      // AT command that asks the Bluetooth module for the connected device (bt_link.h)
     SYS_TEXT_BT_CONNECTED = 2,      // text in its answer when there is one
@@ -50,7 +52,7 @@ enum SysKey : uint8_t {
     SYS_KEY_POWER_OFF_MS = 12,      // ... to switch off, 1000..20000
     SYS_KEY_AUTO_OFF_MIN = 13,      // minutes without music or without a clock, 0..1440, 0 = never
     // sounds for switching on and off (audio/sound_player.h): only reported when there is room for them
-    SYS_KEY_STARTUP_DB   = 14,      // level, -60..0 dB
+    SYS_KEY_STARTUP_DB   = 14,      // level at the output, -60..0 dB (SOUND_LEVEL_DB)
     SYS_KEY_SHUTDOWN_DB  = 15,
     SYS_KEY_CONNECT_DB   = 16,      // a Bluetooth device connected
     SYS_KEY_DISCONNECT_DB = 17,

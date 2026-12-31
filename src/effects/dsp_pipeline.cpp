@@ -836,12 +836,12 @@ bool IRAM_ATTR DspPipeline::guardSub(float* buf, size_t numSamples) {
 }
 
 #if DSP_DUAL_CORE
-const float* IRAM_ATTR DspPipeline::processSubFrame(DspFrame& f) {
+float* IRAM_ATTR DspPipeline::processSubFrame(DspFrame& f) {
     if (!_subGain.isEnabled() || f.n > DSP_FRAME_SIZE) return nullptr;
     return f.subOn ? f.buf(f.prog->subBuf) : silentSub(f.buf(f.prog->mainBuf ? 0 : 1), f.n);   // !subOn: switched on after this block entered
 }
 
-const float* DspPipeline::silentSub(float* buf, size_t numSamples) {
+float* DspPipeline::silentSub(float* buf, size_t numSamples) {
     if (!_subGain.isEnabled() || numSamples > DSP_FRAME_SIZE) return nullptr;
     memset(buf, 0, numSamples * 2 * sizeof(float));
     return buf;
@@ -849,7 +849,7 @@ const float* DspPipeline::silentSub(float* buf, size_t numSamples) {
 #endif
 
 #if DSP_PLAIN_PATH
-const float* IRAM_ATTR DspPipeline::processSub(size_t numSamples) {
+float* IRAM_ATTR DspPipeline::processSub(size_t numSamples) {
     if (_subTapN == 0 || numSamples != _subTapN) return nullptr;    // sub off, or not the block of the last processFrame()
     _subTapN = 0;
 

@@ -36,8 +36,8 @@
 class DspSplit {
 public:
     struct Out {
-        const float* main;      // interleaved stereo block to play
-        const float* sub;       // sub block (dual mono) or nullptr while the sub output is off
+        float*       main;      // interleaved stereo block to play, free to be changed
+        float*       sub;       // sub block (interleaved stereo) or nullptr while the sub output is off
         size_t       n;         // frames in both
         uint32_t     busyUs;    // time of the busier core for one frame
     };

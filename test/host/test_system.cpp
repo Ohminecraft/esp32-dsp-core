@@ -106,7 +106,7 @@ static void autoOff() {
             && !s.set(SYS_KEY_AUTO_OFF_MIN, 1441) && !s.set(SYS_KEY_AUTO_OFF_MIN, -1), "power: values outside the range are refused");
       check(s.set(SYS_KEY_POWER_ON_MS, 0) && s.set(SYS_KEY_POWER_OFF_MS, 2000), "power button: times are accepted"); }
     { Playing s; s.report(uart); check(!g_report.count(SYS_KEY_STARTUP_DB) && !s.set(SYS_KEY_STARTUP_DB, -20), "sounds: no level where there is no room for them");
-      s.setSoundsAvailable(); check(reported(s, SYS_KEY_STARTUP_DB) == -10 && reported(s, SYS_KEY_SHUTDOWN_DB) == -10, "sounds: -10 dB");
+      s.setSoundsAvailable(); check(reported(s, SYS_KEY_STARTUP_DB) == -45 && reported(s, SYS_KEY_SHUTDOWN_DB) == -45, "sounds: -45 dB");
       check(!s.set(SYS_KEY_STARTUP_DB, 1) && !s.set(SYS_KEY_SHUTDOWN_DB, -61) && s.set(SYS_KEY_STARTUP_DB, -20) && s.set(SYS_KEY_SHUTDOWN_DB, 0), "sounds: -60 to 0 dB"); }
     { Playing s; check(s.soundDb(0) == -20 && s.soundDb(1) == 0 && s.powerOffMs() == 2000, "sounds: levels are stored"); }
     { Playing s; const float half[2] = { 0.1f, -0.5f }, none[2] = { 0, 0 }; reported(s, SYS_KEY_AUX_DB); s.feedAux(half, 2);
@@ -133,29 +133,33 @@ static void autoOff() {
         // The source: picked at the inputs, whatever the graph looks like
         g_power = asSet;
         const std::vector<uint8_t> before = g_power;
-        const int N = 64; float in[2 * N], aux[2 * N]; float* own = nullptr;
-        auto block = [&](SystemControl& s) { for (float& x : in) x = 0.25f; for (float& x : aux) x = 0.5f; own = s.pickSource(in, aux, N); };
+        const int N = 64; float in[2 * N], aux[2 * N]; 
+        auto block = [&](SystemControl& s) { for (float& x : in) x = 0.25f; for (float& x : aux) x = 0.5f; s.pickSource(in, aux, N); };
         auto heard = [&](SystemControl& s, float a, float b) { block(s); block(s); return in[0] == a && in[2 * N - 1] == a && aux[0] == b && aux[2 * N - 1] == b; };
         { SystemControl s; start(s, 3, 1); check(reported(s, SYS_KEY_SOURCE) == 0 && heard(s, 0.25f, 0), "source: Bluetooth by default"); check(s.set(SYS_KEY_SOURCE, 2) && heard(s, 0.25f, 0.5f), "source: both");
-          check(s.set(SYS_KEY_SOURCE, 0) && heard(s, 0.25f, 0) && own == in, "source: only Bluetooth"); check(s.bluetoothHeard(), "source: Bluetooth and nothing else"); check(s.set(SYS_KEY_SOURCE, 1) && heard(s, 0, 0.5f) && own == in, "source: only AUX, the sounds of the device still have a way");
+          check(s.set(SYS_KEY_SOURCE, 0) && heard(s, 0.25f, 0), "source: only Bluetooth"); check(s.bluetoothHeard(), "source: Bluetooth and nothing else"); check(s.set(SYS_KEY_SOURCE, 1) && heard(s, 0, 0.5f), "source: only AUX");
           check(!s.bluetoothHeard() && s.set(SYS_KEY_SOURCE, 2) && !s.bluetoothHeard(), "source: not with AUX or both");
           s.set(SYS_KEY_SOURCE, 0); block(s); float step = 0; for (int i = 2; i < 2 * N; i++) step = std::max(step, std::max(fabsf(in[i] - in[i - 2]), fabsf(aux[i] - aux[i - 2])));
           check(step < 0.6f / N && fabsf(in[0]) < 0.01f && fabsf(aux[0] - 0.5f) < 0.01f && fabsf(in[2 * N - 1] - 0.25f) < 0.01f && aux[2 * N - 1] < 0.01f && in[10] == in[11], "source: changes over within a block, without a step");
           check(!s.set(SYS_KEY_SOURCE, 3) && !s.set(SYS_KEY_SOURCE, -1) && !s.set(SYS_KEY_SOURCE, 0.5f), "source: 0 to 2 only"); s.set(SYS_KEY_SOURCE, 1); }
         { SystemControl s; start(s, 1, 1); check(reported(s, SYS_KEY_SOURCE) == 1 && heard(s, 0.25f, 0.5f), "source: stored; a graph without AUX IN plays Bluetooth all the same"); check(s.bluetoothHeard(), "source: ... and that is Bluetooth and nothing else");
-          pl->_heard = 2; check(heard(s, 0, 0.5f) && own == aux, "source: a graph that lets only AUX IN through: the sounds go there"); check(s.set(SYS_KEY_SOURCE, 0) && !s.bluetoothHeard(), "source: ... Bluetooth is not heard"); s.set(SYS_KEY_SOURCE, 1); }
+          pl->_heard = 2; check(heard(s, 0, 0.5f), "source: a graph that lets only AUX IN through"); check(s.set(SYS_KEY_SOURCE, 0) && !s.bluetoothHeard(), "source: ... Bluetooth is not heard"); s.set(SYS_KEY_SOURCE, 1); }
+        { SystemControl s; auto gate = [&] { for (float& x : in) x = 0.25f; s.gateBluetooth(in, N); }; gate(); check(in[0] == 0.25f && in[2 * N - 1] == 0.25f, "music that waits: it does not at first");
+          float last = 0.25f, step = 0; int blocks = 0; auto run = [&] { gate(); for (int i = 0; i < 2 * N; i += 2) { step = std::max(step, fabsf(in[i] - last)); last = in[i]; if (in[i + 1] != in[i]) step = 9; } };
+          s.holdBluetooth(true); run(); check(last == 0 && step < 0.6f / N, "music that waits: silent within a block, without a step"); run(); check(in[0] == 0 && in[2 * N - 1] == 0, "music that waits: silent");
+          s.holdBluetooth(false); step = 0; while (last < 0.25f && blocks < 1000) { run(); blocks++; } check(blocks * N == 8192 && last == 0.25f && step < 0.25f / 8000, "music that waits: comes back slowly"); run(); check(in[0] == 0.25f && in[2 * N - 1] == 0.25f, "music that waits: ... unchanged after that"); }
         check(off(3, loud, none) == 30 && off(3, none, loud) == -1, "source: automatic off goes by the one picked");
         { SystemControl s; start(s, 3, 2); check(play(s, loud, none, 4000), "source: mute by level, too"); check(s.musicPlaying(), "source: Bluetooth music that is not heard still is music for the question who is connected");
           s.soundPlaying(); s.updateMute(); check(!muted(), "source: a sound of the device opens the mute"); s.set(SYS_KEY_DEFAULTS, 0); check(reported(s, SYS_KEY_SOURCE) == 0, "sys defaults: the source, too"); }
         g_power = before; g_blob.clear();
         free(pl); g_blob.clear();
     }
-    { Playing s; s.setSoundsAvailable(); check(reported(s, SYS_KEY_CONNECT_DB) == -10 && s.set(SYS_KEY_CONNECT_DB, -5) && s.set(SYS_KEY_DISCONNECT_DB, -7) && s.soundDb(2) == -5, "sounds: Bluetooth has levels of its own"); }
+    { Playing s; s.setSoundsAvailable(); check(reported(s, SYS_KEY_CONNECT_DB) == -45 && s.set(SYS_KEY_CONNECT_DB, -5) && s.set(SYS_KEY_DISCONNECT_DB, -7) && s.soundDb(2) == -5, "sounds: Bluetooth has levels of its own"); }
     { Playing s; check(s.soundDb(0) == -20 && s.soundDb(1) == 0 && s.soundDb(2) == -5 && s.soundDb(3) == -7, "sounds: all four levels are stored"); }
     { const std::vector<uint8_t> all = g_power;
       { Playing s; s.setSoundsAvailable(); s.report(uart); check(!g_report.count(SYS_KEY_SOURCE_DB) && !s.set(SYS_KEY_SOURCE_DB, -20), "sounds for the source: no level where there is no room for them"); }
-      { Playing s; s.setSoundsAvailable(true); check(reported(s, SYS_KEY_SOURCE_DB) == -10 && s.soundDb(5) == -10 && !s.set(SYS_KEY_SOURCE_DB, 1) && !s.set(SYS_KEY_SOURCE_DB, -61) && s.set(SYS_KEY_SOURCE_DB, -8), "sounds for the source: -10 dB, one level for both"); }
-      { Playing s; s.setSoundsAvailable(true); check(s.soundDb(4) == -8 && s.soundDb(5) == -8 && s.soundDb(3) == -7 && reported(s, SYS_KEY_SOURCE) == 0, "sounds for the source: stored"); s.set(SYS_KEY_DEFAULTS, 0); check(s.soundDb(4) == -10, "sys defaults: that, too"); }
+      { Playing s; s.setSoundsAvailable(true); check(reported(s, SYS_KEY_SOURCE_DB) == -45 && s.soundDb(5) == -45 && !s.set(SYS_KEY_SOURCE_DB, 1) && !s.set(SYS_KEY_SOURCE_DB, -61) && s.set(SYS_KEY_SOURCE_DB, -8), "sounds for the source: -45 dB, one level for both"); }
+      { Playing s; s.setSoundsAvailable(true); check(s.soundDb(4) == -8 && s.soundDb(5) == -8 && s.soundDb(3) == -7 && reported(s, SYS_KEY_SOURCE) == 0, "sounds for the source: stored"); s.set(SYS_KEY_DEFAULTS, 0); check(s.soundDb(4) == -45, "sys defaults: that, too"); }
       g_power = all; g_blob.clear(); }
     { const std::vector<uint8_t> all = g_power;
       // Range of the tone and steps of the knob: for the encoder, the potentiometers and the TFT menu
@@ -166,15 +170,22 @@ static void autoOff() {
       { Playing s; s.setKnobs(true, false); check(s.toneMin(1) == -7 && reported(s, SYS_KEY_MID_MAX) == 24 && fabsf(reported(s, SYS_KEY_STEP_SUB) - 0.3f) < 1e-6f && reported(s, SYS_KEY_STEP_TONE) == -1 && !s.set(SYS_KEY_STEP_TONE, 1), "tone: stored; no step for a tone that only potentiometers change"); s.set(SYS_KEY_DEFAULTS, 0); check(s.toneMin(1) == -16 && s.knobStep(SystemControl::KNOB_SUB) == 1, "sys defaults: the tone, too"); }
       g_power = all; g_blob.clear(); }
     { Playing s; g_report.clear(); s.report(uart); check(!g_report.count(SYS_KEY_PAIRING_DB) && !g_report.count(SYS_KEY_PAIRING_S) && !s.set(SYS_KEY_PAIRING_DB, -20) && !s.set(SYS_KEY_PAIRING_S, 5), "sound for pairing: nothing to set where there is no room for it"); }
-      { Playing s; s.setSoundsAvailable(); check(reported(s, SYS_KEY_PAIRING_DB) == -10 && reported(s, SYS_KEY_PAIRING_S) == 10 && s.soundDb(6) == -10 && s.pairingS() == 10, "sound for pairing: -10 dB, every 10 s");
+      { Playing s; s.setSoundsAvailable(); check(reported(s, SYS_KEY_PAIRING_DB) == -45 && reported(s, SYS_KEY_PAIRING_S) == 10 && s.soundDb(6) == -45 && s.pairingS() == 10, "sound for pairing: -45 dB, every 10 s");
         check(!s.set(SYS_KEY_PAIRING_DB, 1) && !s.set(SYS_KEY_PAIRING_DB, -61) && !s.set(SYS_KEY_PAIRING_S, -1) && !s.set(SYS_KEY_PAIRING_S, 301) && s.set(SYS_KEY_PAIRING_DB, -9) && s.set(SYS_KEY_PAIRING_S, 0), "sound for pairing: -60 to 0 dB, 0 to 300 s"); }
-      { Playing s; check(s.soundDb(6) == -9 && s.pairingS() == 0 && s.soundDb(3) == -7 && s.soundDb(4) == -10, "sound for pairing: stored"); }
-      { const std::vector<uint8_t> now = g_power; g_power.resize(16); g_power[3] &= 1; Playing s; check(s.soundDb(6) == -10 && s.pairingS() == 10 && s.soundDb(3) == -7, "sound for pairing: the record of the version before still counts"); g_power = now; }
-      { Playing s; s.set(SYS_KEY_DEFAULTS, 0); check(s.soundDb(6) == -10 && s.pairingS() == 10, "sys defaults: pairing, too"); }
+      { Playing s; check(s.soundDb(6) == -9 && s.pairingS() == 0 && s.soundDb(3) == -7 && s.soundDb(4) == -45, "sound for pairing: stored"); }
+      { const std::vector<uint8_t> now = g_power; g_power.resize(16); g_power[3] &= 1 | 32; Playing s; check(s.soundDb(6) == -45 && s.pairingS() == 10 && s.soundDb(3) == -7, "sound for pairing: a shorter record still counts"); g_power = now; }
+      { Playing s; s.set(SYS_KEY_DEFAULTS, 0); check(s.soundDb(6) == -45 && s.pairingS() == 10, "sys defaults: pairing, too"); }
       g_power = all; g_blob.clear(); }
     { const std::vector<uint8_t> all = g_power; g_power.resize(14); Playing s; check(s.soundDb(3) == -7 && reported(s, SYS_KEY_SOURCE) == 0, "source: the record of the version before still counts"); g_power = all; }
-    { const std::vector<uint8_t> all = g_power; g_power.resize(12); g_power[2] &= 31; Playing s; check(s.soundDb(1) == 0 && s.soundDb(2) == -10, "sounds: the record with two levels still counts"); g_power = all; }
-    { const std::vector<uint8_t> all = g_power; g_power.resize(10); g_power[2] &= 7; Playing s; check(s.powerOffMs() == 2000 && s.soundDb(0) == -10, "power: the shorter record of the version before still counts"); g_power = all; }
+    { const std::vector<uint8_t> all = g_power; g_power.resize(12); g_power[2] &= 31; Playing s; check(s.soundDb(1) == 0 && s.soundDb(2) == -45, "sounds: the record with two levels still counts"); g_power = all; }
+    { const std::vector<uint8_t> all = g_power; g_power.resize(10); g_power[2] &= 7; Playing s; check(s.powerOffMs() == 2000 && s.soundDb(0) == -45, "power: the shorter record of the version before still counts"); g_power = all; }
+    {   // Up to 2026-12-31 the sounds went through the volume and the effects: a level from then would be much louder now
+        const std::vector<uint8_t> all = g_power;
+        { Playing s; s.setSoundsAvailable(true); s.set(SYS_KEY_STARTUP_DB, -7); s.set(SYS_KEY_CONNECT_DB, -52); s.set(SYS_KEY_SOURCE_DB, -40); s.set(SYS_KEY_PAIRING_DB, -60); }
+        g_power[3] &= (uint8_t)~32;
+        { Playing s; s.setSoundsAvailable(true); check(s.soundDb(0) == -45 && s.soundDb(4) == -45, "sounds: a level from when they went through the volume is at most the one of the factory"); check(s.soundDb(2) == -52 && s.soundDb(6) == -60, "sounds: ... a lower one stays"); s.set(SYS_KEY_STARTUP_DB, -7); }
+        { Playing s; check(s.soundDb(0) == -7 && s.soundDb(4) == -45 && s.soundDb(2) == -52, "sounds: what is set now counts as it is"); }
+        g_power = all; g_blob.clear(); }
     { SystemControl s; check(s.readPowerOnMs() == 0 && s.powerOffMs() == 2000 && g_blob.empty(), "power button: read before anything else has started, in a record of its own");
       Playing p; p.set(SYS_KEY_DEFAULTS, 0); check(p.powerOffMs() == 5000, "sys defaults: button and time too"); }
     { SystemControl s; check(s.readPowerOnMs() == 1000, "sys defaults: stored"); g_power.clear(); g_blob.clear(); }

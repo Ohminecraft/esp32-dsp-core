@@ -244,11 +244,13 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 | `sound startup load` | asks for an audio file (WAV, MP3 and what else the browser can read) and stores the first 5 seconds. The music goes on while it is sent and stops for a few seconds while it is stored |
 | `sound shutdown load` | the same for switching off |
 | `sound startup play`, `sound startup remove` | play it now, remove it |
-| `set sys.startup_db -20`, `set sys.shutdown_db -20` | level, -10 dB at first |
+| `set sys.startup_db -20`, `set sys.shutdown_db -20` | level, -45 dB at first |
 
-- They go through the effects like music, so the volume, a crossover and a Limiter hold for them too.
+- All sounds and tones of the device go straight to the main output, behind the effects: volume, preset and drawing do not change them, only their own level does. 0 dB is as loud as the device can get, so go up in small steps. No crossover and no Limiter protects the speakers from them, and the sub does not play them.
+- They are heard when the volume stands at "Silent", too.
+- Levels from firmware up to 2026-12-31 counted in front of the volume. After the update those above -45 dB start at -45 dB.
 - They need the clock of the source. If none comes within 10 seconds after switching on, or if there is none when the device switches off, there is no sound.
-- The first one is only played after switching on, not after `reboot`. A new sample rate, for example when a phone connects, ends it.
+- The first one is only played after switching on, not after `reboot`. If a new sample rate cuts it off, for example because a phone connects, it is played again from its start.
 - When switching off, the music fades out first. If the battery is empty the device switches off without a sound.
 
 <a name="source-sounds"></a>
@@ -257,7 +259,7 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 | Command | What it does |
 |---|---|
 | `sound source_bt load`, `sound source_aux load` | store the first 5 seconds of a file. `play` and `remove` as above |
-| `set sys.source_db -20` | level of both, -10 dB at first |
+| `set sys.source_db -20` | level of both, -45 dB at first |
 
 - They are played when the source changes, no matter whether by the app, the CLI or the encoder. The music is 20 dB lower until they are over. A new change ends the one before.
 - `mix` has no sound, and there is none while the drawing has no AUX IN.
@@ -268,7 +270,7 @@ These depend on the board, see [pin_config.h](../include/pin_config.h).
 | Command | Does |
 |---|---|
 | `sound connect load`, `sound disconnect load`, `sound pairing load` | store the first 5 seconds of a file. `play` and `remove` as above |
-| `set sys.connect_db -20`, `set sys.disconnect_db -20`, `set sys.pairing_db -20` | level, -10 dB at first |
+| `set sys.connect_db -20`, `set sys.disconnect_db -20`, `set sys.pairing_db -20` | level, -45 dB at first |
 | `set sys.pairing_s 10` | seconds from the end of the sound for waiting to its next start, up to 300. 0 = only once |
 | `set sys.bt_query AT+GRBN` | the command that asks for the connected device |
 | `set sys.bt_connected +REMOTE_NAME` | the text that its answer has when a device is connected |
@@ -281,7 +283,8 @@ The module does not say by itself that a device came or went, so the ESP32 asks 
 - A second device that connects while the first one is still there has no sound.
 - The sound for waiting starts about 3 seconds after the last device is gone, only while Bluetooth is the source. The music is 20 dB lower under it. It ends at once when a device connects, and after 3 minutes without one. Picking Bluetooth as the source again starts it again.
 - The module only says that no device is connected, not whether a phone can find it now.
-- If connecting changes the sample rate, the sound that was cut off is played again from its start.
+- If connecting changes the sample rate, the sound that was cut off is played again from its start. After switching on, the sound for that comes first.
+- The music of a device that has just connected waits until the sound for connecting is over. If the module keeps saying that no device is there, or does not answer, the music is heard after 3 seconds at the latest. Without a sound for connecting nothing waits.
 - A device that is connected already after `reboot` has no sound, after switching on it has one.
 - For 3 seconds after an `atcmd` the device does not ask, so that you see the whole answer.
 
@@ -345,7 +348,7 @@ Example: `set sys enc_click1=at1 enc_hold=tone`. An action that the firmware can
 
 - **Volume of the Bluetooth module**: `set sys.enc_push_turn bt_volume` for turning while pressed, or `set sys.enc_turn volume_both` for both volumes with one knob. At first the commands are `AT+VUP` and `AT+VDN`; for another firmware of the module change them, for example `set sys.bt_vol_up <command>`. How much a step is, and whether the volume shown on the phone moves along, is up to the module. AUX does not go through it.
 - Volume, tone and sub level belong to the device: they stay when the preset changes, and are stored 3 s after the last turn. If you set the gain of Sub Gain in the app, that of the presets counts again.
-- Each click for `tone` answers with a short tone: low for bass, middle for mid, high for treble, two for back again. The music is 20 dB lower meanwhile. `sys.tone_db` is their level, -10 dB at first, -60 switches them off.
+- Each click for `tone` answers with a short tone: low for bass, middle for mid, high for treble, two for back again. The music is 20 dB lower meanwhile. `sys.tone_db` is their level, -45 dB at first, -60 switches them off.
 - With a double or triple click in use, a single click takes 0.3 s to act. `set sys enc_click2=none enc_click3=none` makes it immediate.
 - With **tone potentiometers** (`USING_TONE_POTS`) bass, mid and treble are where the potentiometers stand: the middle is 0 dB, the ends are `sys.bass_min` and `sys.bass_max`, and so on. The encoder then has no tone, and one click mutes.
 
@@ -602,11 +605,13 @@ Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_res
 | `sound startup load` | chọn file âm thanh (WAV, MP3 và các loại trình duyệt đọc được), lưu 5 giây đầu. Nhạc vẫn phát trong lúc gửi, và dừng vài giây trong lúc lưu |
 | `sound shutdown load` | tương tự, cho lúc tắt |
 | `sound startup play`, `sound startup remove` | phát thử, xoá |
-| `set sys.startup_db -20`, `set sys.shutdown_db -20` | âm lượng, ban đầu là -10 dB |
+| `set sys.startup_db -20`, `set sys.shutdown_db -20` | âm lượng, ban đầu là -45 dB |
 
-- Âm đi qua các hiệu ứng như nhạc, nên âm lượng, crossover và Limiter cũng có tác dụng với nó.
+- Mọi âm và tiếng bíp của thiết bị ra thẳng ngõ ra main, sau các hiệu ứng: âm lượng, preset và sơ đồ không làm thay đổi chúng, chỉ có mức riêng của từng âm. 0 dB là to nhất mà thiết bị phát được, nên hãy tăng từng ít một. Không có crossover hay Limiter nào bảo vệ loa khỏi các âm này, và sub không phát chúng.
+- Âm lượng để "Silent" thì các âm này vẫn nghe được.
+- Mức chỉnh ở firmware đến ngày 2026-12-31 tính trước âm lượng. Sau khi nạp bản mới, mức nào lớn hơn -45 dB sẽ bắt đầu lại từ -45 dB.
 - Cần có clock của nguồn phát. Nếu trong 10 giây sau khi bật không có clock, hoặc lúc tắt không có clock, thì không có âm.
-- Âm bật chỉ phát khi bật máy, không phát sau `reboot`. Đổi tần số lấy mẫu, ví dụ lúc điện thoại kết nối, sẽ ngắt âm này.
+- Âm bật chỉ phát khi bật máy, không phát sau `reboot`. Nếu bị ngắt vì đổi tần số lấy mẫu, ví dụ lúc điện thoại kết nối, âm này được phát lại từ đầu.
 - Khi tắt, nhạc nhỏ dần rồi mới tới âm tắt. Hết pin thì tắt ngay, không có âm.
 
 <a name="am-doi-nguon"></a>
@@ -615,7 +620,7 @@ Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_res
 | Lệnh | Tác dụng |
 |---|---|
 | `sound source_bt load`, `sound source_aux load` | lưu 5 giây đầu của file. `play` và `remove` như trên |
-| `set sys.source_db -20` | âm lượng của cả hai, ban đầu là -10 dB |
+| `set sys.source_db -20` | âm lượng của cả hai, ban đầu là -45 dB |
 
 - Âm phát khi đổi nguồn, dù đổi bằng app, CLI hay núm xoay. Nhạc nhỏ đi 20 dB cho tới khi hết âm. Đổi tiếp thì âm trước dừng lại.
 - `mix` không có âm, và khi hình vẽ không có AUX IN thì cũng không có.
@@ -626,7 +631,7 @@ Lệnh `sys` cũng cho biết vì sao thiết bị khởi động (`sys.last_res
 | Lệnh | Tác dụng |
 |---|---|
 | `sound connect load`, `sound disconnect load`, `sound pairing load` | lưu 5 giây đầu của file. `play` và `remove` như trên |
-| `set sys.connect_db -20`, `set sys.disconnect_db -20`, `set sys.pairing_db -20` | âm lượng, ban đầu là -10 dB |
+| `set sys.connect_db -20`, `set sys.disconnect_db -20`, `set sys.pairing_db -20` | âm lượng, ban đầu là -45 dB |
 | `set sys.pairing_s 10` | số giây từ lúc hết âm chờ kết nối tới lần phát sau, tối đa 300. 0 = chỉ phát một lần |
 | `set sys.bt_query AT+GRBN` | lệnh dùng để hỏi thiết bị đang kết nối |
 | `set sys.bt_connected +REMOTE_NAME` | đoạn chữ có trong câu trả lời khi có thiết bị kết nối |
@@ -639,7 +644,8 @@ Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 
 - Thiết bị thứ hai kết nối trong lúc thiết bị thứ nhất vẫn còn thì không có âm.
 - Âm chờ kết nối phát sau khi không còn thiết bị nào khoảng 3 giây, chỉ khi nguồn đang chọn là Bluetooth. Nhạc nhỏ đi 20 dB trong lúc âm phát. Âm dừng ngay khi có thiết bị kết nối, hoặc sau 3 phút không có ai. Chọn lại nguồn Bluetooth thì âm phát lại.
 - Module chỉ cho biết là không có thiết bị nào kết nối, không cho biết lúc này điện thoại có tìm thấy nó hay không.
-- Nếu lúc kết nối bị đổi tần số lấy mẫu, âm bị ngắt giữa chừng sẽ được phát lại từ đầu.
+- Nếu lúc kết nối bị đổi tần số lấy mẫu, âm bị ngắt giữa chừng sẽ được phát lại từ đầu. Khi vừa bật máy, âm bật phát xong rồi mới tới âm kết nối.
+- Nhạc của thiết bị vừa kết nối chờ âm kết nối phát xong mới vào. Nếu module vẫn báo không có thiết bị, hoặc không trả lời, thì chậm nhất sau 3 giây sẽ nghe thấy nhạc. Chưa nạp âm kết nối thì nhạc không phải chờ.
 - Thiết bị đã kết nối sẵn thì không có âm sau `reboot`, nhưng có âm sau khi bật máy.
 - Trong 3 giây sau một lệnh `atcmd` thì không hỏi, để bạn thấy trọn câu trả lời.
 
@@ -701,7 +707,7 @@ Ví dụ: `set sys enc_click1=at1 enc_hold=tone`. Việc nào firmware không l�
 
 - **Âm lượng của module Bluetooth**: `set sys.enc_push_turn bt_volume` để chỉnh khi nhấn giữ và vặn, hoặc `set sys.enc_turn volume_both` để một núm chỉnh cả hai âm lượng. Ban đầu hai lệnh là `AT+VUP` và `AT+VDN`; firmware khác của module thì đổi lại, ví dụ `set sys.bt_vol_up <lệnh>`. Mỗi nấc to nhỏ bao nhiêu, và mức hiện trên điện thoại có chạy theo không, là do module. AUX không đi qua âm lượng này.
 - Âm lượng, bass, mid, treble và mức sub thuộc về thiết bị: đổi preset vẫn giữ nguyên, và được lưu 3 giây sau lần vặn cuối. Nếu chỉnh gain của Sub Gain trong app thì mức sub lại theo preset.
-- Mỗi lần nhấn để đổi `tone` có một tiếng ngắn báo lại: trầm là bass, vừa là mid, cao là treble, hai tiếng là đã về lại như cũ. Trong lúc đó nhạc nhỏ đi 20 dB. `sys.tone_db` là âm lượng của các tiếng này, ban đầu -10 dB, đặt -60 là tắt.
+- Mỗi lần nhấn để đổi `tone` có một tiếng ngắn báo lại: trầm là bass, vừa là mid, cao là treble, hai tiếng là đã về lại như cũ. Trong lúc đó nhạc nhỏ đi 20 dB. `sys.tone_db` là âm lượng của các tiếng này, ban đầu -45 dB, đặt -60 là tắt.
 - Khi có dùng nhấn 2 hoặc 3 lần, nhấn 1 lần phải chờ 0.3 giây mới có tác dụng. `set sys enc_click2=none enc_click3=none` thì có tác dụng ngay.
 - Có **chiết áp bass, mid, treble** (`USING_TONE_POTS`) thì ba mức này theo vị trí chiết áp: chính giữa là 0 dB, hai đầu là `sys.bass_min` và `sys.bass_max`, mid và treble cũng vậy. Khi đó núm xoay không chỉnh âm sắc nữa, và nhấn 1 lần là mute.
 

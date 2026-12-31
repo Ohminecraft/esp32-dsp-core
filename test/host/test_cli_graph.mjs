@@ -274,7 +274,7 @@ o = await noBatt.run('save 4', 'graph factory', 'graph'); check(has(o, 'main: in
 o = await noBatt.run('load 4', 'graph', 'get mix1'); check(has(o, 'mix1.in2: aux > mix1', 'mix1.in1  off', 'gain=0 dB'), 'second input: part of a preset', o);
 o = await noBatt.run('graph factory', 'help graph'); check(o.some(l => /blocks to add:.* aux/.test(l)), 'second input: offered again', o);
 o = await noBatt.run('sys', 'set sys.source aux', 'set sys source=both', 'get sys.source'); check(has(o, 'sys.source = bt', 'ok  sys.source = aux', 'sys.source = aux') && o.filter(l => l.startsWith('ok  ')).length === 1, 'source: shown and set, only what there is', o);
-o = await noBatt.run('sys'); check(has(o, 'sys.enc_turn = volume', 'sys.enc_push_turn = sub', 'sys.enc_click1 = tone', 'sys.enc_click2 = source', 'sys.enc_click3 = preset', 'sys.enc_hold = mute', 'sys.enc_long = none', 'sys.at1 = AT+PLAY', 'sys.tone_db = -10 dB', 'sys.bt_vol_up = AT+VUP', 'sys.bt_vol_down = AT+VDN'), 'encoder: what each gesture does', o);
+o = await noBatt.run('sys'); check(has(o, 'sys.enc_turn = volume', 'sys.enc_push_turn = sub', 'sys.enc_click1 = tone', 'sys.enc_click2 = source', 'sys.enc_click3 = preset', 'sys.enc_hold = mute', 'sys.enc_long = none', 'sys.at1 = AT+PLAY', 'sys.tone_db = -45 dB', 'sys.bt_vol_up = AT+VUP', 'sys.bt_vol_down = AT+VDN'), 'encoder: what each gesture does', o);
 o = await noBatt.run('set sys enc_click1=at2 enc_turn=bass', 'set sys.at2 AT+NEXT 1', 'get sys.enc_click1 sys.enc_turn sys.at2'); check(has(o, 'ok  sys.enc_click1 = at2', 'ok  sys.enc_turn = bass', 'ok  sys.at2 = AT+NEXT 1') && o.includes('sys.enc_click1 = at2'), 'encoder: other actions, another AT command', o);
 o = await noBatt.run('set sys enc_turn=bt_volume enc_push_turn=volume_both', 'set sys.bt_vol_up AT+VOL=+1', 'get sys.bt_vol_up'); check(has(o, 'ok  sys.enc_turn = bt_volume', 'ok  sys.enc_push_turn = volume_both') && o.includes('sys.bt_vol_up = AT+VOL=+1'), 'encoder: volume of the Bluetooth module', o);
 o = await noBatt.run('set sys.enc_long wifi', 'set sys.enc_turn mute', 'get sys.enc_long'); check(!has(o, 'ok  ') && has(o, 'sys.enc_long = none', 'refused'), 'encoder: what this device cannot do is refused', o);
@@ -293,7 +293,7 @@ const tab = connect({ args: ['system'] }), told = [];
 o = await tab.run();
 await Promise.all([tab.cli.exec('set sys.mute_source level', (t, c) => told.push(`${c}|${t}`)), tab.cli.exec('get sys.mute_source'), tab.cli.exec('bla', (t, c) => told.push(`${c}|${t}`)), tab.cli.exec('get sys.source')]);
 o = await tab.run('get sys.source_db');
-check(told.length === 2 && told[0] === 'cli-ok|ok  sys.mute_source = level' && told[1].startsWith('cli-err|unknown command') && o.length === 1 && o[0] === 'sys.source_db = -10 dB', 'a line of another tab: its output and its error go there, not that of the lines around it', [...told, ...o]);
+check(told.length === 2 && told[0] === 'cli-ok|ok  sys.mute_source = level' && told[1].startsWith('cli-err|unknown command') && o.length === 1 && o[0] === 'sys.source_db = -45 dB', 'a line of another tab: its output and its error go there, not that of the lines around it', [...told, ...o]);
 tab.close();
 
 // ── Sounds for switching on and off ──
@@ -302,11 +302,11 @@ let chosen = { name: 'hello.wav', channels: 2, pcm: pcm(2 * 36000, 0.01), cut: f
 let seconds = 0;
 const snd = connect({ args: ['system'], chooseSound: async () => chosen && 'a file', sound: async (f, s) => { seconds = s; if (chosen instanceof Error) throw chosen; return chosen; }, lose: (b) => b[2] === CMD.SOUND_DATA && ++pieces % 701 === 0 && ++lost > 0 });
 o = await snd.run('sound'); check(has(o, 'startup: none', 'shutdown: none', 'connect: none', 'disconnect: none', 'source_bt: none', 'source_aux: none', 'pairing: none'), 'sound: none at first', o);
-o = await snd.run('sound startup load', 'sound'); check(has(o, 'hello.wav', 'ok  startup: 0.75 s, stereo', 'startup: 0.75 s, stereo, -10 dB', 'shutdown: none') && lost >= 3, `sound: sent and stored, ${lost} lost pieces are sent again`, o);
+o = await snd.run('sound startup load', 'sound'); check(has(o, 'hello.wav', 'ok  startup: 0.75 s, stereo', 'startup: 0.75 s, stereo, -45 dB', 'shutdown: none') && lost >= 3, `sound: sent and stored, ${lost} lost pieces are sent again`, o);
 chosen = { name: 'bye.mp3', channels: 1, pcm: pcm(24000, 0.02), cut: true };
 o = await snd.run('sound shutdown load'); check(has(o, 'only the first 5 s', 'ok  shutdown: 0.5 s, mono'), 'sound: the other one', o);
 o = await snd.run('sound shutdown play', 'sound startup play'); check(o.filter(l => l.includes('playing')).length === 2, 'sound: play', o);
-o = await snd.run('set sys.startup_db -20', 'set sys shutdown_db=3', 'sound'); check(has(o, 'ok  sys.startup_db = -20 dB', 'startup: 0.75 s, stereo, -20 dB', 'shutdown: 0.5 s, mono, -10 dB'), 'sound: level', o);
+o = await snd.run('set sys.startup_db -20', 'set sys shutdown_db=3', 'sound'); check(has(o, 'ok  sys.startup_db = -20 dB', 'startup: 0.75 s, stereo, -20 dB', 'shutdown: 0.5 s, mono, -45 dB'), 'sound: level', o);
 chosen = null; o = await snd.run('sound startup load', 'sound'); check(has(o, 'nothing was chosen', 'startup: 0.75 s'), 'sound: no file chosen', o);
 chosen = new Error('no sound'); o = await snd.run('sound startup load'); check(has(o, 'no sound') && !has(o, 'internal'), 'sound: a file that is none', o);
 o = await snd.run('sound startup remove', 'sound', 'sound startup play'); check(has(o, 'ok  startup: none', 'startup: none', 'there is no startup sound', 'shutdown: 0.5 s'), 'sound: remove', o);
@@ -315,7 +315,7 @@ check(snd.cli.complete('sound s').join() === 'startup,shutdown,source_bt,source_
 
 // ── Sounds for a Bluetooth device, and how the module is asked for it ──
 chosen = { name: 'ding.wav', channels: 1, pcm: pcm(12000, 0.03), cut: true };
-o = await snd.run('sound connect load', 'sound disconnect load', 'sound'); check(seconds === 5 && has(o, 'only the first 5 s', 'ok  connect: 0.25 s, mono', 'ok  disconnect: 0.25 s', 'connect: 0.25 s, mono, -10 dB'), 'Bluetooth sounds: sent and stored', o);
+o = await snd.run('sound connect load', 'sound disconnect load', 'sound'); check(seconds === 5 && has(o, 'only the first 5 s', 'ok  connect: 0.25 s, mono', 'ok  disconnect: 0.25 s', 'connect: 0.25 s, mono, -45 dB'), 'Bluetooth sounds: sent and stored', o);
 o = await snd.run('set sys.connect_db -4', 'set sys disconnect_db=-5', 'sound'); check(has(o, 'ok  sys.connect_db = -4 dB', 'connect: 0.25 s, mono, -4 dB', 'disconnect: 0.25 s, mono, -5 dB'), 'Bluetooth sounds: level', o);
 o = await snd.run('sound source_aux load', 'set sys.source_db -6', 'sound source_aux play', 'sound source_bt play', 'sound'); check(has(o, 'ok  source_aux: 0.25 s, mono', 'ok  sys.source_db = -6 dB', 'playing the source_aux sound', 'there is no source_bt sound', 'source_aux: 0.25 s, mono, -6 dB', 'source_bt: none'), 'sounds for the source: sent, stored, level', o);
 o = await snd.run('sound pairing load', 'set sys.pairing_db -3', 'set sys.pairing_s 0', 'set sys.pairing_s 301', 'sound pairing play', 'sound', 'get sys.pairing_s'); check(has(o, 'ok  pairing: 0.25 s, mono', 'ok  sys.pairing_db = -3 dB', 'ok  sys.pairing_s = 0 s', 'playing the pairing sound', 'pairing: 0.25 s, mono, -3 dB') && !has(o, 'pairing_s = 301') && o.includes('sys.pairing_s = 0 s'), 'sound for pairing: sent, stored, level, time', o);
@@ -369,7 +369,7 @@ await phone.run('sound');
 phone.cli.exec('sound startup load');
 check(asked === 1, 'sound: the file is asked for at once, not after an answer of the device', [`${asked}`]);
 o = await Promise.race([phone.run('get sys.source_db'), new Promise(r => setTimeout(() => r(['waits']), 3000))]);
-check(o.length === 1 && o[0] === 'sys.source_db = -10 dB', 'sound: while no file is chosen, other commands go on', o);
+check(o.length === 1 && o[0] === 'sys.source_db = -45 dB', 'sound: while no file is chosen, other commands go on', o);
 o = []; await phone.cli.exec('sound startup load', (t) => o.push(t), 'a file of another tab');
 check(asked === 1 && has(o, 'ok  startup: 0.5 s'), 'sound: a file that another tab has asked for', o);
 phone.close();

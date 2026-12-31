@@ -40,7 +40,7 @@ void   WiFiManager::getStaCredentials(char*, size_t, char*, size_t) const {}
 #ifndef REAL_SYSTEM
 SystemControl g_system;
 static bool g_hasSystem = false;                             // cli_device.cpp: at least one setting, so that the CLI shows them
-static std::map<uint8_t, float> g_sys = { { 1, 0 }, { 11, 1000 }, { 12, 5000 }, { 13, 30 }, { 14, -10 }, { 15, -10 }, { 16, -10 }, { 17, -10 }, { 0x86, 9 }, { 0x87, 1 }, { 0x88, 1800 }, { 0x8A, -23.5f }, { 18, 0 }, { 27, -10 }, { 28, -10 }, { 29, 10 }, { 30, -16 }, { 31, 16 }, { 32, -16 }, { 33, 16 }, { 34, -16 }, { 35, 16 }, { 36, 2 }, { 37, 1 }, { 38, 1 } };      // brownout, power button, ms
+static std::map<uint8_t, float> g_sys = { { 1, 0 }, { 11, 1000 }, { 12, 5000 }, { 13, 30 }, { 14, -45 }, { 15, -45 }, { 16, -45 }, { 17, -45 }, { 0x86, 9 }, { 0x87, 1 }, { 0x88, 1800 }, { 0x8A, -23.5f }, { 18, 0 }, { 27, -45 }, { 28, -45 }, { 29, 10 }, { 30, -16 }, { 31, 16 }, { 32, -16 }, { 33, 16 }, { 34, -16 }, { 35, 16 }, { 36, 2 }, { 37, 1 }, { 38, 1 } };      // brownout, power button, ms
 void SystemControl::report(UartProtocol& u) {
     for (auto& s : g_sys) if (g_hasSystem) { uint8_t p[5] = { s.first }; memcpy(p + 1, &s.second, 4); u.sendFrame(0x5A, MODULE_ID_SYSTEM, p, 5); }
 }

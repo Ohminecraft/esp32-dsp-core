@@ -35,7 +35,7 @@ static uint32_t sendAll(const std::vector<int16_t>& v) {
     return esp_rom_crc32_le(0, d, (uint32_t)n);
 }
 static int upload(int slot, const std::vector<int16_t>& v, int channels) { return begin(slot, channels, (uint32_t)(v.size() / channels)) && store(slot, sendAll(v)) ? service() : -2; }
-static std::vector<float> g_other;                         // the same music at a second input
+static std::vector<float> g_other;                         // the same music at the sub output
 /** What comes out while music of this level goes in. */
 static std::vector<float> run(uint32_t rate, double seconds, float music = 0.0f) {
     std::vector<float> out;
@@ -123,11 +123,14 @@ int main() {
         double err = 0; for (size_t i = (size_t)(0.6 * rate); i < rate; i++) err += pow(x[2 * i], 2); err = sqrt(2 * err / (0.4 * rate)); check(fabs(err - l) < 0.0005, "clean at this rate", err - l);
     }
     g_sounds.play(1); { const std::vector<float> x = run(48000, 1.2); check(fabs(amplitude(x, 0, 500, 48000, 0.4, 0.8) - 0.5) < 0.003 && fabs(amplitude(x, 1, 500, 48000, 0.4, 0.8) - 0.5) < 0.003, "mono comes from both sides"); }
-    g_sounds.play(0); { const std::vector<float> x = run(48000, 1.5, 0.2f); check(fabsf(x.back() - 0.2f) < 1e-6f && x[0] == 0.2f, "the music goes on under a sound"); }
+    g_sounds.setLevel(0, -30.0f); g_sounds.play(0); { const std::vector<float> x = run(48000, 1.5, 0.2f), o = other(x); check(fabsf(x.back() - 0.2f) < 1e-6f && fabsf(x[0] - 0.2f) < 1e-3f && *std::min_element(o.begin(), o.end()) > 0.193f, "the music goes on under a sound", *std::min_element(o.begin(), o.end())); }
+    for (float db : { -30.0f, -6.0f, 0.0f }) { g_sounds.setLevel(0, db); g_sounds.play(0); const std::vector<float> x = run(48000, 1.6, 0.9f); const float top = *std::max_element(x.begin(), x.end());
+        check(top <= 1.0f && !g_sounds.playing() && run(48000, 0.5, 0.9f).back() == 0.9f, "no Limiter comes behind it: the music gives way so far that the sum stays below full scale", top); }
+    g_sounds.setLevel(0, -6.0206f);
     {   g_sounds.play(1, true); const std::vector<float> x = run(48000, 0.298, 0.5f), y = run(48000, 1.0, 0.5f);
         check(fabsf(x[0] - 0.5f) < 0.01f && fabsf(x[2 * 14300]) < 0.01f && maxStep(x) < 0.01, "switching off: the music fades out first", x[2 * 14300]);
         { const std::vector<float> o(g_other.end() - (long)(x.size() + y.size()), g_other.end() - (long)y.size());
-          check(fabsf(o[0] - 0.5f) < 0.01f && o[2 * 14300] == 0 && o[2 * 14300 + 1] == 0 && o.back() == 0 && maxStep(o) < 0.01, "switching off: so does that of a second input, which does not get the sound", o[2 * 14300]); }
+          check(fabsf(o[0] - 0.5f) < 0.01f && o[2 * 14300] == 0 && o[2 * 14300 + 1] == 0 && o.back() == 0 && maxStep(o) < 0.01, "switching off: so does that of the sub, which does not get the sound", o[2 * 14300]); }
         check(!g_sounds.playing() && y.back() == 0.0f, "switching off: it does not come back"); }
     g_sounds.play(0); run(48000, 0.5); g_sounds.abort();
     { const std::vector<float> x = run(48000, 0.1, 0.5f); check(!g_sounds.playing() && x.back() == 0.5f, "a new sample rate ends the sound"); }
@@ -140,7 +143,7 @@ int main() {
     {   SourceCue cue; cue.service(g_sounds, 0, true); cue.service(g_sounds, 0, true); check(!g_sounds.playing(), "source: no sound at the start and without a change");
         cue.service(g_sounds, 1, true); check(g_sounds.playing(), "source: a change has one");
         const std::vector<float> x = run(48000, 2.0, 0.4f), o = other(x);
-        check(fabsf(x[0] - 0.4f) < 0.01f && fabsf(x[2 * 2000] - 0.04f) < 1e-6f && fabsf(o[2 * 2000] - 0.04f) < 1e-6f && maxStep(o) < 0.4 / 900, "source: the music of both inputs goes down within 20 ms, without a click", maxStep(o));
+        check(fabsf(x[0] - 0.4f) < 0.01f && fabsf(x[2 * 2000] - 0.04f) < 1e-6f && fabsf(o[2 * 2000] - 0.04f) < 1e-6f && maxStep(o) < 0.4 / 900, "source: the music of main and sub goes down within 20 ms, without a click", maxStep(o));
         check(fabs(amplitude(x, 0, 500, 48000, 0.5, 1.2) - 0.5) < 0.003 && fabsf(o[2 * 48000] - 0.04f) < 1e-6f, "source: AUX has its own sound", amplitude(x, 0, 500, 48000, 0.5, 1.2));
         check(!g_sounds.playing() && x.back() == 0.4f && o.back() == 0.4f, "source: then the music is as before", x.back());
         cue.service(g_sounds, 2, true); check(!g_sounds.playing(), "source: none for both, which only the CLI sets");

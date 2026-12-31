@@ -23,6 +23,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "sys_cmd.h"
 
 class UartProtocol;
 class SettingsManager;
@@ -39,8 +40,9 @@ public:
     void feedLevel(const float* samples, size_t total);     // raw input block, before the DSP
     void feedAux(const float* samples, size_t total);       // block of the second input; counts for mute and automatic off while the graph lets it through
     /** After both levels: only the source that the user picked is heard, a change glides over one block. Works on the inputs, not on
-     *  the graph: what its mixers are set to stays. Returns the buffer for the sounds of the device: heard with every source. */
-    float* pickSource(float* in, float* aux, size_t frames);
+     *  the graph: what its mixers are set to stays. */
+    void  pickSource(float* in, float* aux, size_t frames);
+    void  gateBluetooth(float* in, size_t frames);          // the input of the Bluetooth module: silent while holdBluetooth()
     void soundPlaying();                // a sound of the device counts for mute and automatic off like music
     bool dualCore() const { return _dualCore; }
     bool holding() const;               // holdMute() in progress: the output stays digitally silent too, and fades in after it
@@ -60,6 +62,7 @@ public:
     void  setSoundsAvailable(bool forSource = false) { _sounds = true; _sourceSounds = forSource; }
     float soundDb(uint8_t slot) const { return slot < 4 ? _soundDb[slot] : slot < 6 ? _sourceDb : _pairingDb; }        // SoundSlot
     uint16_t pairingS() const { return _pairingS; }         // SYS_KEY_PAIRING_S
+    void  holdBluetooth(bool on) { _btHeld = on; }          // its music waits: the sound for connecting comes first
     void  needLevel(bool on) { _levelNeeded = on; }         // musicPlaying() is used
     void  showLevel(bool on) { _levelShown = on; }          // heardPeak() is used
     float heardPeak() const;            // peak of the last 300 ms at the inputs that are heard, 1.0 = full scale
@@ -119,12 +122,14 @@ private:
     volatile uint8_t _source = 0;                           // SYS_KEY_SOURCE
     float    _sourceGain[2] = { 1.0f, 1.0f };               // audio task
     bool     _sounds = false, _sourceSounds = false;
-    volatile int8_t _soundDb[4] = { -10, -10, -10, -10 }, _sourceDb = -10, _pairingDb = -10;
+    volatile int8_t _soundDb[4] = { SOUND_LEVEL_DB, SOUND_LEVEL_DB, SOUND_LEVEL_DB, SOUND_LEVEL_DB }, _sourceDb = SOUND_LEVEL_DB, _pairingDb = SOUND_LEVEL_DB;
     volatile uint16_t _pairingS = 10;
     bool     _hasTone = false, _knobTurns = false, _knobTone = false;
     volatile int8_t  _toneRange[3][2] = { { -16, 16 }, { -16, 16 }, { -16, 16 } };
     volatile uint8_t _knobStep[3] = { 20, 10, 10 };         // 0.1 dB, by Knob
     volatile bool   _levelNeeded = false, _levelShown = false;
+    volatile bool   _btHeld = false;
+    float           _btGain = 1.0f;                         // audio task
     volatile uint32_t _idleSinceMs = 0;                     // music or a new clock was last seen then
     bool     _idleClock = false;
 

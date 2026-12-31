@@ -82,7 +82,7 @@ constexpr uint32_t POT_MS   = 5;                // one potentiometer each time
 constexpr uint32_t BT_STEP_MS = 50;             // from one volume command to the next, the module has to follow
 constexpr int      BT_STEPS = 16;               // that many may wait: about the range of a phone
 constexpr float    SUB_MIN_DB = -40.0f, SUB_MAX_DB = 12.0f;
-constexpr int8_t   TONE_DB = -10, TONE_OFF_DB = -60;
+constexpr int8_t   TONE_DB = SOUND_LEVEL_DB, TONE_OFF_DB = -60;
 
 constexpr uint32_t RED = 0xA00000, WHITE = 0x606060, PURPLE = 0x600080;
 constexpr uint32_t TURN_RGB[Panel::TURNS]  = { 0, WHITE, 0xA04000, 0x008000, 0x0000C0, PURPLE, WHITE, WHITE };
@@ -157,6 +157,7 @@ struct Blob {
     int16_t  subDbX10;                          // counts if atSet has SUB_X10; subDb is for older firmware
 };
 constexpr uint8_t SUB_X10 = 64;
+constexpr uint8_t TONE_DIRECT = 128;            // toneDb is the level at the output, see F_DIRECT in system_control.cpp
 constexpr uint8_t textBit(int i) { return (uint8_t)(i < 3 ? 1 << i : 2 << i); }
 uint8_t s_set = 0, s_atSet = 0;
 
@@ -223,8 +224,8 @@ void Panel::load() {
             for (int i = 0; i < TEXTS; i++) if (s_atSet & textBit(i)) memcpy(_at[i], i < 3 ? b.at[i] : b.volume[i - 3], MAX_TEXT);
             _subSet = s_set & 0x80;
             _subDb  = b.atSet & SUB_X10 ? (float)b.subDbX10 * 0.1f : (float)b.subDb;
-            s_atSet &= (uint8_t)~SUB_X10;
-            if (s_atSet & 8) _toneDb = b.toneDb;
+            if (s_atSet & 8) _toneDb = (s_atSet & TONE_DIRECT) || b.toneDb < TONE_DB ? b.toneDb : TONE_DB;
+            s_atSet &= (uint8_t)~(SUB_X10 | TONE_DIRECT);
         }
     }
     assigned();
@@ -235,7 +236,7 @@ void Panel::save() {
     b.magic = MAGIC;
     s_set   = (uint8_t)((s_set & 0x7F) | (_subSet ? 0x80 : 0));
     b.set   = s_set;
-    b.atSet = s_atSet | SUB_X10;
+    b.atSet = s_atSet | SUB_X10 | TONE_DIRECT;
     b.subDb = (int8_t)lroundf(_subDb);
     b.subDbX10 = (int16_t)lroundf(_subDb * 10.0f);
     b.toneDb = _toneDb;

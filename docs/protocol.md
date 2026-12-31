@@ -212,7 +212,7 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | 8 / 9 / 10 | battery: cells in series, capacity, shunt | 1 to 6, 100 to 20000 mAh, 1 to 1000 mOhm. Only reported when there is an INA226, refused without one |
 | 11 / 12 | hold the power button to switch on, to switch off | 0 to 10000 ms, 1000 to 20000 ms. Only reported when the board has a power latch, like 13 |
 | 13 | switch off without music or clock | 0 to 1440 minutes, 0 = never |
-| 14 / 15 / 16 / 17 | level of the sound for switching on, off, Bluetooth device connected, disconnected | -60 to 0 dB. Only reported when the device can store sounds |
+| 14 / 15 / 16 / 17 | level of the sound for switching on, off, Bluetooth device connected, disconnected | -60 to 0 dB at the main output, behind the effects. Only reported when the device can store sounds |
 | 18 | what is heard | 0 Bluetooth (factory), 1 second input, 2 both. Only reported by firmware with a second input |
 | 19 / 20 | encoder: turned, turned while pressed | 0 none, 1 volume, 2 bass, 3 mid, 4 treble, 5 sub, 6 volume of the Bluetooth module, 7 that and 1 together. Like 21 to 25 only reported with an encoder and no display; what the firmware cannot do is refused |
 | 21 / 22 / 23 / 24 / 25 | encoder: one, two, three clicks, held 1 s, 5 s | 0 none, 1 tone, 2 source, 3 next preset, 4 mute, 5 WiFi, 6 to 8 AT command 1 to 3 |

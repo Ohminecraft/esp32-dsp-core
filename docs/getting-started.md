@@ -43,6 +43,7 @@ The pins are set in [pin_config.h](../include/pin_config.h). As delivered:
 - Connect the grounds of all boards.
 - PCM5102A: SCK to GND. The mute output can go to XSMT.
 - **Noise right after power-on:** put 10 kΩ between DIN of each DAC and GND. The source may give a clock before the ESP32 drives the data line, and the DAC then plays what the open line picks up. If the mute output goes to XSMT, 10 kΩ from XSMT to GND keeps the DAC muted until the ESP32 runs.
+- **A pop at power-on and at a new sample rate:** the PCM5102A goes to standby when its clock stops and starts again when the clock is back. The firmware cannot prevent that, it only sends silence meanwhile. Its mute output is on during that time: connect it to the mute input of the amplifier, and leave `sys.mute_source` at `clock` or `level`.
 
 <a name="second-input"></a>
 **Second input** (optional, ESP32-S3): an ADC such as a PCM1808, for a line input. In the app it is the block [AUX IN](./usage-guide.md#aux-in).
@@ -266,6 +267,7 @@ Các chân khai báo trong [pin_config.h](../include/pin_config.h). Mặc địn
 - Nối chung GND của tất cả các board.
 - PCM5102A: nối SCK xuống GND. Ngõ mute có thể nối vào XSMT.
 - **Rè ngay khi cấp điện:** gắn điện trở 10 kΩ giữa DIN của mỗi DAC và GND. Nguồn phát có thể tạo clock trước khi ESP32 điều khiển chân data, lúc đó DAC phát ra nhiễu mà chân thả nổi thu được. Nếu ngõ mute nối vào XSMT, điện trở 10 kΩ từ XSMT xuống GND giữ DAC im cho tới khi ESP32 chạy.
+- **Bụp khi cấp điện và khi đổi tần số lấy mẫu:** PCM5102A vào standby khi mất clock và tự khởi động lại khi có clock. Firmware không ngăn được việc này, lúc đó nó chỉ gửi im lặng. Ngõ mute của firmware được bật trong suốt thời gian đó: nối nó vào chân mute của ampli, và để `sys.mute_source` là `clock` hoặc `level`.
 
 <a name="ngo-vao-thu-hai"></a>
 **Ngõ vào thứ hai** (tuỳ chọn, ESP32-S3): một ADC như PCM1808, dùng cho ngõ line in. Trong app nó là khối [AUX IN](./usage-guide.md#khoi-aux-in).
