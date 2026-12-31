@@ -1,230 +1,77 @@
 /**
  * @file preset_manager.cpp
- * @brief NVS preset storage — AutoEQ replaced by ISF1 + ISF2
- *
- * IMPORTANT: DSP_MODULE_COUNT changed from 11 → 12 (ISF2 added).
- * sizeof(PresetData) is different from old builds — old presets will
- * be automatically detected as incompatible and re-initialized.
+ * @brief See preset_manager.h
  */
 
 #include "preset_manager.h"
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string.h>
+#include "preset_v20.h"
+#include "../../effects/dsp_blocks.h"
+#include "../../utils/crc16.h"
 #include "../../utils/debug_log.h"
 
 #define TAG "PRESET"
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Compact storage structs (NVS — no computed coefficients)
-// ─────────────────────────────────────────────────────────────────────────────
+#define PRESET_VERSION 1
+#define PRESET_HEAD    6
+// All slots of this size, and a copy while one is replaced, fit into the partition of the 16 MB table. That of the 4 MB table
+// is one page smaller: there NVS may refuse to replace one of five full slots, which then keeps what it had.
+#define PRESET_MAX     6000
 
-struct ISFBandData {
-    uint8_t  enabled;
-    uint8_t  type;
-    uint16_t f0;
-    int16_t  gain;    // Q8.8
-    uint16_t Q;       // Q6.10
-};  // 8 bytes
-
-struct ISFPresetData {
-    int16_t     thresholdDb;   // Q8.8
-    int16_t     pregainDb;     // Q8.8
-    uint8_t     _pad;          // alignment
-    ISFBandData bands[MAX_EQ_BANDS];
-};  // 2+2+1+1+10*8 = 86 bytes
-
-struct ISFInstanceData {
-    uint8_t      numPresets;
-    uint8_t      _pad[1];
-    int16_t      rmsMs;          // RMS window ms
-    int16_t      slewMs;         // slew time per index step ms
-    int16_t      lookaheadMs10;  // lookahead ms×10 (e.g. 50 = 5.0ms); 0=disabled
-    int16_t      _pad2[1];
-    ISFPresetData presets[ISF_MAX_PRESETS];
-};  // 1+1+2+2+2+2+10*86 = 870 bytes
+typedef std::lock_guard<std::recursive_mutex> Hold;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PresetData — full NVS blob
+// Data of a preset
 // ─────────────────────────────────────────────────────────────────────────────
 
-struct PresetData {
-    // ── Basic ─────────────────────────────────────────────────────────────────
-    uint16_t en_mask;       // Chain enable bits (now 12 bits for 12 modules)
-    int16_t  vol_db;
-    int16_t  pre_vol_db;
-    int8_t   vol_mono;      // 0 = stereo, 1 = mono
-    int8_t   pre_vol_mono;  // 0 = stereo, 1 = mono
+static uint16_t presetCrc(const uint8_t* d, size_t n) { return blobCrc(d + 4, n - 4, blobCrc(d, 2)); }
 
-    // ── Pre EQ ────────────────────────────────────────────────────────────────
-    int16_t        preeq_pregainq88;
-    EQFilterParams preeq_bands[3];
-
-    // ── Compander ─────────────────────────────────────────────────────────────
-    float cp_thresholdDb;
-    int32_t cp_ratioBelow, cp_ratioAbove;
-    int32_t cp_attackMs, cp_releaseMs, cp_pregainQ412;
-    int32_t cp_lookaheadMs10; // ms × 10 (e.g. 50 = 5.0ms); 0 = disabled
-
-    // ── Exciter ───────────────────────────────────────────────────────────────
-    int32_t ex_cutoffFreq, ex_dry, ex_wet;
-
-    // ── Dynamic Bass ──────────────────────────────────────────────────────────
-    int32_t db_cutoffFreq, db_gainBoost, db_enhanced;
-    int32_t db_boostfullthreshold, db_neutralthreshold;
-    int32_t db_clipfullthreshold, db_clipattack, db_cliprelease;
-    int32_t db_lookaheadMs10; // ms×10, 0=disabled
-
-    // ── DRC ───────────────────────────────────────────────────────────────────
-    int32_t drc_mode, drc_crossoverflttype, drc_crossoverfreq[2], drc_Q[2];
-    int32_t drc_thresholdDb[4], drc_ratio[4], drc_attackMs[4], drc_releaseMs[4], drc_pregain[4];
-    int32_t drc_lookaheadMs[4]; // per-band ms; index 0 = fullband
-
-    // ── EQ1 / EQ2 ─────────────────────────────────────────────────────────────
-    int16_t        eq1_pregain_q88;
-    EQFilterParams eq1_bands[MAX_EQ_BANDS];
-    int16_t        eq2_pregain_q88;
-    EQFilterParams eq2_bands[MAX_EQ_BANDS];
-
-    // ── Dynamic EQ ────────────────────────────────────────────────────────────
-    int32_t deq_lowThresh, deq_normThresh, deq_highThresh;
-    int32_t deq_attackMs, deq_releaseMs;
-    int32_t deq_lookaheadMs10; // ms×10, 0=disabled
-    int16_t deq_low_pregain_q88;
-    EQFilterParams deq_low_bands[MAX_EQ_BANDS];
-    int16_t deq_high_pregain_q88;
-    EQFilterParams deq_high_bands[MAX_EQ_BANDS];
-
-    // ── Left Right EQ ─────────────────────────────────────────────────────────
-    int16_t        eql_pregain_q88;
-    EQFilterParams eql_bands[MAX_EQ_BANDS];
-    int16_t        eqr_pregain_q88;
-    EQFilterParams eqr_bands[MAX_EQ_BANDS];
-
-    // ── ISF (replaces AutoEQ) ─────────────────────────────────────────────────
-    ISFInstanceData isf1;  // 866 bytes
-    ISFInstanceData isf2;  // 866 bytes
-
-    bool valid;
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helper: default ISFInstanceData
-// ─────────────────────────────────────────────────────────────────────────────
-
-static void makeDefaultIsfInstance(ISFInstanceData& inst,
-                                   bool withLoudnessCurve,
-                                   int32_t sampleRate)
-{
-    memset(&inst, 0, sizeof(ISFInstanceData));
-    inst.rmsMs          = ISF_DEFAULT_RMS_MS;
-    inst.slewMs         = ISF_DEFAULT_SLEW_MS;
-    inst.lookaheadMs10  = 0;
-
-    if (!withLoudnessCurve) {
-        // Flat passthrough — 1 preset at -96 dB threshold
-        inst.numPresets = 1;
-        inst.presets[0].thresholdDb = (int16_t)(-96.0f * 256.0f);
-        inst.presets[0].pregainDb   = 0;
-        return;
+/** What runs now, still without the checksum. Returns the length, 0: it does not fit. */
+static size_t packPreset(const DspPipeline& pl, uint8_t* d) {
+    const DspGraph* g = pl.getGraph();
+    if (!g) return 0;
+    const size_t graph = graphPack(*g, d + PRESET_HEAD);
+    size_t n = PRESET_HEAD + graph;
+    for (size_t i = 0; i < g->nNodes; i++) {
+        DspModule* m = g->node[i].kind < BLOCK_TYPES ? pl.getModuleById(g->node[i].id) : nullptr;
+        if (!m) continue;
+        const size_t len = packBlock(*m, d + n, PRESET_MAX - n);
+        if (!len) return 0;
+        n += len;
     }
-
-    // ISF1: loudness-dependent bass EQ
-    // 5 presets covering -50 to -10 dBFS
-    // Quiet → heavy bass boost; Loud → less boost
-    inst.numPresets = 5;
-
-    struct CurvePoint { float threshDb; float bassGain; float presenceGain; };
-    static const CurvePoint curve[5] = {
-        { -96.0f,  +6.0f, +2.0f },  // Preset 0: very quiet
-        { -50.0f,  +4.5f, +1.5f },  // Preset 1: quiet
-        { -35.0f,  +3.0f, +1.0f },  // Preset 2: normal
-        { -25.0f,  +1.5f,  0.0f },  // Preset 3: loud
-        { -15.0f,   0.0f, -1.0f },  // Preset 4: very loud
-    };
-
-    for (int p = 0; p < 5; p++) {
-        ISFPresetData& pd = inst.presets[p];
-        pd.thresholdDb = (int16_t)(curve[p].threshDb * 256.0f);
-        pd.pregainDb   = 0;
-
-        // Band 0: Low shelf 80 Hz (bass boost)
-        pd.bands[0].enabled = 1;
-        pd.bands[0].type    = EQ_FILTER_TYPE_LOW_SHELF;
-        pd.bands[0].f0      = 80;
-        pd.bands[0].gain    = (int16_t)(curve[p].bassGain * 256.0f);
-        pd.bands[0].Q       = 724;  // 0.707 * 1024
-
-        // Band 1: Peaking 200 Hz (low-mid cleanup)
-        pd.bands[1].enabled = 1;
-        pd.bands[1].type    = EQ_FILTER_TYPE_PEAKING;
-        pd.bands[1].f0      = 200;
-        pd.bands[1].gain    = (int16_t)(-1.0f * 256.0f);  // slight cut
-        pd.bands[1].Q       = 1448;  // ~1.414 * 1024
-
-        // Band 2: Peaking 3kHz (presence)
-        pd.bands[2].enabled = 1;
-        pd.bands[2].type    = EQ_FILTER_TYPE_PEAKING;
-        pd.bands[2].f0      = 3000;
-        pd.bands[2].gain    = (int16_t)(curve[p].presenceGain * 256.0f);
-        pd.bands[2].Q       = 1448;
-    }
+    d[0] = PRESET_VERSION; d[1] = 0;
+    d[4] = (uint8_t)graph; d[5] = (uint8_t)(graph >> 8);
+    return n;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helper: copy ISFInstanceData → IndexSelectableFilter
-// ─────────────────────────────────────────────────────────────────────────────
-
-static void loadIsfInstance(IndexSelectableFilter& isf,
-                             const ISFInstanceData& data,
-                             int32_t sampleRate)
-{
-    isf.setRmsWindowMs(data.rmsMs  > 0 ? data.rmsMs  : ISF_DEFAULT_RMS_MS);
-    isf.setSlewMs     (data.slewMs > 0 ? data.slewMs : ISF_DEFAULT_SLEW_MS);
-    isf.setNumPresets (data.numPresets);
-    isf.setLookahead  ((float)data.lookaheadMs10 / 10.0f);
-
-    for (int p = 0; p < data.numPresets && p < ISF_MAX_PRESETS; p++) {
-        const ISFPresetData& pd = data.presets[p];
-        ISFPreset preset;
-        preset.thresholdDb = pd.thresholdDb;
-        preset.filters.setPregain(pd.pregainDb);
-        for (int b = 0; b < MAX_EQ_BANDS; b++) {
-            EQFilterParams params;
-            params.enabled = pd.bands[b].enabled != 0;
-            params.type    = pd.bands[b].type;
-            params.f0      = pd.bands[b].f0;
-            params.gain    = pd.bands[b].gain;
-            params.Q       = pd.bands[b].Q;
-            preset.filters.setBand(b, params);
-        }
-        isf.setPreset((uint8_t)p, preset, ISF_SET_ALL);
-    }
-
+/** Graph and block records of a stored preset. false: damaged, or from a later version. */
+static bool unpackPreset(const uint8_t* d, size_t n, DspGraph& g, const uint8_t*& records, size_t& size) {
+    if (n < PRESET_HEAD || d[0] != PRESET_VERSION || presetCrc(d, n) != (uint16_t)(d[2] | d[3] << 8)) return false;
+    const size_t graph = d[4] | d[5] << 8;
+    if (graph > n - PRESET_HEAD || !graphUnpack(d + PRESET_HEAD, graph, g)) return false;
+    records = d + PRESET_HEAD + graph;
+    size    = n - PRESET_HEAD - graph;
+    return true;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helper: copy IndexSelectableFilter → ISFInstanceData
-// ─────────────────────────────────────────────────────────────────────────────
-
-static void saveIsfInstance(ISFInstanceData& data,
-                             IndexSelectableFilter& isf)
-{
-    data.rmsMs         = (int16_t)isf.getRmsWindowMs();
-    data.slewMs        = (int16_t)isf.getSlewMs();
-    data.lookaheadMs10 = (int16_t)(isf.getLookaheadMs() * 10.0f + 0.5f);
-    data.numPresets = isf.getNumPresets();
-
-    for (int p = 0; p < data.numPresets && p < ISF_MAX_PRESETS; p++) {
-        const ISFPreset& preset = isf.getPreset((uint8_t)p);
-        ISFPresetData& pd = data.presets[p];
-        pd.thresholdDb = preset.thresholdDb;
-        pd.pregainDb   = preset.filters.getPregain();
-        for (int b = 0; b < MAX_EQ_BANDS; b++) {
-            EQFilterParams currentBandPreset = preset.filters.getBandParams(b);
-            pd.bands[b].enabled = currentBandPreset.enabled;
-            pd.bands[b].type    = currentBandPreset.type;
-            pd.bands[b].f0      = currentBandPreset.f0;
-            pd.bands[b].gain    = currentBandPreset.gain;
-            pd.bands[b].Q       = currentBandPreset.Q;
+/** Every block that exists: its record, or factory values. Audio task, between two blocks. */
+static void applyRecords(DspPipeline& pl, const uint8_t* records, size_t size) {
+    for (uint8_t id = 1; id < BLOCK_ID_PORT; id++) {
+        DspModule* m = pl.getModuleById(id);
+        if (!m) continue;
+        const uint8_t* r = nullptr;
+        size_t len = 0;
+        for (size_t at = 0; !r && size - at >= BLOCK_RECORD_HEADER; at += len) {
+            const uint8_t* q = records + at;
+            len = BLOCK_RECORD_HEADER + q[3] + (size_t)q[4] * q[5];
+            if (len > size - at) break;
+            if (q[0] == id && q[1] == m->getBlockType()) r = q;
         }
+        if (r) applyBlock(*m, r, len);
+        else   resetBlock(*m);
     }
 }
 
@@ -238,21 +85,9 @@ void PresetManager::init() {
         ESP_ERROR_CHECK(nvs_flash_erase_partition("nvs2"));
         err = nvs_flash_init_partition("nvs2");
     }
-    for (int i = 0; i < MAX_PRESET_SLOTS; i++) {
-        if (!hasPreset(i)) saveDefault(i);
-    }
     if (!hasMainMenuParam()) {
-        static MainMenuParam mmparam;
-        memset(&mmparam, 0, sizeof(MainMenuParam));
-        nvs_handle_t nvs;
-        nvs_open("main_menu_param", NVS_READWRITE, &nvs);
-        mmparam.vol = 32;
-        mmparam.bass = 50;
-        mmparam.mid = 50;
-        mmparam.treble = 50;
-        nvs_set_blob(nvs, "blob", &mmparam, sizeof(MainMenuParam));
-        nvs_commit(nvs);
-        nvs_close(nvs);
+        MainMenuParam mm = {};
+        saveMainMenuParam(&mm);
     }
 }
 
@@ -263,6 +98,15 @@ void PresetManager::saveCurrentSlotIndex(uint8_t slot) {
     nvs_set_u8(nvs, "cur_slot_act", slot);
     nvs_commit(nvs);
     nvs_close(nvs);
+}
+
+bool PresetManager::isStored(uint8_t slot) {
+    nvs_handle_t nvs;
+    if (slot >= MAX_PRESET_SLOTS || nvs_open_from_partition("nvs2", getSlotKey(slot).c_str(), NVS_READONLY, &nvs) != ESP_OK) return false;
+    size_t n = 0;
+    const bool there = nvs_get_blob(nvs, "preset", nullptr, &n) == ESP_OK || nvs_get_blob(nvs, "blob", nullptr, &n) == ESP_OK;       // "blob": older firmware
+    nvs_close(nvs);
+    return there;
 }
 
 uint8_t PresetManager::getCurrentSlotIndex() {
@@ -278,229 +122,46 @@ uint8_t PresetManager::getCurrentSlotIndex() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// saveDefault
-// ─────────────────────────────────────────────────────────────────────────────
-
-void PresetManager::saveDefault(uint8_t slot) {
-    LOG_INFO(TAG, "Initializing default preset for slot %d", slot);
-
-    static PresetData pd;
-    memset(&pd, 0, sizeof(PresetData));
-    pd.valid = true;
-
-    // Chain: [0]=mainmenuParamGain enable, [1]=preEq enable,[2]=preGain enabled, [13]=postGain enabled
-    pd.en_mask    = (1u << 0) | (1u << 2) | (1u << 1) | (1u << 13);
-    pd.vol_db     = 0;
-    pd.pre_vol_db = 0;
-    pd.vol_mono   = 0;
-    pd.pre_vol_mono = 0;
-
-    // Compander defaults
-    pd.cp_thresholdDb  = -20;
-    pd.cp_ratioBelow   = 100;
-    pd.cp_ratioAbove   = 400;
-    pd.cp_attackMs     = 10;
-    pd.cp_releaseMs    = 200;
-    pd.cp_pregainQ412  = 4096;
-    pd.cp_lookaheadMs10 = 0;  // disabled by default
-
-    // Exciter defaults
-    pd.ex_cutoffFreq = 3000;
-    pd.ex_dry        = 100;
-    pd.ex_wet        = 30;
-
-    // Dynamic Bass defaults
-    pd.db_cutoffFreq          = 60;
-    pd.db_gainBoost           = 600;
-    pd.db_clipattack          = 5;
-    pd.db_cliprelease         = 200;
-    pd.db_clipfullthreshold   = -800;
-    pd.db_lookaheadMs10       = 0;
-    pd.db_neutralthreshold    = -1600;
-    pd.db_boostfullthreshold  = -2400;
-
-    // DRC defaults
-    pd.drc_mode             = DRC_MODE_FULLBAND;
-    pd.drc_crossoverflttype = DRC_CF_BUTTERWORTH_1;
-    pd.drc_crossoverfreq[0] = 120;
-    pd.drc_crossoverfreq[1] = 6000;
-    pd.drc_Q[0] = 724;
-    pd.drc_Q[1] = 724;
-    for (int i = 0; i < 4; i++) {
-        pd.drc_thresholdDb[i] = -1500;
-        pd.drc_ratio[i] = 400;
-        pd.drc_attackMs[i] = 5;
-        pd.drc_releaseMs[i] = 160;
-        pd.drc_pregain[i] = 0;
-        pd.drc_lookaheadMs[i] = 0;
-    }
-
-    // DynEQ defaults
-    pd.deq_lowThresh  = -4000;
-    pd.deq_normThresh = -2000;
-    pd.deq_highThresh = -600;
-    pd.deq_attackMs      = 10;
-    pd.deq_releaseMs     = 100;
-    pd.deq_lookaheadMs10 = 0;
-
-    // EQ bands: all disabled defaults
-    for (int b = 0; b < MAX_EQ_BANDS; b++) {
-        EQFilterParams def;
-        def.enabled = false;
-        def.f0      = 1000;
-        def.Q       = 724;
-        def.gain    = 0;
-        def.type    = 0;
-        pd.eq1_bands[b] = pd.eq2_bands[b] =
-        pd.deq_low_bands[b] = pd.deq_high_bands[b] =
-        pd.eql_bands[b] = pd.eqr_bands[b] = def;
-    }
-
-    EQFilterParams preeqParam[3] = {
-        { true,  EQ_FILTER_TYPE_LOW_SHELF, 80, 724, 0 },
-        { true,  EQ_FILTER_TYPE_PEAKING, 1000, 724, 0 },
-        { true,  EQ_FILTER_TYPE_HIGH_SHELF, 8000, 724, 0 }
-    };
-
-    for (int b = 0; b < 3; b++) {
-        pd.preeq_bands[b] = preeqParam[b];
-    }
-
-    // ISF defaults:
-    //   ISF1 = loudness-dependent bass curve (5 presets)
-    //   ISF2 = flat passthrough (1 preset, ready for user customization)
-    makeDefaultIsfInstance(pd.isf1, true,  DSP_SAMPLE_RATE_DEFAULT);
-    makeDefaultIsfInstance(pd.isf2, false, DSP_SAMPLE_RATE_DEFAULT);
-
-    String key = getSlotKey(slot);
-    nvs_handle_t nvssave;
-    nvs_open_from_partition("nvs2", key.c_str(), NVS_READWRITE, &nvssave);
-    nvs_set_blob(nvssave, "blob", &pd, sizeof(PresetData));
-    nvs_commit(nvssave);
-    nvs_close(nvssave);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // savePreset
 // ─────────────────────────────────────────────────────────────────────────────
 
 bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
     if (slot >= MAX_PRESET_SLOTS) return false;
 
+    // Copied by the audio task between two blocks: after every command sent before, and none of them half done
+    std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[PRESET_MAX]);
+    size_t n = 0;
+    if (data) {
+        Hold lock(pipeline.graphLock());
+        auto job = [&]() { n = packPreset(pipeline, data.get()); };
+        onAudio(job, true);
+    }
+    if (!n) {
+        LOG_ERROR(TAG, "Slot %d not saved: %s", slot, data ? "more blocks than a slot can hold" : "no memory");
+        return false;
+    }
+    const uint16_t crc = presetCrc(data.get(), n);      // here: too slow for the audio task
+    data[2] = (uint8_t)crc; data[3] = (uint8_t)(crc >> 8);
+
     g_inNvsSaving = true;
-
-    static PresetData pd;
-    memset(&pd, 0, sizeof(PresetData));
-    pd.valid = true;
-
-    // Enable mask
-    uint16_t mask = 0;
-    DspModule** chain = pipeline.getChain();
-    for (size_t i = 0; i < pipeline.getChainLength(); i++) {
-        if (chain[i]->isEnabled()) mask |= (1u << i);
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open_from_partition("nvs2", getSlotKey(slot).c_str(), NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(nvs, "preset", data.get(), n);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        // What older firmware saved there would count more: only now it can go
+        for (const char* key : { "graph", "order", "suborder", "sub", "blob" }) {
+            if (err != ESP_OK) break;
+            err = nvs_erase_key(nvs, key);
+            if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        }
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
     }
-    pd.en_mask    = mask;
-    pd.vol_db     = pipeline.getPostGain()._gainDb;
-    pd.pre_vol_db = pipeline.getPreGain()._gainDb;
-    pd.vol_mono   = pipeline.getPostGain().isMono() ? 1 : 0;
-    pd.pre_vol_mono = pipeline.getPreGain().isMono() ? 1 : 0;
-
-    pd.preeq_pregainq88 = pipeline.getPreEq().getPregain();
-    for (int i = 0; i < 3; i++) {
-        pd.preeq_bands[i] = pipeline.getPreEq()._params[i];
-    }
-
-    // Compander
-    pd.cp_thresholdDb = pipeline.getCompander()._thresholdDb;
-    pd.cp_ratioBelow  = pipeline.getCompander()._ratioBelowQ88;
-    pd.cp_ratioAbove  = pipeline.getCompander()._ratioAboveQ88;
-    pd.cp_attackMs    = pipeline.getCompander()._attackMs;
-    pd.cp_releaseMs   = pipeline.getCompander()._releaseMs;
-    pd.cp_pregainQ412 = pipeline.getCompander()._pregainQ412;
-    pd.cp_lookaheadMs10 = (int32_t)(pipeline.getCompander()._lookaheadMs * 10.0f + 0.5f);
-
-    // Exciter
-    pd.ex_cutoffFreq = pipeline.getExciter()._fCut;
-    pd.ex_dry        = pipeline.getExciter()._dry;
-    pd.ex_wet        = pipeline.getExciter()._wet;
-
-    // Dynamic Bass
-    pd.db_cutoffFreq         = pipeline.getDynamicBass().getCutoffFreq();
-    pd.db_gainBoost          = pipeline.getDynamicBass().getGainBoost();
-    pd.db_enhanced           = pipeline.getDynamicBass().getEnhanced();
-    pd.db_clipfullthreshold  = pipeline.getDynamicBass().getClipFullThresh();
-    pd.db_neutralthreshold   = pipeline.getDynamicBass().getNeutralThresh();
-    pd.db_boostfullthreshold = pipeline.getDynamicBass().getBoostFullThresh();
-    pd.db_clipattack         = pipeline.getDynamicBass().getClipAttack();
-    pd.db_cliprelease        = pipeline.getDynamicBass().getClipRelease();
-    pd.db_lookaheadMs10      = (int32_t)(pipeline.getDynamicBass()._lookaheadMs * 10.0f + 0.5f);
-
-    // DRC (fullband band[3])
-    pd.drc_mode             = (int32_t)pipeline.getDrc()._mode;
-    pd.drc_crossoverflttype = pipeline.getDrc()._cfType;
-    pd.drc_crossoverfreq[0] = pipeline.getDrc()._fc[0];
-    pd.drc_crossoverfreq[1] = pipeline.getDrc()._fc[1];
-    pd.drc_Q[0]             = pipeline.getDrc()._qLp;
-    pd.drc_Q[1]             = pipeline.getDrc()._qHp;
-
-    for (int b = 0; b < 4; b++) {
-        pd.drc_thresholdDb[b] = pipeline.getDrc()._bands[b].thresholdDb * 100.0f;
-        pd.drc_ratio[b]       = pipeline.getDrc()._bands[b].ratioX100;
-        pd.drc_attackMs[b]    = pipeline.getDrc()._bands[b].attackMs;
-        pd.drc_releaseMs[b]   = pipeline.getDrc()._bands[b].releaseMs;
-        pd.drc_pregain[b] = pipeline.getDrc()._bands[b].pregainIn * 100.0f;
-        pd.drc_lookaheadMs[b] = (int32_t)(pipeline.getDrc()._bands[b].lookaheadMs + 0.5f);
-    }
-
-    // EQ1 / EQ2
-    pd.eq1_pregain_q88 = pipeline.getEqDsp_1().getPregain();
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pd.eq1_bands[i] = pipeline.getEqDsp_1()._params[i];
-
-    pd.eq2_pregain_q88 = pipeline.getEqDsp_2().getPregain();
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pd.eq2_bands[i] = pipeline.getEqDsp_2()._params[i];
-
-    // DynEQ
-    pd.deq_lowThresh  = pipeline.getDynamicEq()._lowThreshDb;
-    pd.deq_normThresh = pipeline.getDynamicEq()._normalThreshDb;
-    pd.deq_highThresh = pipeline.getDynamicEq()._highThreshDb;
-    pd.deq_attackMs      = pipeline.getDynamicEq()._attackMs;
-    pd.deq_releaseMs     = pipeline.getDynamicEq()._releaseMs;
-    pd.deq_lookaheadMs10 = (int32_t)(pipeline.getDynamicEq()._lookaheadMs * 10.0f + 0.5f);
-
-    pd.deq_low_pregain_q88  = pipeline.getDynamicEq().getEqLow().getPregain();
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pd.deq_low_bands[i] = pipeline.getDynamicEq()._eqLow._params[i];
-
-    pd.deq_high_pregain_q88 = pipeline.getDynamicEq().getEqHigh().getPregain();
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pd.deq_high_bands[i] = pipeline.getDynamicEq()._eqHigh._params[i];
-
-    // Left Right EQ
-    pd.eql_pregain_q88 = pipeline.getLeftRightEq().getEqLeft().getPregain();
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pd.eql_bands[i] = pipeline.getLeftRightEq().getEqLeft()._params[i];
-
-    pd.eqr_pregain_q88 = pipeline.getLeftRightEq().getEqRight().getPregain();
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pd.eqr_bands[i] = pipeline.getLeftRightEq().getEqRight()._params[i];
-
-    // ISF
-    saveIsfInstance(pd.isf1, pipeline.getIsf1());
-    saveIsfInstance(pd.isf2, pipeline.getIsf2());
-
-    String key = getSlotKey(slot);
-    nvs_handle_t nvssave;
-    nvs_open_from_partition("nvs2", key.c_str(), NVS_READWRITE, &nvssave);
-    nvs_set_blob(nvssave, "blob", &pd, sizeof(PresetData));
-    nvs_commit(nvssave);
-    nvs_close(nvssave);
-
-    LOG_INFO(TAG, "Saved preset to slot %d", slot);
-
     g_inNvsSaving = false;
 
+    if (err != ESP_OK) { LOG_ERROR(TAG, "Slot %d not saved: NVS error 0x%x (%u bytes)", slot, (unsigned)err, (unsigned)n); return false; }
+    LOG_INFO(TAG, "Saved preset to slot %d (%u bytes)", slot, (unsigned)n);
     return true;
 }
 
@@ -508,139 +169,139 @@ bool PresetManager::savePreset(uint8_t slot, DspPipeline& pipeline) {
 // loadPreset
 // ─────────────────────────────────────────────────────────────────────────────
 
-bool PresetManager::loadPreset(uint8_t slot, DspPipeline& pipeline) {
+bool PresetManager::prepare(DspPipeline& pl, DspPipeline::GraphUpdate& u, uint8_t slot, bool viaQueue) {
+    GraphResult r = pl.prepareGraph(u);
+    if (r.err == GRAPH_ERR_MEMORY) {
+        // The blocks of the preset in use may be in the way. Without them this one has the memory it was saved with.
+        std::unique_ptr<DspPipeline::GraphUpdate> f(new (std::nothrow) DspPipeline::GraphUpdate);
+        if (f) pl.factoryGraph(f->graph);
+        if (f && pl.prepareGraph(*f).err == GRAPH_OK) {
+            auto use = [&]() { pl.useGraph(*f); };
+            onAudio(use, viaQueue);
+            f.reset();
+            for (int ms = 0; ms < 400 && pl.graphBusy(); ms += 2) {
+                auto quiet = [&]() { pl.serviceGraph(true); };      // no sound, so nobody else switches
+                if (viaQueue && _aq && !_aq->audioIdlePublic()) delay(2);
+                else onAudio(quiet, viaQueue);
+            }
+            pl.freeRetired();
+            r = pl.prepareGraph(u);
+        }
+    }
+    if (r.err == GRAPH_OK) return true;
+    LOG_WARN(TAG, "Slot %d: effect graph refused (error %d, block %d), using the factory graph", slot, (int)r.err, r.node);
+    pl.factoryGraph(u.graph);
+    return pl.prepareGraph(u).err == GRAPH_OK;
+}
+
+bool PresetManager::load(uint8_t slot, DspPipeline& pipeline, PresetPostApplyFn post, void* postCtx, bool viaQueue) {
     if (slot >= MAX_PRESET_SLOTS) return false;
+    std::unique_ptr<DspPipeline::GraphUpdate> u(new (std::nothrow) DspPipeline::GraphUpdate);
+    if (!u) { LOG_ERROR(TAG, "Slot %d not loaded: no memory", slot); return false; }
 
-    String key = getSlotKey(slot);
-    nvs_handle_t nvsload;
-    esp_err_t openErr = nvs_open_from_partition("nvs2", key.c_str(), NVS_READONLY, &nvsload);
-    if (openErr != ESP_OK) {
-        LOG_WARN(TAG, "Slot %d nvs_open failed (err=%d). Re-initializing.", slot, openErr);
-        saveDefault(slot);
-        return false;
+    // Reading and checking stays on the task of the caller
+    std::unique_ptr<uint8_t[]> data;
+    const uint8_t* records = nullptr;
+    size_t size = 0;
+    int    found = 0;                                   // 1: there is something, -1: no memory to read it
+    auto readNew = [&](nvs_handle_t h) {
+        size_t n = 0;
+        if (nvs_get_blob(h, "preset", nullptr, &n) != ESP_OK || !n) return 0;
+        data.reset(new (std::nothrow) uint8_t[n]);
+        if (!data) return -1;
+        if (nvs_get_blob(h, "preset", data.get(), &n) == ESP_OK && unpackPreset(data.get(), n, u->graph, records, size)) return 1;
+        LOG_WARN(TAG, "Slot %d: damaged preset", slot);
+        return 0;
+    };
+    auto readOld = [&](nvs_handle_t h) {
+        const int n = readV20(h, pipeline, u->graph, data);
+        records = data.get();
+        size    = n > 0 ? (size_t)n : 0;
+        return n > 0 ? 1 : n;
+    };
+    nvs_handle_t nvs;
+    if (nvs_open_from_partition("nvs2", getSlotKey(slot).c_str(), NVS_READONLY, &nvs) == ESP_OK) {
+        const bool old = savedByV20(nvs);
+        if (old)            found = readOld(nvs);
+        if (!found)         found = readNew(nvs);
+        if (!found && !old) found = readOld(nvs);       // defaults of older firmware, or a slot from before chain orders
+        nvs_close(nvs);
+    }
+    if (found < 0) { LOG_ERROR(TAG, "Slot %d not loaded: no memory", slot); return false; }
+    if (!found) { pipeline.factoryGraph(u->graph); size = 0; }
+
+    Hold lock(pipeline.graphLock());
+    if (!prepare(pipeline, *u, slot, viaQueue)) { LOG_ERROR(TAG, "Slot %d not loaded: no effect graph", slot); return false; }
+    if (viaQueue && _aq && !pipeline.isRunning(*u)) {
+        // Another graph: fade out before the new parameters, so that they are not heard on the old graph.
+        pipeline.requestSilence();
+        for (int ms = 0; ms < 60 && !pipeline.isSilent() && !_aq->audioIdlePublic(); ms += 2) delay(2);
     }
 
-    static PresetData pd;
-    memset(&pd, 0, sizeof(PresetData));
-    size_t len = sizeof(PresetData);  // MUST be set to buffer capacity before nvs_get_blob
-    esp_err_t getErr = nvs_get_blob(nvsload, "blob", &pd, &len);
+    // Between two blocks, as ONE job, so the preset appears atomically
+    auto job = [&]() {
+        pipeline.useGraph(*u);
+        applyRecords(pipeline, records, size);
+        if (post) post(postCtx, pipeline);
+        currentpresetidx = slot;
+    };
+    onAudio(job, viaQueue);
 
-    if (getErr != ESP_OK || len != sizeof(PresetData)) {
-        nvs_close(nvsload);
-        LOG_WARN(TAG, "Slot %d incompatible (err=%d, got %u, expected %u). Re-initializing.",
-            slot, getErr, (unsigned)len, (unsigned)sizeof(PresetData));
-        saveDefault(slot);
-        return false;
-    }
-
-    nvs_close(nvsload);
-
-    if (!pd.valid) {
-        LOG_WARN(TAG, "Slot %d invalid flag.", slot);
-        return false;
-    }
-
-    // Apply enable mask
-    DspModule** chain = pipeline.getChain();
-    for (size_t i = 0; i < pipeline.getChainLength(); i++) {
-        chain[i]->setEnabled((pd.en_mask >> i) & 1);
-    }
-
-    pipeline.getPostGain().setGainDb(pd.vol_db);
-    pipeline.getPreGain().setGainDb(pd.pre_vol_db);
-    pipeline.getPostGain().setMono(pd.vol_mono != 0);
-    pipeline.getPreGain().setMono(pd.pre_vol_mono != 0);
-
-    pipeline.getPreEq().setPregain(pd.preeq_pregainq88);
-    for (int i = 0; i < 3; i++)
-        pipeline.getPreEq().setBand(i, pd.preeq_bands[i]);
-
-    pipeline.getCompander().setThreshold(pd.cp_thresholdDb);
-    pipeline.getCompander().setRatioBelow(pd.cp_ratioBelow);
-    pipeline.getCompander().setRatioAbove(pd.cp_ratioAbove);
-    pipeline.getCompander().setAttackTime(pd.cp_attackMs);
-    pipeline.getCompander().setReleaseTime(pd.cp_releaseMs);
-    pipeline.getCompander().setPregain(pd.cp_pregainQ412);
-    pipeline.getCompander().setLookahead((float)pd.cp_lookaheadMs10 / 10.0f);
-
-    pipeline.getExciter().setCutoffFreq(pd.ex_cutoffFreq);
-    pipeline.getExciter().setDry(pd.ex_dry);
-    pipeline.getExciter().setWet(pd.ex_wet);
-
-    pipeline.getDynamicBass().setCutoffFreq(pd.db_cutoffFreq);
-    pipeline.getDynamicBass().setGainBoost(pd.db_gainBoost);
-    pipeline.getDynamicBass().setEnhanced(pd.db_enhanced);
-    pipeline.getDynamicBass().setBoostFullThreshold(pd.db_boostfullthreshold);
-    pipeline.getDynamicBass().setNeutralThreshold(pd.db_neutralthreshold);
-    pipeline.getDynamicBass().setClipFullThreshold(pd.db_clipfullthreshold);
-    pipeline.getDynamicBass().setClipAttack(pd.db_clipattack);
-    pipeline.getDynamicBass().setClipRelease(pd.db_cliprelease);
-    pipeline.getDynamicBass().setLookahead((float)pd.db_lookaheadMs10 / 10.0f);
-
-    pipeline.getEqDsp_1().setPregain(pd.eq1_pregain_q88);
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pipeline.getEqDsp_1().setBand(i, pd.eq1_bands[i]);
-
-    pipeline.getEqDsp_2().setPregain(pd.eq2_pregain_q88);
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pipeline.getEqDsp_2().setBand(i, pd.eq2_bands[i]);
-
-    pipeline.getDynamicEq().setLowEnergyThreshold(pd.deq_lowThresh);
-    pipeline.getDynamicEq().setNormalEnergyThreshold(pd.deq_normThresh);
-    pipeline.getDynamicEq().setHighEnergyThreshold(pd.deq_highThresh);
-    pipeline.getDynamicEq().setAttackTime(pd.deq_attackMs);
-    pipeline.getDynamicEq().setReleaseTime(pd.deq_releaseMs);
-    pipeline.getDynamicEq().setLookahead((float)pd.deq_lookaheadMs10 / 10.0f);
-
-    pipeline.getDynamicEq().getEqLow().setPregain(pd.deq_low_pregain_q88);
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pipeline.getDynamicEq().getEqLow().setBand(i, pd.deq_low_bands[i]);
-
-    pipeline.getDynamicEq().getEqHigh().setPregain(pd.deq_high_pregain_q88);
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pipeline.getDynamicEq().getEqHigh().setBand(i, pd.deq_high_bands[i]);
-
-    pipeline.getDrc().setMode((DRCMode)pd.drc_mode);
-    pipeline.getDrc().setCrossoverType((DRCCrossoverType)pd.drc_crossoverflttype);
-    pipeline.getDrc().setCrossoverFreq(0, pd.drc_crossoverfreq[0]);
-    pipeline.getDrc().setCrossoverFreq(1, pd.drc_crossoverfreq[1]);
-    pipeline.getDrc().setCrossoverQ(0, pd.drc_Q[0]);
-    pipeline.getDrc().setCrossoverQ(1, pd.drc_Q[1]);
-
-    for (int i = 0; i < 4; i++) {
-        pipeline.getDrc()._bands[i].thresholdDb = (float)pd.drc_thresholdDb[i] / 100.0f;
-        pipeline.getDrc()._bands[i].ratioX100 = pd.drc_ratio[i];
-        pipeline.getDrc()._bands[i].attackMs = pd.drc_attackMs[i];
-        pipeline.getDrc()._bands[i].releaseMs = pd.drc_releaseMs[i];
-        pipeline.getDrc()._bands[i].pregainIn = (float)pd.drc_pregain[i] / 100.0f;
-        pipeline.getDrc()._bands[i].lookaheadMs= pd.drc_lookaheadMs[i];
-    }
-
-    pipeline.getLeftRightEq().getEqLeft().setPregain(pd.eql_pregain_q88);
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pipeline.getLeftRightEq().setEqLeft(i, pd.eql_bands[i]);
-
-    pipeline.getLeftRightEq().getEqRight().setPregain(pd.eqr_pregain_q88);
-    for (int i = 0; i < MAX_EQ_BANDS; i++)
-        pipeline.getLeftRightEq().setEqRight(i, pd.eqr_bands[i]);
-
-    // ISF
-    loadIsfInstance(pipeline.getIsf1(), pd.isf1, pipeline.getIsf1()._sampleRate);
-    loadIsfInstance(pipeline.getIsf2(), pd.isf2, pipeline.getIsf2()._sampleRate);
-
-    currentpresetidx = slot;
-
-    LOG_INFO(TAG, "Loaded preset from slot %d", slot);
-
+    LOG_INFO(TAG, "Loaded preset from slot %d%s", slot, found ? "" : " (empty: factory settings)");
     return true;
+}
+
+bool PresetManager::reinit(DspPipeline& pipeline, int32_t sampleRate, int32_t numChannels) {
+    Hold lock(pipeline.graphLock());                    // before the queue, as everywhere
+    std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[PRESET_MAX]);
+    size_t n = 0;
+    auto job = [&]() {
+        // init() keeps the graph and its blocks, but not their values. The volume is in no preset
+        n = data ? packPreset(pipeline, data.get()) : 0;
+        const int16_t volume = pipeline.getMMParamGain().getGainDb();
+        pipeline.init(sampleRate, numChannels);
+        if (n) {
+            const size_t head = PRESET_HEAD + (data[4] | data[5] << 8);
+            applyRecords(pipeline, data.get() + head, n - head);
+        } else {
+            load(getCurrentSlotIndex(), pipeline, nullptr, nullptr, false);
+        }
+        pipeline.getMMParamGain().setGainDb(volume);
+    };
+    if (_aq) _aq->exclusive(job);
+    else     job();
+    if (n) LOG_INFO(TAG, "Graph and settings kept (%u bytes)", (unsigned)n);
+    else   LOG_WARN(TAG, "Graph and settings not kept: %s", data ? "more blocks than a slot can hold" : "no memory");
+    return n != 0;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // loadMainMenuParam/saveMainMenuParam
 // ─────────────────────────────────────────────────────────────────────────────
 
+void applyMainMenuParam(void* ctx, DspPipeline& pl) {
+    const MainMenuParam& mm = *static_cast<const MainMenuParam*>(ctx);
+    applyMenuVolume(mm, pl);
+    for (uint8_t i = 0; i < 3; i++) applyMenuTone(mm, i, pl);
+}
+
+void applyMenuVolume(const MainMenuParam& mm, DspPipeline& pl) {
+    pl.getMMParamGain().setGainDb(FLOAT_TO_DB_Q8(mm.vol));
+    pl.getMMParamGain().setMute(mm.vol <= MENU_VOLUME_MIN_DB);
+}
+
+void applyMenuTone(const MainMenuParam& mm, uint8_t tone, DspPipeline& pl) {
+    EQFilterParams p = pl.getPreEq().getBandParams(tone);
+    p.gain = FLOAT_TO_DB_Q8(mm.tone[tone]);
+    pl.getPreEq().setBand(tone, p);
+}
+
+// Up to December 2026: volume 0..32 = silent..0 dB, bass, mid, treble 0..100 = -16..+16 dB
+constexpr size_t OLD_MENU_BYTES = 4;
+
 void PresetManager::loadMainMenuParam(MainMenuParam* param) {
     if (!param) return;
+    *param = {};
     nvs_handle_t nvsload;
     esp_err_t openErr = nvs_open("main_menu_param", NVS_READONLY, &nvsload);
     if (openErr != ESP_OK) {
@@ -648,14 +309,23 @@ void PresetManager::loadMainMenuParam(MainMenuParam* param) {
         return;
     }
 
-    size_t len = sizeof(MainMenuParam);  // buffer capacity, input to nvs_get_blob
-    esp_err_t getErr = nvs_get_blob(nvsload, "blob", param, &len);
+    union { MainMenuParam now; int8_t old[OLD_MENU_BYTES]; } b;
+    size_t len = sizeof(b);  // buffer capacity, input to nvs_get_blob
+    esp_err_t getErr = nvs_get_blob(nvsload, "blob", &b, &len);
     nvs_close(nvsload);
 
-    if (getErr != ESP_OK || len != sizeof(MainMenuParam)) {
+    if (getErr == ESP_OK && len == OLD_MENU_BYTES) {
+        const int8_t* o = b.old;
+        const MainMenuParam was = { MENU_VOLUME_MIN_DB + 2.0f * o[0], { 0.32f * (o[1] - 50), 0.32f * (o[2] - 50), 0.32f * (o[3] - 50) } };
+        b.now = was;
+    } else if (getErr != ESP_OK || len != sizeof(MainMenuParam)) {
         LOG_WARN(TAG, "main_menu_param read failed (err=%d, got %u, expected %u)",
             getErr, (unsigned)len, (unsigned)sizeof(MainMenuParam));
+        return;
     }
+    auto inside = [](float v, float low, float high) { return v == v ? constrain(v, low, high) : 0.0f; };
+    param->vol = inside(b.now.vol, MENU_VOLUME_MIN_DB, 0.0f);
+    for (int i = 0; i < 3; i++) param->tone[i] = inside(b.now.tone[i], -24.0f, 24.0f);
 }
 
 void PresetManager::saveMainMenuParam(MainMenuParam* param) {
@@ -673,28 +343,13 @@ void PresetManager::saveMainMenuParam(MainMenuParam* param) {
     g_inNvsSaving = false;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// hasPreset / getSlotKey
-// ─────────────────────────────────────────────────────────────────────────────
-
 bool PresetManager::hasMainMenuParam() {
-    size_t len;
+    size_t len = 0;
     nvs_handle_t nvsload;
-    nvs_open("main_menu_param", NVS_READONLY, &nvsload);
+    if (nvs_open("main_menu_param", NVS_READONLY, &nvsload) != ESP_OK) return false;
     nvs_get_blob(nvsload, "blob", NULL, &len);
     nvs_close(nvsload);
-    return len == sizeof(MainMenuParam);
-}
-
-bool PresetManager::hasPreset(uint8_t slot) {
-    if (slot >= MAX_PRESET_SLOTS) return false;
-    String key = getSlotKey(slot);
-    size_t len;
-    nvs_handle_t nvsload;
-    nvs_open_from_partition("nvs2", key.c_str(), NVS_READONLY, &nvsload);
-    nvs_get_blob(nvsload, "blob", NULL, &len);
-    nvs_close(nvsload);
-    return len == sizeof(PresetData);
+    return len == sizeof(MainMenuParam) || len == OLD_MENU_BYTES;
 }
 
 String PresetManager::getSlotKey(uint8_t slot) {

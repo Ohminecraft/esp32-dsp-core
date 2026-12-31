@@ -17,7 +17,6 @@
 #include "battery_monitor.h"
 #include "../../utils/debug_log.h"
 #include "pin_config.h"
-#include <Wire.h>
 #include <nvs_flash.h>
 #include <nvs.h>
 #include <Arduino.h>
@@ -85,7 +84,7 @@ bool BatteryMonitor::begin(uint8_t sdaPin, uint8_t sclPin) {
     #if defined(BATT_CHARGING) && BATT_CHARGING > 0
         pinMode(BATT_CHARGING, INPUT);
     #endif
-    Wire.begin(sdaPin, sclPin);
+    g_i2c.begin(sdaPin, sclPin);
 
     // _ina.begin() only checks whether the address ACKs on the bus.
     // Also check the Manufacturer ID (0x5449) to make sure it's really an INA226.
@@ -154,9 +153,20 @@ bool BatteryMonitor::begin(uint8_t sdaPin, uint8_t sclPin) {
 void BatteryMonitor::update() {
     if (!_status.inaPresent) return;
 
+    if (_newConfig.exchange(false)) {
+        const uint8_t before = _cfg.cellS;
+        _cfg = _wanted;
+        if (_cfg.cellS != before) {     // the charge worked out for another number of cells is wrong: start from the voltage
+            _consumedMah = (1.0f - ocvToSoc(_ina.getBusVoltage() / (float)_cfg.cellS)) * (float)_cfg.cellMah;
+            _socFilterInit = _cycleArmed = false;
+        }
+        applyConfig();
+    }
+
     uint32_t now = millis();
     if (now - _lastUpdateMs < UPDATE_INTERVAL_MS) return;
-    float dtS = (float)(now - _lastUpdateMs) / 1000.0f;
+    const uint32_t sinceMs = now - _lastUpdateMs;
+    float dtS = (float)sinceMs / 1000.0f;
     _lastUpdateMs = now;
 
     // ── Read directly through the library (sign + LSB scaling handled for us) ──
@@ -191,10 +201,18 @@ void BatteryMonitor::update() {
     float packMinV  = LIION_CELL_MIN_V  * _cfg.cellS;
     float packWarnV = LIION_CELL_WARN_V * _cfg.cellS;
 
+    const bool low = _status.currentMa > 0.0f && _status.busVoltage < packMinV;
+    _lowMs = low ? _lowMs + sinceMs : 0;
+
     BatteryState newState;
-    if (_status.currentMa < 0.0f || digitalRead(BATT_CHARGING)) {          // >0.0 mA flowing in = charging
+    #if defined(BATT_CHARGING) && BATT_CHARGING > 0
+        if (digitalRead(BATT_CHARGING)) {
+            newState = BatteryState::CHARGING;
+        } else
+    #endif
+    if (_status.currentMa <= 0.0f) {          // >0.0 mA flowing in = charging
         newState = BatteryState::CHARGING;
-    } else if (_status.busVoltage < packMinV) {
+    } else if (low && _lowMs >= LIION_LOW_MS) {
         newState = BatteryState::CRITICAL;
     } else if (_status.busVoltage < packWarnV) {
         newState = BatteryState::WARNING;

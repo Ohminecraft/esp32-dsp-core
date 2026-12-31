@@ -14,20 +14,30 @@
 
 // ── public: init ─────────────────────────────────────────────────────────────
 
-void WiFiManager::init() {
-    WiFi.mode(WIFI_STA); // needed before disconnect
-    WiFi.disconnect(true);
-    delay(100);
-
+bool WiFiManager::init() {
+    // Music plays meanwhile. What the driver would store by itself (mode, names) stops both cores, and _saveNVS() keeps it anyway;
+    // each start of the radio keeps core 0 busy, so it is started once, in the right mode.
+    WiFi.persistent(false);
     _loadApNVS(); // load root AP override (if any) before the first _startAP()/_startSTA()
+    const bool saved = _loadNVS();
+    if (!WiFi.mode(saved ? WIFI_STA : WIFI_AP)) return false;
 
-    if (_loadNVS()) {
+    if (saved) {
         LOG_INFO(TAG, "Saved STA config found — SSID: %s", _staSsid);
         _startSTA();
     } else {
         LOG_INFO(TAG, "No saved config — starting AP mode");
         _startAP();
     }
+    return WiFi.getMode() != WIFI_MODE_NULL;
+}
+
+void WiFiManager::stop() {
+    _ready = false;
+    _isConnectingSTA = false;
+    MDNS.end();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
 }
 
 // ── public: status ────────────────────────────────────────────────────────────
@@ -38,7 +48,7 @@ IPAddress WiFiManager::getIP() const {
 }
 
 String WiFiManager::getSSID() const {
-    if (_apMode) return String(WIFI_AP_SSID);
+    if (_apMode) return String(_apSsidOverride[0] ? _apSsidOverride : WIFI_AP_SSID);
     return WiFi.SSID();
 }
 
@@ -209,7 +219,7 @@ void WiFiManager::_startSTA() {
     }
 
     WiFi.begin(_staSsid, _staPass);
-    LOG_INFO(TAG, "Connecting to '%s', Pass:'%s'...", _staSsid, _staPass);
+    LOG_INFO(TAG, "Connecting to '%s'...", _staSsid);
 }
 
 void WiFiManager::loop() {

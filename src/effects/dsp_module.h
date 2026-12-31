@@ -21,6 +21,7 @@
 #include <atomic>
 #include "config.h"
 #include "dsp_types.h"
+#include "dsp_graph.h"        // BlockType
 #include "../utils/debug_log.h"
 
 struct SharedScratchpad;
@@ -28,6 +29,10 @@ struct SharedScratchpad;
 class DspModule {
 public:
     virtual ~DspModule() = default;
+
+    // Running average of the cycles process() takes per frame. Used to place the core split (dsp_split.h).
+    // Written by whichever task runs the module, read only while that task is idle.
+    uint32_t loadCyc = 0;
 
     SharedScratchpad* _scratchpad = nullptr;
     void setScratchpad(SharedScratchpad* pad) { _scratchpad = pad; }
@@ -80,12 +85,26 @@ public:
      */
     bool isEnabled() const { return _enabled; }
 
+    // CPU profile (Debug tab): cycles spent in process(), written by the audio task, read and cleared by the control task
+    volatile uint32_t profSum = 0, profMax = 0, profN = 0;
+    void profAdd(uint32_t cycles) {
+        profSum = profSum + cycles;
+        if (cycles > profMax) profMax = cycles;
+        profN = profN + 1;
+    }
+
     /**
      * Reset all internal state (delay lines, envelope followers, etc.).
      * Called automatically when module is disabled.
      * Can also be called manually to clear state.
      */
     virtual void reset() = 0;
+
+    /**
+     * Delay (in frames) this module currently adds to the audio, e.g. by lookahead.
+     * The pipeline uses it to keep the sub output time-aligned with the mains.
+     */
+    virtual int latencySamples() const { return 0; }
 
     /**
      * Get human-readable module name for debug/logging.
@@ -97,8 +116,27 @@ public:
      */
     virtual uint8_t getModuleId() const = 0;
 
+    /** What kind of block this is (BlockType). Each effect also has it as the constant BLOCK_TYPE. */
+    virtual uint8_t getBlockType() const { return 0; }
+
+    /** Form its filters are calculated in (FilterForm). The curve stays the same and a change is not heard; only between
+     *  blocks, as it designs all filters again. Kept by init(). Blocks without filters: always FILTER_BIQUAD. */
+    virtual bool hasFilters() const { return false; }
+    uint8_t filterForm() const { return _filterForm; }
+    void setFilterForm(uint8_t form) {
+        if (!hasFilters() || form == _filterForm) return;
+        _filterForm = form;
+        useFilterForm();
+    }
+
+    DspModule* nextBlock = nullptr;     // list of blocks the user added (DspPipeline)
+
 protected:
+    /** Hand _filterForm to every Biquad (setForm) and design those in use again. */
+    virtual void useFilterForm() {}
+
     std::atomic<bool> _enabled = false;     // Default: disabled
+    uint8_t _filterForm  = FILTER_BIQUAD;
     int32_t _sampleRate  = DSP_SAMPLE_RATE_DEFAULT;
     int32_t _numChannels = DSP_NUM_CHANNELS;
 };

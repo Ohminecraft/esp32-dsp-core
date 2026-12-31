@@ -76,12 +76,9 @@ void DRC::reset() {
             _xoverHp[c][s].reset();
         }
     }
-    // Zero sub-band buffers if mapped
-    if (_subBandPtr[0]) {
-        for (int b = 0; b < 3; b++) {
-            if (_subBandPtr[b]) memset(_subBandPtr[b], 0, DSP_FRAME_SAMPLES * sizeof(float));
-        }
-    }
+    _apComp.reset();
+    // NOTE: the sub-band buffers live in the shared scratchpad and are fully rewritten every frame,
+    // so they are deliberately NOT cleared here (clearing them could wipe another module's data).
 }
 
 // ============================================================================
@@ -97,13 +94,45 @@ void DRC::recalcBand(uint8_t band) {
     b.attackCoeff  = DynamicsProcessor::calcCoeff(_sampleRate, b.attackMs);
     b.releaseCoeff = DynamicsProcessor::calcCoeff(_sampleRate, b.releaseMs);
 
-    // Lookahead: ms → samples
-    if (b.lookaheadMs <= 0.0f) {
-        b.lookaheadSamples = 0;
-    } else {
-        int s = (int)(b.lookaheadMs * 0.001f * (float)_sampleRate + 0.5f);
-        b.lookaheadSamples = (s > DRCBand::DRC_LOOKAHEAD_MAX) ? DRCBand::DRC_LOOKAHEAD_MAX : s;
+    updateLookahead();
+}
+
+// ============================================================================
+// updateLookahead — ms → samples
+//
+// In multi-band mode the bands run in parallel and are summed again, so they must all have the
+// same delay (otherwise they cancel around the crossovers). The longest setting wins.
+// ============================================================================
+void DRC::updateLookahead() {
+    const int n = getNumBands();
+    auto toSamples = [this](float ms) -> int {
+        if (ms <= 0.0f) return 0;
+        const int s = (int)(ms * 0.001f * (float)_sampleRate + 0.5f);
+        return (s > DRCBand::DRC_LOOKAHEAD_MAX) ? DRCBand::DRC_LOOKAHEAD_MAX : s;
+    };
+
+    int common = 0;
+    if (n > 1) {
+        for (int i = 1; i <= n; i++) {
+            const int s = toSamples(_bands[i].lookaheadMs);
+            if (s > common) common = s;
+        }
     }
+
+    for (int i = 0; i < MAX_BANDS; i++) {
+        DRCBand& b = _bands[i];
+        const int s = (n > 1 && i >= 1 && i <= n) ? common : toSamples(b.lookaheadMs);
+        if (s == b.lookaheadSamples) continue;
+        b.lookaheadSamples = s;
+        flushDelay(b);
+    }
+}
+
+void DRC::flushDelay(DRCBand& b) {
+    if (b.laDelayBuf) {
+        memset(b.laDelayBuf, 0, (DRCBand::DRC_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
+    }
+    b.laWriteIdx = 0;
 }
 
 // ============================================================================
@@ -123,6 +152,9 @@ void DRC::designCrossover(uint8_t idx) {
     const float qLp = (float)_qLp / 1024.0f;
     const float qHp = (float)_qHp / 1024.0f;
 
+    // All-pass matching crossover 2's LR4 (LP + HP): keeps the low band in phase in 3-band mode.
+    if (idx == 1) _apComp.designAllPass(fc, 0.7071f, fs);
+
     switch (_cfType) {
 
         case DRC_CF_BUTTERWORTH_1:
@@ -134,11 +166,25 @@ void DRC::designCrossover(uint8_t idx) {
             break;
 
         case DRC_CF_LR2:
-            // 2nd-order LR: 1 Butterworth biquad Q=0.7071, stage[1] bypass
+#if DRC_LR2_FIX
+            // Correct 2nd-order Linkwitz-Riley: Q = 0.5 (two cascaded 1st-order poles).
+            // LP and HP are 180 deg out of phase at fc, so the HP-derived band is SUBTRACTED
+            // in the sum (see process()): LP - HP is an all-pass, i.e. flat.
+            // The old Q = 0.7071 pair summed with the same sign has a notch at fc
+            // (-91 dB at fc, -8 dB at fc*0.75, measured).
+            // stage[1] is a second copy of the same pair; it is only used by crossover 1
+            // to build the all-pass compensation of the low band in 3-band mode.
+            _xoverLp[idx][0].design(EQ_FILTER_TYPE_LOW_PASS,  fc, 0.5f, 0.0f, fs);
+            _xoverHp[idx][0].design(EQ_FILTER_TYPE_HIGH_PASS, fc, 0.5f, 0.0f, fs);
+            _xoverLp[idx][1].design(EQ_FILTER_TYPE_LOW_PASS,  fc, 0.5f, 0.0f, fs);
+            _xoverHp[idx][1].design(EQ_FILTER_TYPE_HIGH_PASS, fc, 0.5f, 0.0f, fs);
+#else
+            // legacy: 1 Butterworth biquad Q=0.7071 (notch at fc when summed), stage[1] bypass
             _xoverLp[idx][0].design(EQ_FILTER_TYPE_LOW_PASS,  fc, 0.7071f, 0.0f, fs);
             _xoverHp[idx][0].design(EQ_FILTER_TYPE_HIGH_PASS, fc, 0.7071f, 0.0f, fs);
             _xoverLp[idx][1].design(EQ_FILTER_TYPE_LOW_PASS,  20000.0f, 0.7071f, 0.0f, fs);
             _xoverHp[idx][1].design(EQ_FILTER_TYPE_HIGH_PASS,     1.0f, 0.7071f, 0.0f, fs);
+#endif
             break;
 
         case DRC_CF_LR4:
@@ -164,6 +210,14 @@ void DRC::designCrossover(uint8_t idx) {
             _xoverLp[idx][1].design(EQ_FILTER_TYPE_LOW_PASS,  20000.0f, 0.7071f, 0.0f, fs);
             _xoverHp[idx][1].design(EQ_FILTER_TYPE_HIGH_PASS,     1.0f, 0.7071f, 0.0f, fs);
             break;
+    }
+}
+
+void DRC::useFilterForm() {
+    _apComp.setForm(_filterForm);
+    for (int i = 0; i < DRC_MAX_CROSSOVERS; i++) {
+        for (int s = 0; s < 2; s++) { _xoverLp[i][s].setForm(_filterForm); _xoverHp[i][s].setForm(_filterForm); }
+        designCrossover(i);
     }
 }
 
@@ -278,6 +332,82 @@ void IRAM_ATTR DRC::applyBandDRC(DRCBand& b, float* buf, size_t numSamples) {
 }
 
 // ============================================================================
+// applyBandDRCPlanar — same algorithm as applyBandDRC, on planar L/R buffers.
+// (Used by the multi-band path so crossovers and compressors share one de-interleave.)
+// ============================================================================
+void IRAM_ATTR DRC::applyBandDRCPlanar(DRCBand& b, float* __restrict L, float* __restrict R, size_t numSamples) {
+    float envelope   = b.state.envelope;
+    float gainLinear = b.state.gainLinear;
+
+    const float pregain      = b.pregain;
+    const float thresholdDb  = b.thresholdDb;
+    const float slopeAbove   = b.slopeAbove;
+    const float attackCoeff  = b.attackCoeff;
+    const float releaseCoeff = b.releaseCoeff;
+    const int   lookahead    = b.lookaheadSamples;
+    const int   bufSize      = DRCBand::DRC_LOOKAHEAD_MAX + 1;
+
+    if (lookahead > 0 && b.laDelayBuf != nullptr) {
+        int writeIdx = b.laWriteIdx;
+        for (size_t i = 0; i < numSamples; i++) {
+            b.laDelayBuf[writeIdx * 2]     = L[i];
+            b.laDelayBuf[writeIdx * 2 + 1] = R[i];
+
+            int readIdx = writeIdx - lookahead;
+            if (readIdx < 0) readIdx += bufSize;
+            const float dL = b.laDelayBuf[readIdx * 2];
+            const float dR = b.laDelayBuf[readIdx * 2 + 1];
+
+            float peak = fast_abs(L[i] * pregain);
+            const float aR = fast_abs(R[i] * pregain);
+            if (aR > peak) peak = aR;
+
+            const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
+            envelope = envelope_follow(envelope, peak, coeff);
+
+            if (++b.state.decimCount >= DRC_DECIM) {
+                b.state.decimCount = 0;
+                const float envDb = fast_linear_to_db(envelope);
+                float gainDb = 0.0f;
+                if (envDb > thresholdDb) gainDb = (thresholdDb - envDb) * slopeAbove;
+                gainLinear = fast_db_to_gain(gainDb);
+            }
+
+            const float totalGain = pregain * gainLinear;
+            L[i] = dL * totalGain;
+            R[i] = dR * totalGain;
+
+            if (++writeIdx >= bufSize) writeIdx = 0;
+        }
+        b.laWriteIdx = writeIdx;
+    } else {
+        for (size_t i = 0; i < numSamples; i++) {
+            float peak = fast_abs(L[i] * pregain);
+            const float aR = fast_abs(R[i] * pregain);
+            if (aR > peak) peak = aR;
+
+            const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
+            envelope = envelope_follow(envelope, peak, coeff);
+
+            if (++b.state.decimCount >= DRC_DECIM) {
+                b.state.decimCount = 0;
+                const float envDb = fast_linear_to_db(envelope);
+                float gainDb = 0.0f;
+                if (envDb > thresholdDb) gainDb = (thresholdDb - envDb) * slopeAbove;
+                gainLinear = fast_db_to_gain(gainDb);
+            }
+
+            const float totalGain = pregain * gainLinear;
+            L[i] *= totalGain;
+            R[i] *= totalGain;
+        }
+    }
+
+    b.state.envelope   = envelope;
+    b.state.gainLinear = gainLinear;
+}
+
+// ============================================================================
 // process — main DSP entry point
 // ============================================================================
 void IRAM_ATTR DRC::process(float* __restrict samples, size_t numSamples) {
@@ -291,74 +421,64 @@ void IRAM_ATTR DRC::process(float* __restrict samples, size_t numSamples) {
         return;
     }
 
-    const size_t frameStereo = numSamples * _numChannels;
-
-    // ── Map sub-band buffers from scratchpad ──────────────────────────
+    // ── Multi-band: everything planar, one de-interleave, one interleave ──
+    // Each scratch buffer holds DSP_FRAME_SAMPLES floats = a full L|R planar pair.
+    const size_t N = numSamples;
     _subBandPtr[0] = _scratchpad->buf1;
     _subBandPtr[1] = _scratchpad->buf2;
     _subBandPtr[2] = _scratchpad->buf3;
+    float* xL = _scratchpad->buf4;  float* xR = _scratchpad->buf4 + N;   // input
+    float* b0L = _subBandPtr[0];    float* b0R = _subBandPtr[0] + N;
+    float* b1L = _subBandPtr[1];    float* b1R = _subBandPtr[1] + N;
+    float* b2L = _subBandPtr[2];    float* b2R = _subBandPtr[2] + N;
 
-    // ── Copy input into sub-band buffers ─────────────────────────────
-    memcpy(_subBandPtr[0], samples, frameStereo * sizeof(float));
+    for (size_t i = 0; i < N; i++) { xL[i] = samples[2 * i]; xR[i] = samples[2 * i + 1]; }
 
-    // ── 1st crossover: LP → band0, HP → band1 ────────────────────────
     const bool needsTwoStages = (_cfType == DRC_CF_LR4);
-    {
-        // LP path for band0
-        for (size_t i = 0; i < numSamples; i++) {
-            for (int ch = 0; ch < _numChannels; ch++) {
-                float s = _subBandPtr[0][i * _numChannels + ch];
-                s = _xoverLp[0][0].processSample(s, ch);
-                if (needsTwoStages) s = _xoverLp[0][1].processSample(s, ch);
-                _subBandPtr[0][i * _numChannels + ch] = s;
-            }
-        }
+#if DRC_LR2_FIX
+    const bool lr2 = (_cfType == DRC_CF_LR2);
+#else
+    const bool lr2 = false;
+#endif
 
-        // HP path for band1
-        memcpy(_subBandPtr[1], samples, frameStereo * sizeof(float));
-        for (size_t i = 0; i < numSamples; i++) {
-            for (int ch = 0; ch < _numChannels; ch++) {
-                float s = _subBandPtr[1][i * _numChannels + ch];
-                s = _xoverHp[0][0].processSample(s, ch);
-                if (needsTwoStages) s = _xoverHp[0][1].processSample(s, ch);
-                _subBandPtr[1][i * _numChannels + ch] = s;
-            }
-        }
-    }
+    // 1st crossover: LP -> band0, HP -> band1
+    _xoverLp[0][0].processPlanarTo(xL, xR, b0L, b0R, N);
+    if (needsTwoStages) _xoverLp[0][1].processPlanar(b0L, b0R, N);
 
-    // ── 2nd crossover (only for 3-band mode) ─────────────────────────
+    _xoverHp[0][0].processPlanarTo(xL, xR, b1L, b1R, N);
+    if (needsTwoStages) _xoverHp[0][1].processPlanar(b1L, b1R, N);
+
+    // 2nd crossover (3-band): band2 = HP(band1), band1 = LP(band1)
     if (numBands == 3) {
-        // band2 = HP of band1
-        memcpy(_subBandPtr[2], _subBandPtr[1], frameStereo * sizeof(float));
+        _xoverHp[1][0].processPlanarTo(b1L, b1R, b2L, b2R, N);
+        if (needsTwoStages) _xoverHp[1][1].processPlanar(b2L, b2R, N);
+        _xoverLp[1][0].processPlanar(b1L, b1R, N);
+        if (needsTwoStages) _xoverLp[1][1].processPlanar(b1L, b1R, N);
 
-        // band1 = LP of what was band1
-        for (size_t i = 0; i < numSamples; i++) {
-            for (int ch = 0; ch < _numChannels; ch++) {
-                // Mid band (LP of HP)
-                float sMid = _subBandPtr[1][i * _numChannels + ch];
-                sMid = _xoverLp[1][0].processSample(sMid, ch);
-                if (needsTwoStages) sMid = _xoverLp[1][1].processSample(sMid, ch);
-                _subBandPtr[1][i * _numChannels + ch] = sMid;
-
-                // High band (HP of HP)
-                float sHi = _subBandPtr[2][i * _numChannels + ch];
-                sHi = _xoverHp[1][0].processSample(sHi, ch);
-                if (needsTwoStages) sHi = _xoverHp[1][1].processSample(sHi, ch);
-                _subBandPtr[2][i * _numChannels + ch] = sHi;
-            }
+        if (lr2) {
+            // All-pass compensation of the low band with crossover 2's (LP - HP), so that
+            //   b0' - b1 + b2 = AP2*LP1 - AP2*HP1 = AP2*AP1  (flat magnitude).
+            float* tL = _scratchpad->buf5;  float* tR = _scratchpad->buf5 + N;
+            _xoverLp[1][1].processPlanarTo(b0L, b0R, tL, tR, N);   // LP2(b0)
+            _xoverHp[1][1].processPlanar(b0L, b0R, N);        // HP2(b0)
+            for (size_t i = 0; i < N; i++) { b0L[i] = tL[i] - b0L[i]; b0R[i] = tR[i] - b0R[i]; }
         }
+        // LR4 needs the same compensation; there it is a single all-pass biquad.
+        if (needsTwoStages) _apComp.processPlanar(b0L, b0R, N);
     }
 
-    // ── Per-band compression ──────────────────────────────────────────
-    for (int b = 0; b < numBands; b++) {
-        applyBandDRC(_bands[b + 1], _subBandPtr[b], numSamples);
-    }
+    // Per-band compression
+    applyBandDRCPlanar(_bands[1], b0L, b0R, N);
+    applyBandDRCPlanar(_bands[2], b1L, b1R, N);
+    if (numBands == 3) applyBandDRCPlanar(_bands[3], b2L, b2R, N);
 
-    // ── Sum all sub-bands back to output ──────────────────────────────
-    for (size_t s = 0; s < frameStereo; s++) {
-        float sum = 0.0f;
-        for (int b = 0; b < numBands; b++) sum += _subBandPtr[b][s];
-        samples[s] = sum;
+    // Sum + interleave in one pass (LR2: the HP-derived band is subtracted)
+    if (numBands == 2) {
+        if (lr2) for (size_t i = 0; i < N; i++) { samples[2*i] = b0L[i] - b1L[i]; samples[2*i+1] = b0R[i] - b1R[i]; }
+        else     for (size_t i = 0; i < N; i++) { samples[2*i] = b0L[i] + b1L[i]; samples[2*i+1] = b0R[i] + b1R[i]; }
+    } else {
+        if (lr2) for (size_t i = 0; i < N; i++) { samples[2*i] = b0L[i] - b1L[i] + b2L[i]; samples[2*i+1] = b0R[i] - b1R[i] + b2R[i]; }
+        else     for (size_t i = 0; i < N; i++) { samples[2*i] = b0L[i] + b1L[i] + b2L[i]; samples[2*i+1] = b0R[i] + b1R[i] + b2R[i]; }
     }
 }
 
@@ -369,7 +489,10 @@ void DRC::setMode(DRCMode mode) {
     if (mode < DRC_MODE_FULLBAND || mode > DRC_MODE_3BAND) {
         mode = DRC_MODE_FULLBAND;
     }
+    if (mode == _mode) return;
     _mode = mode;
+    updateLookahead();
+    for (int i = 0; i < MAX_BANDS; i++) flushDelay(_bands[i]);   // drop audio left from the old mode
 }
 
 void DRC::setCrossoverType(DRCCrossoverType cfType) {
@@ -441,11 +564,6 @@ void DRC::setLookahead(uint8_t band, float ms) {
     if (_mode == DRC_MODE_FULLBAND) band = 0;
     DRCBand& b = _bands[band];
     b.lookaheadMs = (ms < 0.0f) ? 0.0f : ms;
-    recalcBand(band);
-    // Flush delay buffer
-    if (b.laDelayBuf) {
-        memset(b.laDelayBuf, 0, (DRCBand::DRC_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
-    }
-    b.laWriteIdx = 0;
+    recalcBand(band);     // updateLookahead() flushes every band whose delay changes
     b.state.reset();
 }

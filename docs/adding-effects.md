@@ -1,4 +1,4 @@
-# Adding New DSP Effects - ESP32 DSP Core
+# Adding Effects
 
 > **Languages**: [English](#english) | [Tiếng Việt](#tiếng-việt)
 
@@ -6,1423 +6,256 @@
 
 <a name="english"></a>
 
-## Adding New DSP Modules (English)
+## Adding Effects (English)
 
-This guide explains how to create and integrate a new DSP module into the pipeline.
+A new effect is a new **block type**. The user adds blocks of it to the drawing, as many as fit. It needs no module ID, no place in a chain and no bit in the enable masks.
 
----
+The example on this page is a stereo width block with one parameter. All code shown is complete.
 
-### Architecture Overview
+Before you start, think about the budget: at 96 kHz one block of 256 frames has 2.67 ms per core, for all effects together. How the parts work together: [Architecture](./architecture.md).
 
-Each DSP module:
-- Inherits from `DspModule` base class
-- Implements `process()` method to operate on audio buffers
-- Declares `friend class PresetManager` and `friend class ParamController` for parameter access
-- Provides setter methods like `setParam()` for parameter updates
-- Manages state in private members (fixed-point Q8.8 format for dB values)
-- Operates on float32 audio (96kHz, interleaved stereo)
+### 1. The effect
 
----
-
-### Step 1: Create Module Header File
-
-Create `src/effects/your_effect.h`:
+`src/effects/stereo_width.h`
 
 ```cpp
-#ifndef YOUR_EFFECT_H
-#define YOUR_EFFECT_H
+#ifndef STEREO_WIDTH_H
+#define STEREO_WIDTH_H
 
 #include "dsp_module.h"
-#include "helper/biquad.h"
-#include "../utils/fixed_math.h"
+#include <math.h>
 
-// Forward declarations for friend access
-class PresetManager;
-class ParamController;
-
-class YourEffect : public DspModule {
-    friend class PresetManager;      // Allow preset save/load
-    friend class ParamController;    // Allow UART parameter control
-
+/** Level of the side signal (L-R)/2: 0 % = mono, 100 % = unchanged, 200 % = twice as wide. */
+class StereoWidth : public DspModule {
+    friend struct BlockParams;
 public:
-    void init(int32_t sampleRate, int32_t numChannels) override;
+    void init(int32_t sampleRate, int32_t numChannels) override {
+        DspModule::init(sampleRate, numChannels);
+        reset();
+    }
     void process(float* __restrict samples, size_t numSamples) override;
-    void reset() override;
+    void reset() override { _now = _target; }
 
-    const char* getName() const override { return "YourEffect"; }
-    uint8_t getModuleId() const override { return MODULE_ID_YOUR_EFFECT; }
+    const char* getName() const override { return "StereoWidth"; }
+    uint8_t     getModuleId() const override { return _moduleId; }
+    void        setModuleId(uint8_t id) { _moduleId = id; }
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_STEREO_WIDTH;
+    uint8_t     getBlockType() const override { return BLOCK_TYPE; }
 
-    // ---- Parameter Setters (called by ParamController) ----
-    void setFrequency(int32_t freq);      // Frequency in Hz (as int32)
-    void setGain(int32_t gain_q88);       // Gain in Q8.8 format (dB)
-    void setQFactor(int32_t q_q610);      // Q in Q6.10 format
+    void  setWidth(float percent) {
+        _percent = fminf(fmaxf(percent, 0.0f), 200.0f);     // also stops NaN
+        _target  = _percent * 0.01f;
+    }
+    float getWidth() const { return _percent; }
 
 private:
-    // ---- State (PresetManager accesses these via friend) ----
-    Biquad _filter_left;
-    Biquad _filter_right;
-    
-    int32_t _frequency;                   // Hz
-    int32_t _gain_q88;                    // Q8.8 format dB
-    int32_t _q_factor_q610;               // Q6.10 format
-    
-    float _gainLinear;                    // Cached linear gain
-    int32_t _lastFreq;                    // For optimization
-
-    void recalculateCoefficients();
+    uint8_t _moduleId = 0;
+    float   _percent = 100.0f;
+    float   _target = 1.0f, _now = 1.0f;                    // _now follows _target within one block: no click
 };
 
-#endif // YOUR_EFFECT_H
+#endif // STEREO_WIDTH_H
 ```
 
----
-
-### Step 2: Implement Module
-
-Create `src/effects/your_effect.cpp`:
+`src/effects/stereo_width.cpp`
 
 ```cpp
-#include "your_effect.h"
-#include "config.h"
+#include "stereo_width.h"
 
-void YourEffect::init(int32_t sampleRate, int32_t numChannels) {
-    DspModule::init(sampleRate, numChannels);
-    
-    // Initialize parameters to defaults
-    _frequency = 1000;              // 1kHz
-    _gain_q88 = 0;                  // 0dB (256 in Q8.8)
-    _q_factor_q610 = 512;           // 0.5 Q (512 in Q6.10)
-    _lastFreq = -1;                 // Force recalc on first process
-    
-    recalculateCoefficients();
-    reset();
-}
-
-void IRAM_ATTR YourEffect::process(float* __restrict samples, size_t numSamples) {
-    if (!_enabled) return;
-    
-    // Process stereo interleaved
+void IRAM_ATTR StereoWidth::process(float* __restrict samples, size_t numSamples) {
+    if (!_enabled || _numChannels != 2 || numSamples == 0) return;
+    const float step = (_target - _now) / (float)numSamples;
     for (size_t i = 0; i < numSamples; i++) {
-        for (int ch = 0; ch < _numChannels; ch++) {
-            size_t idx = i * _numChannels + ch;
-            
-            // Apply filter
-            float filtered = _filter_left.processSample(samples[idx], ch);
-            
-            // Apply gain
-            samples[idx] = filtered * _gainLinear;
-        }
+        _now += step;
+        const float mid  = 0.5f * (samples[2 * i] + samples[2 * i + 1]);
+        const float side = 0.5f * (samples[2 * i] - samples[2 * i + 1]) * _now;
+        samples[2 * i]     = mid + side;
+        samples[2 * i + 1] = mid - side;
     }
-}
-
-void YourEffect::reset() {
-    _filter_left.reset();
-    _filter_right.reset();
-}
-
-void YourEffect::recalculateCoefficients() {
-    // Skip if frequency unchanged (optimization)
-    if (_frequency == _lastFreq) return;
-    
-    _lastFreq = _frequency;
-    
-    // Convert Q format parameters to float for biquad design
-    float q_float = (float)_q_factor_q610 / 1024.0f;  // Q6.10 → float
-    
-    // Design filter (example: low-pass)
-    _filter_left.design(
-        EQ_FILTER_TYPE_LOW_PASS,        // Filter type
-        (float)_frequency,               // Frequency Hz
-        q_float,                         // Q factor
-        0,                               // Gain (for shelf filters)
-        (float)_sampleRate               // Sample rate
-    );
-    _filter_right = _filter_left;       // Mirror right channel
-}
-
-// ---- Parameter Setters (called by ParamController via UART) ----
-
-void YourEffect::setFrequency(int32_t freq) {
-    // Validate range
-    _frequency = (freq < 20) ? 20 : (freq > 20000) ? 20000 : freq;
-    recalculateCoefficients();
-}
-
-void YourEffect::setGain(int32_t gain_q88) {
-    // Validate range: -60dB to +18dB = -15360 to +4608 in Q8.8
-    _gain_q88 = (gain_q88 < -15360) ? -15360 : (gain_q88 > 4608) ? 4608 : gain_q88;
-    
-    // Convert Q8.8 dB to linear gain
-    _gainLinear = db_q88_to_linear_gain((int16_t)_gain_q88);
-}
-
-void YourEffect::setQFactor(int32_t q_q610) {
-    // Validate range: 0.1 to 10.0 = 102 to 10240 in Q6.10
-    _q_factor_q610 = (q_q610 < 102) ? 102 : (q_q610 > 10240) ? 10240 : q_q610;
-    recalculateCoefficients();
+    _now = _target;
 }
 ```
 
----
+- `samples` is interleaved stereo and changed in place. `numSamples` counts frames, so there are `2 * numSamples` floats.
+- `process()` must not allocate, lock, wait, log, access the flash or calculate filter coefficients. No large arrays on the stack either.
+- Allocate in `init()`, check the result, free it in the destructor. `init()` runs again after a change of the sample rate. For long delay lines there is `PSRAM_MALLOC()`. If there is no memory, the effect has to work without.
+- The object itself takes internal memory, for every block of this type. For work buffers use `_scratchpad->buf1` to `buf5`, one block of samples each. Their contents are lost when the next effect runs, and an EQ inside your effect uses `buf5`.
+- Filters are objects of `Biquad` (`helper/biquad.h`), which can calculate as biquad or as SVF. So that the user can choose, override `hasFilters()` to return true and `useFilterForm()` to hand `_filterForm` to each of them with `setForm()` and to set their coefficients again, as `exciter.cpp` does. The base class, presets and command `40` do the rest; in the app add `filters: true` to the entry in `TYPE_GROUPS`.
+- An effect that delays the sound overrides `latencySamples()`, at most 960 frames. The sub path and the parallel branches of a mixer are then delayed by the same time. An effect that never does can be added to `canBeLate()` in `dsp_graph.cpp`: a branch beside it then needs no delay line in PSRAM.
+- The audio task calls the setters between two blocks, so they need no lock. Limit every value there: it comes from outside.
 
-### Step 3: Update Module ID in Config
+### 2. The block type
 
-Edit `include/config.h`:
+`src/effects/dsp_graph.h`, in `enum BlockType`: a new line at the end, before `BLOCK_TYPES`. The numbers are stored in presets, so never change or remove one.
 
 ```cpp
-// Add module ID (find next available ID)
-#define MODULE_ID_YOUR_EFFECT    0x0D    // Next available ID
-
-// Add to module count (if extending beyond 12)
-#define DSP_MODULE_COUNT         13
+    BLOCK_STEREO_WIDTH,
 ```
 
----
-
-### Step 4: Register Module in Pipeline
-
-The pipeline uses a `_chain[]` array that is built during initialization. Modules are processed by iterating through this chain.
-
-Edit `src/effects/dsp_pipeline.h`:
+`src/effects/dsp_pipeline.h`, next to the other effects:
 
 ```cpp
-#include "your_effect.h"
-
-class DspPipeline {
-private:
-    static const size_t CHAIN_LENGTH = 13;  // Increase if adding module
-    
-    // ... existing modules ...
-    YourEffect _yourEffect;                 // Add your module instance
-    
-    DspModule* _chain[CHAIN_LENGTH];        // Chain array
-
-public:
-    void init(int32_t sampleRate, int32_t numChannels);
-    void processFrame(float* __restrict samples, size_t numSamples);
-    
-    // ... accessors ...
-    YourEffect& getYourEffect() { return _yourEffect; }
-};
+#include "stereo_width.h"
 ```
 
-Edit `src/effects/dsp_pipeline.cpp` - in the `init()` method:
+### 3. Creating and storing
+
+`src/effects/dsp_blocks.cpp`, in `struct BlockParams`. This one list is used to save a preset, to load it and to reset the block. Each entry has the value now, the value of a new block and the setter.
 
 ```cpp
-void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
-    // Build chain in processing order
-    _chain[0]  = &_noiseGate;
-    _chain[1]  = &_compander;
-    _chain[2]  = &_exciter;
-    _chain[3]  = &_virtualBass;
-    _chain[4]  = &_bassClassic;
-    _chain[5]  = &_stereoWidener;
-    _chain[6]  = &_dynamicEq;
-    _chain[7]  = &_eqDsp_1;
-    _chain[8]  = &_eqDsp_2;
-    _chain[9]  = &_drc;
-    _chain[10] = &_volume;
-    _chain[11] = &_softClipper;
-    _chain[12] = &_yourEffect;      // Add at desired position in chain
-    
-    // Set module ID
-    _yourEffect.setModuleId(MODULE_ID_YOUR_EFFECT);
-    
-    // Initialize all modules
-    for (size_t i = 0; i < CHAIN_LENGTH; i++) {
-        _chain[i]->init(sampleRate, numChannels);
+    // ── Stereo Width ──
+    template <class F> static void head(F& f, StereoWidth& w) {
+        f.f32(w.getWidth(), 100.0f, [&](float v) { w.setWidth(v); });
     }
-    
-    // Enable/disable modules as needed
-    _volume.enable();
-    _yourEffect.enable();              // Default enabled
-}
 ```
 
-**⚠️ Important**: 
-- `processFrame()` automatically iterates through `_chain[]`
-- **DO NOT** manually add calls to `process()` in `processFrame()`
-- Module order in `_chain[]` determines processing order
-- Insert at appropriate position (default: after SoftClipper)
-
----
-
-### Step 5: Update ParamController
-
-Edit `src/control/param_controller.cpp`:
+In `withType()`:
 
 ```cpp
-#include "your_effect.h"
+        case BLOCK_STEREO_WIDTH: f(static_cast<StereoWidth&>(m));           return true;
+```
 
-void ParamController::handleSetParam(uint8_t moduleId, uint8_t paramIndex, int32_t value) {
-    switch (moduleId) {
-        // ... existing cases ...
-        
-        case MODULE_ID_YOUR_EFFECT: {
-            YourEffect* mod = static_cast<YourEffect*>(pipeline->getModule(moduleId));
-            if (!mod) break;
-            
-            switch (paramIndex) {
-                case 0: mod->setFrequency(value); break;      // Hz
-                case 1: mod->setGain(value);                  // Q8.8 dB
-                case 2: mod->setQFactor(value);               // Q6.10 Q
-                default: break;
-            }
+In `createBlock()`:
+
+```cpp
+        case BLOCK_STEREO_WIDTH: m = make<StereoWidth>(id, sampleRate);           break;
+```
+
+If the effect has several of something, such as bands, look at `item()`, `count()` and `room()` of the EQ or the DRC.
+
+### 4. Commands
+
+`src/control/param/param_controller.cpp`. In `sendBlock()`, which reports the values to the app:
+
+```cpp
+        case BLOCK_STEREO_WIDTH:
+            sendParam(id, 0, static_cast<const StereoWidth&>(*m).getWidth());
             break;
-        }
-        
-        // ... other modules ...
-    }
-}
 ```
 
----
-
-### Step 6: Update PresetManager
-
-Edit `src/control/preset_manager.cpp`:
-
-The `PresetManager` uses friend access to read/write private members automatically:
+In `handleSetParam()`:
 
 ```cpp
-// Example: PresetManager saves module state
-struct PresetSlot {
-    // Your module state (accessed via friend class)
-    int32_t your_effect_frequency;
-    int32_t your_effect_gain_q88;
-    int32_t your_effect_q_factor_q610;
-    // ... other modules ...
-};
-
-// When saving preset:
-PresetSlot slot;
-slot.your_effect_frequency = your_effect._frequency;
-slot.your_effect_gain_q88 = your_effect._gain_q88;
-slot.your_effect_q_factor_q610 = your_effect._q_factor_q610;
-// ... write to NVS ...
-
-// When loading preset:
-your_effect._frequency = slot.your_effect_frequency;
-your_effect._gain_q88 = slot.your_effect_gain_q88;
-your_effect._q_factor_q610 = slot.your_effect_q_factor_q610;
-your_effect.recalculateCoefficients();  // Recompute
+        case BLOCK_STEREO_WIDTH:
+            if (paramId == 0) static_cast<StereoWidth&>(*m).setWidth(fValue);
+            break;
 ```
 
----
+Use real units (dB, ms, Hz, %) in both directions. For a meter, add the block to `sendMeter()`.
 
-### Step 7: Add GUI Control
+### 5. The app
 
-Edit `dsp-control-app/js/app.js`:
+All in `dsp-control-app/js/`. The name of the block (`width`) may only have small letters, because the app adds a number to it: `width1`.
 
-```javascript
-const yourEffectControls = {
-    id: 'your_effect',
-    name: 'Your Effect',
-    enabled: true,
-    params: [
-        {
-            name: 'Frequency',
-            id: 'param0',
-            min: 20,
-            max: 20000,
-            default: 1000,
-            unit: 'Hz',
-            type: 'slider'
-        },
-        {
-            name: 'Gain',
-            id: 'param1',
-            min: -60,
-            max: 18,
-            default: 0,
-            unit: 'dB',
-            type: 'slider',
-            step: 0.5
-        },
-        {
-            name: 'Q Factor',
-            id: 'param2',
-            min: 0.1,
-            max: 10,
-            default: 0.5,
-            unit: '',
-            type: 'slider',
-            step: 0.1
-        }
-    ]
-};
+| File | Add |
+|---|---|
+| `graph-core.js`, `TYPE` | `STEREO_WIDTH: 17`, the number from the firmware |
+| `graph-core.js`, `TYPES` | `width: [TYPE.STEREO_WIDTH, 1]`, name, type and number of the first one |
+| `cli-core.js`, `TYPE_GROUPS` | `[TYPE.STEREO_WIDTH]: { kind: 'flat', params: { width: { ...num(0, 200, '%'), id: 0 } }, title: 'Stereo Width' }` |
+| `block-panels.js`, `PLAIN` | `[TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%']]` |
+| `block-panels.js`, `panelOf()` | `case TYPE.STEREO_WIDTH:` in front of `case TYPE.EXCITER:` |
+| `schematic.js`, `PALETTE` | `['width', 'Stereo Width']` |
+| `schem-core.js`, `TITLES` | `width: 'Stereo Width'` |
 
-modules.push(yourEffectControls);
+Every parameter needs an entry in `cli-core.js`, so that it can be set with a command. The same table says what goes into a file made with **Export**. If the firmware keeps a value in steps, for example as dB × 256, add the steps per unit to its entry: `grid: 256`. Without it, a file may not match what the device reports, and applying it ends with an error.
+
+An effect with bands or modes of its own also needs an entry in `TREES`, `of()` and `items()` of `block-settings.js`. Plain parameters do not.
+
+Raise the number after `?v=` in `index.html`.
+
+**The menu of the TFT**, `src/control/display/menu_params.cpp`: the values in the struct `MenuTable`, `case BLOCK_STEREO_WIDTH: return width();` beside the other types there, and `case BLOCK_STEREO_WIDTH: return "Stereo Width";` in `typeName()`. Without them the display lists the effect without a name and with nothing but its switch.
+
+```cpp
+    static List width() {           // name, unit, smallest, largest, step, digits, how the step grows, names, read, write, when it is shown
+        static const MenuParam P[] = { { "Width", "%", 0, 200, 1, 0, EVEN, nullptr, GET(StereoWidth, x.getWidth()), SET(StereoWidth, x.setWidth(v)), nullptr } };
+        return LIST(P);
+    }
 ```
 
-In `dsp-control-app/index.html`:
+### 6. Tests
 
-```html
-<div class="module-control">
-    <input type="checkbox" id="your_effect_enable" checked>
-    <label>Your Effect</label>
-    <div class="params">
-        <label>Frequency:</label>
-        <input type="range" id="your_effect_param0" min="20" max="20000" value="1000">
-        <input type="number" id="your_effect_param0_value" value="1000">
-        <span>Hz</span>
-    </div>
-    <div class="params">
-        <label>Gain:</label>
-        <input type="range" id="your_effect_param1" min="-60" max="18" value="0" step="0.5">
-        <input type="number" id="your_effect_param1_value" value="0">
-        <span>dB</span>
-    </div>
-    <div class="params">
-        <label>Q Factor:</label>
-        <input type="range" id="your_effect_param2" min="0.1" max="10" value="0.5" step="0.1">
-        <input type="number" id="your_effect_param2_value" value="0.5">
-    </div>
-</div>
+- `test/host/test_blocks.cpp`: a line in `edits()` with one call of every setter, and one in `builtin()`. An effect with filters also goes into the list in `filters()`:
+
+```cpp
+        case BLOCK_STEREO_WIDTH: e = { EDIT(StereoWidth, b.setWidth(150.0f)) }; break;
 ```
 
----
+```cpp
+        case BLOCK_STEREO_WIDTH: return builtin<StereoWidth>(id);
+```
 
-### Step 8: Build & Test
+- `test/host/test_cli_graph.mjs`: `width: 'width1'` in `TYPES`.
 
 ```bash
-# Verify compilation
-pio run
-
-# If errors:
-#  - Check forward declarations
-#  - Verify friend class declarations
-#  - Check MODULE_ID matches config.h
-
-# Upload
-pio run -t upload
-
-# Test via GUI:
-#  1. Enable Your Effect
-#  2. Adjust parameters
-#  3. Should update in real-time
-#  4. Save preset → Should persist after reboot
+ONLY="blocks cli schematic schem_file menu_params display" bash test/host/run.sh
+pio run -e esp32s3
+pio run -e esp32
 ```
 
----
+These tests check that the block can be created and deleted, that every parameter is stored, that every command works and that a file brings all settings back. Listen to it on the board as well: 44.1, 48 and 96 kHz, with one and with two cores, silence and full scale, switching on and off, saving and loading a preset. The load is shown on the block and by `prof on`. Compare at the same loudness, louder always sounds better.
 
-### Best Practices for Parameter Setters
+### A new parameter for an existing effect
 
-```cpp
-// ✓ GOOD: Use fixed-point formats for parameters
-void setGain(int32_t gain_q88) {
-    // Q8.8 format: 256 = 1dB
-    _gainLinear = db_q88_to_linear_gain((int16_t)gain_q88);
-}
+- `BlockParams`: at the end of `head()` or `item()`, with the value at which the effect sounds as it did before. Never move or remove an entry: older presets are read by position.
+- `param_controller.cpp`: the next free number in `handleSetParam()` and `sendBlock()`.
+- `cli-core.js`, with `grid` if the firmware keeps the value in steps, `block-panels.js` and `menu_params.cpp`, as above.
+- `test_blocks.cpp`: a line in `edits()`.
 
-// ✓ GOOD: Validate ranges
-_frequency = (freq < 20) ? 20 : (freq > 20000) ? 20000 : freq;
-
-// ✓ GOOD: Cache computed values
-float _gainLinear;  // Store computed gain, not just dB
-
-// ✗ BAD: Expensive per-sample computations
-samples[i] *= pow(10.0f, _gain_db / 20.0f);  // Very slow!
-
-// ✓ GOOD: Lazy recalculation (optimization)
-if (_frequency != _lastFreq) {
-    recalculateCoefficients();
-    _lastFreq = _frequency;
-}
-```
-
----
-
-### Parameter Formats
-
-| Format | Used For | Example |
-|--------|----------|---------|
-| int32 (linear) | Hz, counts, modes | Frequency: 1000 Hz |
-| Q8.8 (fixed-point dB) | Gain, levels | Gain: 256 (= 1dB) |
-| Q6.10 (fixed-point) | Q factor, multipliers | Q: 512 (= 0.5 Q) |
-
-**Conversion**:
-```cpp
-// Float dB → Q8.8
-int32_t gain_q88 = (int32_t)(gain_db * 256.0f);
-
-// Q8.8 → Linear gain
-float linear_gain = db_q88_to_linear_gain((int16_t)gain_q88);
-
-// Q6.10 → Float
-float q_float = (float)q_q610 / 1024.0f;
-```
+A hidden parameter, which only the CLI has as `<block>.adv.<name>`, needs less: a `float` member with its usual value, a line `f.hidden(w._limit, 0, 24, 6);` (value, smallest, largest, usual) at the end of `head()`, and `static void changed(StereoWidth& w)` beside it if something has to be calculated again. Preset, command and report follow from that line. In the app add it at the end of the `hidden({ ... })` list of the effect in `cli-core.js`, in the same order. For its first one, write `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` into its entry in `TYPE_GROUPS`. In `test_blocks.cpp` add a line to `HIDDEN`.
 
 ---
 
 <a name="tiếng-việt"></a>
 
-## Thêm Module DSP Mới (Tiếng Việt)
+## Thêm Hiệu Ứng (Tiếng Việt)
 
-Hướng dẫn này giải thích cách tạo và tích hợp một module DSP mới vào pipeline.
+Một hiệu ứng mới là một **loại khối** mới. Người dùng tự thêm bao nhiêu khối loại đó vào sơ đồ cũng được. Không cần module ID, không cần vị trí trong chain, không cần bit trong enable mask.
 
----
+Ví dụ là khối chỉnh độ rộng stereo với một tham số. Toàn bộ code nằm ở phần tiếng Anh, dưới đây là việc cần làm và lý do.
 
-### Tổng Quan Kiến Trúc
+Trước khi viết hãy nghĩ đến thời gian: ở 96 kHz, một block 256 frame có 2.67 ms trên mỗi nhân, dùng chung cho tất cả hiệu ứng.
 
-Mỗi module DSP:
-- Kế thừa từ lớp cơ sở `DspModule`
-- Triển khai phương thức `process()` để xử lý buffer âm thanh
-- Khai báo `friend class PresetManager` và `friend class ParamController` để truy cập tham số
-- Cung cấp các method setter như `setParam()` để cập nhật tham số
-- Quản lý trạng thái ở các member riêng (định dạng fixed-point Q8.8 cho giá trị dB)
-- Hoạt động trên âm thanh float32 (96kHz, stereo xen kẽ)
+### 1. [Hiệu ứng](#1-the-effect)
 
----
+- `samples` là stereo xen kẽ, sửa tại chỗ. `numSamples` đếm frame, tức là có `2 * numSamples` số float.
+- Trong `process()` không cấp phát bộ nhớ, không khoá, không chờ, không ghi log, không đụng đến flash, không tính hệ số filter, không để mảng lớn trên stack.
+- Cấp phát trong `init()`, kiểm tra kết quả, giải phóng trong destructor. `init()` chạy lại khi đổi tần số lấy mẫu. Đường trễ dài dùng `PSRAM_MALLOC()`. Không có bộ nhớ thì hiệu ứng vẫn phải chạy được mà không cần phần đó.
+- Mỗi khối chiếm bộ nhớ trong bằng kích thước đối tượng. Vùng đệm tạm dùng `_scratchpad->buf1` đến `buf5`, mỗi cái chứa một block. Nội dung mất khi hiệu ứng kế tiếp chạy, và một EQ nằm trong hiệu ứng của bạn dùng `buf5`.
+- Filter là các đối tượng `Biquad` (`helper/biquad.h`), tính được theo kiểu biquad hoặc SVF. Muốn người dùng chọn được thì cho `hasFilters()` trả về true, và trong `useFilterForm()` chuyển `_filterForm` cho từng filter bằng `setForm()` rồi đặt lại hệ số, như trong `exciter.cpp`. Preset và lệnh `40` đã có sẵn trong lớp cơ sở; phía app thêm `filters: true` vào mục trong `TYPE_GROUPS`.
+- Hiệu ứng có độ trễ phải khai báo `latencySamples()`, tối đa 960 frame. Đường sub và các nhánh song song vào Mixer sẽ được làm trễ theo. Hiệu ứng không bao giờ có độ trễ thì có thể thêm vào `canBeLate()` trong `dsp_graph.cpp`, khi đó nhánh chạy cạnh nó không cần đường trễ trong PSRAM.
+- Task Audio gọi các setter giữa hai block nên không cần khoá. Phải giới hạn giá trị trong setter vì nó đến từ bên ngoài.
+- Thay đổi gain phải chạy dần trong một block, không nhảy đột ngột, để không có tiếng lách tách.
 
-### Bước 1: Tạo File Header
+### 2. [Loại khối](#2-the-block-type)
 
-Tạo `src/effects/your_effect.h`:
+Thêm một dòng vào cuối `enum BlockType` trong `dsp_graph.h`, trước `BLOCK_TYPES`. Các số này nằm trong preset nên không bao giờ được đổi hoặc bỏ. Thêm `#include` vào `dsp_pipeline.h`.
 
-```cpp
-#ifndef YOUR_EFFECT_H
-#define YOUR_EFFECT_H
+### 3. [Tạo và lưu](#3-creating-and-storing)
 
-#include "dsp_module.h"
-#include "helper/biquad.h"
-#include "../utils/fixed_math.h"
+Trong `dsp_blocks.cpp`: danh sách tham số trong `BlockParams`, một dòng trong `withType()`, một dòng trong `createBlock()`. Một danh sách duy nhất dùng cho lưu preset, nạp preset và đưa về giá trị ban đầu.
 
-// Khai báo trước cho truy cập friend
-class PresetManager;
-class ParamController;
+### 4. [Lệnh](#4-commands)
 
-class YourEffect : public DspModule {
-    friend class PresetManager;      // Cho phép lưu/tải preset
-    friend class ParamController;    // Cho phép điều khiển tham số UART
+Trong `param_controller.cpp`: `sendBlock()` báo giá trị cho app, `handleSetParam()` nhận giá trị. Hai chiều đều dùng đơn vị thật (dB, ms, Hz, %).
 
-public:
-    void init(int32_t sampleRate, int32_t numChannels) override;
-    void process(float* __restrict samples, size_t numSamples) override;
-    void reset() override;
+### 5. [App](#5-the-app)
 
-    const char* getName() const override { return "YourEffect"; }
-    uint8_t getModuleId() const override { return MODULE_ID_YOUR_EFFECT; }
+Bảng ở phần tiếng Anh liệt kê từng file. Tên khối chỉ gồm chữ thường vì app sẽ thêm số vào sau: `width1`. Tham số nào cũng phải có trong `cli-core.js`, bảng đó cũng quyết định những gì được ghi vào file khi **Export**. Nếu firmware lưu giá trị theo bậc, ví dụ dB × 256, thì thêm số bậc của một đơn vị: `grid: 256`. Thiếu nó thì file có thể không khớp với giá trị thiết bị báo về, và khi Apply sẽ báo lỗi.
 
-    // ---- Setter Tham Số (gọi bởi ParamController) ----
-    void setFrequency(int32_t freq);      // Hz
-    void setGain(int32_t gain_q88);       // Định dạng Q8.8 (dB)
-    void setQFactor(int32_t q_q610);      // Định dạng Q6.10
+Hiệu ứng có band hoặc mode riêng thì cần thêm mục trong `TREES`, `of()` và `items()` của `block-settings.js`. Tham số thường thì không cần.
 
-private:
-    // ---- Trạng Thái (PresetManager truy cập qua friend) ----
-    Biquad _filter_left;
-    Biquad _filter_right;
-    
-    int32_t _frequency;                   // Hz
-    int32_t _gain_q88;                    // Q8.8 format dB
-    int32_t _q_factor_q610;               // Q6.10 format
-    
-    float _gainLinear;                    // Cached linear gain
-    int32_t _lastFreq;                    // Để tối ưu
+Nhớ tăng số sau `?v=` trong `index.html`.
 
-    void recalculateCoefficients();
-};
+Menu trên màn hình cần thêm thông số trong `src/control/display/menu_params.cpp`, code mẫu ở phần tiếng Anh. Thiếu phần này thì trên màn hình hiệu ứng không có tên và chỉ bật tắt được.
 
-#endif
-```
+### 6. [Test](#6-tests)
 
----
+Thêm hai dòng vào `test_blocks.cpp` (effect có filter thì thêm cả vào danh sách trong `filters()`), một mục vào `test_cli_graph.mjs`, rồi chạy test và build cả hai môi trường. Sau đó nghe thử trên board: 44.1, 48 và 96 kHz, một nhân và hai nhân, im lặng và mức tối đa, bật tắt, lưu và nạp preset. So sánh ở cùng độ lớn, vì cái nào to hơn thì luôn nghe có vẻ hay hơn.
 
-### Bước 2: Triển Khai Module
+### [Thêm tham số cho hiệu ứng có sẵn](#a-new-parameter-for-an-existing-effect)
 
-Tạo `src/effects/your_effect.cpp`:
+- `BlockParams`: thêm vào **cuối** `head()` hoặc `item()`, với giá trị khiến hiệu ứng nghe như trước đây. Không đổi chỗ, không bỏ mục nào, vì preset cũ được đọc theo vị trí.
+- `param_controller.cpp`: số tiếp theo chưa dùng trong `handleSetParam()` và `sendBlock()`.
+- `cli-core.js` (kèm `grid` nếu firmware lưu theo bậc), `block-panels.js`, `menu_params.cpp` và một dòng trong `edits()` của `test_blocks.cpp`.
 
-```cpp
-#include "your_effect.h"
-#include "config.h"
-
-void YourEffect::init(int32_t sampleRate, int32_t numChannels) {
-    DspModule::init(sampleRate, numChannels);
-    
-    // Khởi tạo giá trị mặc định
-    _frequency = 1000;              // 1kHz
-    _gain_q88 = 0;                  // 0dB
-    _q_factor_q610 = 512;           // 0.5 Q
-    _lastFreq = -1;                 // Buộc tính toán lại lần đầu
-    
-    recalculateCoefficients();
-    reset();
-}
-
-void IRAM_ATTR YourEffect::process(float* __restrict samples, size_t numSamples) {
-    if (!_enabled) return;
-    
-    // Xử lý stereo xen kẽ
-    for (size_t i = 0; i < numSamples; i++) {
-        for (int ch = 0; ch < _numChannels; ch++) {
-            size_t idx = i * _numChannels + ch;
-            
-            // Áp dụng bộ lọc
-            float filtered = _filter_left.processSample(samples[idx], ch);
-            
-            // Áp dụng đạt được
-            samples[idx] = filtered * _gainLinear;
-        }
-    }
-}
-
-void YourEffect::reset() {
-    _filter_left.reset();
-    _filter_right.reset();
-}
-
-void YourEffect::recalculateCoefficients() {
-    if (_frequency == _lastFreq) return;
-    
-    _lastFreq = _frequency;
-    float q_float = (float)_q_factor_q610 / 1024.0f;  // Q6.10 → float
-    
-    _filter_left.design(
-        EQ_FILTER_TYPE_LOW_PASS,
-        (float)_frequency,
-        q_float,
-        0,
-        (float)_sampleRate
-    );
-    _filter_right = _filter_left;
-}
-
-// ---- Setter Tham Số ----
-
-void YourEffect::setFrequency(int32_t freq) {
-    _frequency = (freq < 20) ? 20 : (freq > 20000) ? 20000 : freq;
-    recalculateCoefficients();
-}
-
-void YourEffect::setGain(int32_t gain_q88) {
-    _gain_q88 = (gain_q88 < -15360) ? -15360 : (gain_q88 > 4608) ? 4608 : gain_q88;
-    _gainLinear = db_q88_to_linear_gain((int16_t)_gain_q88);
-}
-
-void YourEffect::setQFactor(int32_t q_q610) {
-    _q_factor_q610 = (q_q610 < 102) ? 102 : (q_q610 > 10240) ? 10240 : q_q610;
-    recalculateCoefficients();
-}
-```
-
----
-
-### Bước 3: Cập Nhật Config
-
-Chỉnh sửa `include/config.h`:
-
-```cpp
-#define MODULE_ID_YOUR_EFFECT    0x0D    // ID tiếp theo
-#define DSP_MODULE_COUNT         13      // Tăng lên nếu cần
-```
-
----
-
-### Bước 4: Đăng Ký trong Pipeline
-
-Pipeline sử dụng array `_chain[]` được xây dựng trong quá trình khởi tạo. Các module được xử lý bằng cách lặp qua chuỗi này.
-
-Chỉnh sửa `src/effects/dsp_pipeline.h`:
-
-```cpp
-#include "your_effect.h"
-
-class DspPipeline {
-private:
-    static const size_t CHAIN_LENGTH = 13;  // Tăng nếu thêm module
-    
-    // ... các module hiện có ...
-    YourEffect _yourEffect;                 // Thêm instance module
-    
-    DspModule* _chain[CHAIN_LENGTH];        // Array chuỗi
-
-public:
-    void init(int32_t sampleRate, int32_t numChannels);
-    void processFrame(float* __restrict samples, size_t numSamples);
-    
-    // ... các accessor ...
-    YourEffect& getYourEffect() { return _yourEffect; }
-};
-```
-
-Chỉnh sửa `src/effects/dsp_pipeline.cpp` - trong method `init()`:
-
-```cpp
-void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
-    // Xây dựng chuỗi theo thứ tự xử lý
-    _chain[0]  = &_noiseGate;
-    _chain[1]  = &_compander;
-    _chain[2]  = &_exciter;
-    _chain[3]  = &_virtualBass;
-    _chain[4]  = &_bassClassic;
-    _chain[5]  = &_stereoWidener;
-    _chain[6]  = &_dynamicEq;
-    _chain[7]  = &_eqDsp_1;
-    _chain[8]  = &_eqDsp_2;
-    _chain[9]  = &_drc;
-    _chain[10] = &_volume;
-    _chain[11] = &_softClipper;
-    _chain[12] = &_yourEffect;      // Thêm vào vị trí mong muốn
-    
-    // Đặt module ID
-    _yourEffect.setModuleId(MODULE_ID_YOUR_EFFECT);
-    
-    // Khởi tạo tất cả modules
-    for (size_t i = 0; i < CHAIN_LENGTH; i++) {
-        _chain[i]->init(sampleRate, numChannels);
-    }
-    
-    // Bật/tắt modules
-    _volume.enable();
-    _yourEffect.enable();              // Bật mặc định
-}
-```
-
-**⚠️ Quan Trọng**: 
-- `processFrame()` tự động lặp qua `_chain[]`
-- **KHÔNG** thêm trực tiếp gọi `process()` trong `processFrame()`
-- Thứ tự module trong `_chain[]` xác định thứ tự xử lý
-- Chèn vào vị trí phù hợp (mặc định: sau SoftClipper)
-
----
-
-### Bước 5: Cập Nhật ParamController
-
-Thêm case trong `src/control/param_controller.cpp`:
-
-```cpp
-case MODULE_ID_YOUR_EFFECT: {
-    YourEffect* mod = static_cast<YourEffect*>(pipeline->getModule(moduleId));
-    if (!mod) break;
-    
-    switch (paramIndex) {
-        case 0: mod->setFrequency(value); break;
-        case 1: mod->setGain(value); break;
-        case 2: mod->setQFactor(value); break;
-        default: break;
-    }
-    break;
-}
-```
-
----
-
-### Bước 6: PresetManager Tự Động
-
-`PresetManager` sử dụng friend access để tự động lưu/tải:
-
-```cpp
-// Lưu: Truy cập private members qua friend
-slot.your_effect_frequency = your_effect._frequency;
-
-// Tải: Ghi lại và tính toán
-your_effect._frequency = slot.your_effect_frequency;
-your_effect.recalculateCoefficients();
-```
-
----
-
-### Bước 7: Thêm GUI
-
-Thêm vào `dsp-control-app/js/app.js` và `index.html` với các slider cho các tham số.
-
----
-
-### Bước 8: Xây Dựng & Kiểm Tra
-
-```bash
-pio run -t upload && pio device monitor -b 115200
-```
-
-Kiểm tra:
-1. Bật module
-2. Điều chỉnh tham số → Cập nhật real-time
-3. Lưu preset → Lưu được sau khởi động lại
-
----
-
-### Danh Sách Kiểm Tra
-
-- ✓ Module kế thừa `DspModule`
-- ✓ Khai báo `friend` cho PresetManager/ParamController
-- ✓ Các method setter với xác thực phạm vi
-- ✓ Sử dụng fixed-point format (Q8.8, Q6.10)
-- ✓ Cấp phát bộ nhớ tĩnh (không malloc)
-- ✓ Đăng ký module ID trong config.h
-- ✓ Thêm vào pipeline và ParamController
-- ✓ Cập nhật GUI controls
-- ✓ Biên dịch thành công
-- ✓ Kiểm tra trên ESP32
-
----
-
-### Step 1: Create Module Header File
-
-Create `src/effects/your_effect.h`:
-
-```cpp
-#ifndef YOUR_EFFECT_H
-#define YOUR_EFFECT_H
-
-#include "dsp_module.h"
-#include "helper/biquad.h"
-
-class YourEffect : public DSPModule {
-private:
-    // Internal state
-    Biquad filter_left;
-    Biquad filter_right;
-    float param1;
-    float param2;
-    
-    // Coefficients
-    float last_frequency;
-
-public:
-    YourEffect();
-    ~YourEffect();
-    
-    // Override base class methods
-    void process(float32_t* buffer, uint32_t samples) override;
-    void setParameter(uint8_t index, float value) override;
-    float getParameter(uint8_t index) const override;
-    void reset() override;
-    
-    // Optional: custom methods
-    void updateCoefficients(float freq, float q);
-};
-
-#endif
-```
-
----
-
-### Step 2: Implement Module
-
-Create `src/effects/your_effect.cpp`:
-
-```cpp
-#include "your_effect.h"
-#include <cmath>
-
-#define SAMPLE_RATE 96000.0f
-
-YourEffect::YourEffect() 
-    : DSPModule("YourEffect"), 
-      param1(0.0f), 
-      param2(1.0f),
-      last_frequency(0.0f) {
-    // Initialize filters with neutral coefficients
-    filter_left.setNeutral();
-    filter_right.setNeutral();
-}
-
-YourEffect::~YourEffect() {
-    // Cleanup if needed
-}
-
-void YourEffect::process(float32_t* buffer, uint32_t samples) {
-    if (!enabled) return;
-    
-    // Process stereo interleaved: [L0, R0, L1, R1, ...]
-    for (uint32_t i = 0; i < samples; i += 2) {
-        // Left channel
-        buffer[i] = filter_left.process(buffer[i] * param1);
-        
-        // Right channel
-        buffer[i + 1] = filter_right.process(buffer[i + 1] * param1);
-    }
-}
-
-void YourEffect::setParameter(uint8_t index, float value) {
-    switch (index) {
-        case 0:  // Frequency parameter
-            param1 = fmax(20.0f, fmin(20000.0f, value));  // Clamp to audio range
-            updateCoefficients(param1, param2);
-            break;
-        case 1:  // Q parameter
-            param2 = fmax(0.1f, fmin(10.0f, value));
-            updateCoefficients(param1, param2);
-            break;
-        default:
-            break;
-    }
-}
-
-float YourEffect::getParameter(uint8_t index) const {
-    switch (index) {
-        case 0: return param1;
-        case 1: return param2;
-        default: return 0.0f;
-    }
-}
-
-void YourEffect::reset() {
-    filter_left.reset();
-    filter_right.reset();
-    param1 = 0.0f;
-    param2 = 1.0f;
-}
-
-void YourEffect::updateCoefficients(float freq, float q) {
-    if (freq == last_frequency) return;  // Skip if unchanged
-    
-    // Compute biquad coefficients (low-pass example)
-    float w0 = 2.0f * M_PI * freq / SAMPLE_RATE;
-    float sin_w0 = sinf(w0);
-    float cos_w0 = cosf(w0);
-    float alpha = sin_w0 / (2.0f * q);
-    
-    float b0 = (1.0f - cos_w0) / 2.0f;
-    float b1 = 1.0f - cos_w0;
-    float b2 = (1.0f - cos_w0) / 2.0f;
-    float a0 = 1.0f + alpha;
-    float a1 = -2.0f * cos_w0;
-    float a2 = 1.0f - alpha;
-    
-    // Normalize
-    b0 /= a0; b1 /= a0; b2 /= a0;
-    a1 /= a0; a2 /= a0;
-    
-    // Update both channels
-    filter_left.setCoefficients(b0, b1, b2, a1, a2);
-    filter_right.setCoefficients(b0, b1, b2, a1, a2);
-    
-    last_frequency = freq;
-}
-```
-
----
-
-### Step 3: Register Module in Pipeline
-
-Edit `src/effects/dsp_pipeline.h`:
-
-```cpp
-#include "your_effect.h"
-
-class DSPPipeline {
-private:
-    // ... existing modules ...
-    YourEffect your_effect;  // Add your module
-    
-public:
-    void initModules() {
-        modules[YOUR_MODULE_ID] = &your_effect;  // Register
-        // ...
-    }
-};
-```
-
-Define the module ID in `include/config.h`:
-
-```cpp
-#define DSP_MODULE_YOUR_EFFECT    13  // Next available ID
-```
-
----
-
-### Step 4: Add to Pipeline Order
-
-In `src/effects/dsp_pipeline.cpp`, add to the processing chain:
-
-```cpp
-void DSPPipeline::process(float32_t* buffer, uint32_t samples) {
-    // Existing modules...
-    noise_gate.process(buffer, samples);
-    compander.process(buffer, samples);
-    // ... other modules ...
-    
-    // Add your module at appropriate position
-    your_effect.process(buffer, samples);  // Process in chain
-    
-    // Continue with rest...
-    volume.process(buffer, samples);
-    soft_clipper.process(buffer, samples);
-}
-```
-
----
-
-### Step 5: Add GUI Control
-
-Edit `dsp-control-app/js/app.js` to add UI elements:
-
-```javascript
-// In the module controls section:
-const yourEffectControls = {
-    id: 'your_effect',
-    name: 'Your Effect',
-    params: [
-        {
-            name: 'Frequency',
-            id: 'param0',
-            min: 20,
-            max: 20000,
-            default: 1000,
-            unit: 'Hz',
-            type: 'slider'
-        },
-        {
-            name: 'Q Factor',
-            id: 'param1',
-            min: 0.1,
-            max: 10.0,
-            default: 1.0,
-            type: 'slider'
-        }
-    ]
-};
-
-modules.push(yourEffectControls);
-```
-
-In `dsp-control-app/index.html`:
-
-```html
-<div class="module-control">
-    <input type="checkbox" id="your_effect_enable" checked>
-    <label>Your Effect</label>
-    <div class="params">
-        <label>Frequency:</label>
-        <input type="range" id="your_effect_param0" min="20" max="20000" value="1000">
-        <span id="your_effect_param0_label">1000 Hz</span>
-    </div>
-    <div class="params">
-        <label>Q Factor:</label>
-        <input type="range" id="your_effect_param1" min="0.1" max="10.0" value="1.0" step="0.1">
-        <span id="your_effect_param1_label">1.0</span>
-    </div>
-</div>
-```
-
----
-
-### Step 6: Build & Test
-
-```bash
-# Build firmware
-pio run
-
-# If compilation fails:
-# - Check header guards
-# - Verify #include paths
-# - Check for syntax errors
-
-# Upload
-pio run -t upload
-
-# Monitor
-pio device monitor -b 115200
-```
-
----
-
-### Module Design Best Practices
-
-#### 1. **Memory Efficiency**
-```cpp
-// ✓ GOOD: Static allocation
-class MyEffect : public DSPModule {
-private:
-    float state[256];  // Pre-allocated buffer
-    Biquad filters[2]; // Left/right channels
-};
-
-// ✗ BAD: Dynamic allocation
-void process(...) {
-    float* buffer = new float[256];  // No! Causes fragmentation
-    // ...
-    delete[] buffer;
-}
-```
-
-#### 2. **Real-Time Safety**
-```cpp
-// ✓ GOOD: No locks, no mallocs in process()
-void process(float32_t* buffer, uint32_t samples) {
-    // Simple, deterministic operations only
-    for (uint32_t i = 0; i < samples; i++) {
-        buffer[i] *= gain;  // Safe
-    }
-}
-
-// ✗ BAD: Non-deterministic
-void process(float32_t* buffer, uint32_t samples) {
-    vector<float> v(samples);  // Dynamic allocation!
-    // ...
-}
-```
-
-#### 3. **Parameter Bounds**
-```cpp
-// ✓ GOOD: Clamp parameters
-void setParameter(uint8_t index, float value) {
-    param = fmax(MIN_VAL, fmin(MAX_VAL, value));
-}
-
-// ✗ BAD: Unchecked values
-void setParameter(uint8_t index, float value) {
-    param = value;  // Could crash if out of range
-}
-```
-
-#### 4. **CPU Efficiency**
-```cpp
-// ✓ GOOD: Avoid expensive operations in tight loop
-void process(float32_t* buffer, uint32_t samples) {
-    float gain_scale = db_to_linear(gain);  // Outside loop
-    for (uint32_t i = 0; i < samples; i++) {
-        buffer[i] *= gain_scale;
-    }
-}
-
-// ✗ BAD: Expensive per-sample
-void process(float32_t* buffer, uint32_t samples) {
-    for (uint32_t i = 0; i < samples; i++) {
-        buffer[i] *= pow(10.0f, gain / 20.0f);  // Very slow!
-    }
-}
-```
-
----
-
-### Example: Complete Simple Module
-
-Here's a complete example of a simple **Gain** module:
-
-**Header** (`gain_custom.h`):
-```cpp
-#ifndef GAIN_CUSTOM_H
-#define GAIN_CUSTOM_H
-
-#include "dsp_module.h"
-
-class GainCustom : public DSPModule {
-private:
-    float gain_db;
-    float gain_linear;
-    
-    void updateGain(float db);
-
-public:
-    GainCustom();
-    void process(float32_t* buffer, uint32_t samples) override;
-    void setParameter(uint8_t index, float value) override;
-    float getParameter(uint8_t index) const override;
-    void reset() override;
-};
-
-#endif
-```
-
-**Implementation** (`gain_custom.cpp`):
-```cpp
-#include "gain_custom.h"
-#include <cmath>
-
-GainCustom::GainCustom() 
-    : DSPModule("GainCustom"), 
-      gain_db(0.0f), 
-      gain_linear(1.0f) {
-}
-
-void GainCustom::updateGain(float db) {
-    gain_db = db;
-    gain_linear = powf(10.0f, db / 20.0f);
-}
-
-void GainCustom::process(float32_t* buffer, uint32_t samples) {
-    if (!enabled) return;
-    
-    for (uint32_t i = 0; i < samples; i++) {
-        buffer[i] *= gain_linear;
-    }
-}
-
-void GainCustom::setParameter(uint8_t index, float value) {
-    if (index == 0) {
-        updateGain(fmax(-80.0f, fmin(12.0f, value)));
-    }
-}
-
-float GainCustom::getParameter(uint8_t index) const {
-    return (index == 0) ? gain_db : 0.0f;
-}
-
-void GainCustom::reset() {
-    gain_db = 0.0f;
-    gain_linear = 1.0f;
-}
-```
-
----
-
-<a name="tiếng-việt"></a>
-
-## Thêm Module DSP Mới (Tiếng Việt)
-
-Hướng dẫn này giải thích cách tạo và tích hợp một module DSP mới vào pipeline.
-
----
-
-### Tổng Quan Kiến Trúc
-
-Mỗi module DSP:
-- Kế thừa từ lớp cơ sở `DSPModule`
-- Triển khai phương thức `process()` để xử lý buffer âm thanh
-- Quản lý tham số và trạng thái riêng
-- Hoạt động trên âm thanh float32 (96kHz, 256 mẫu/frame)
-
----
-
-### Bước 1: Tạo File Header
-
-Tạo `src/effects/your_effect.h`:
-
-```cpp
-#ifndef YOUR_EFFECT_H
-#define YOUR_EFFECT_H
-
-#include "dsp_module.h"
-#include "helper/biquad.h"
-
-class YourEffect : public DSPModule {
-private:
-    Biquad filter_left;
-    Biquad filter_right;
-    float param1;
-    float param2;
-    float last_frequency;
-
-public:
-    YourEffect();
-    ~YourEffect();
-    
-    void process(float32_t* buffer, uint32_t samples) override;
-    void setParameter(uint8_t index, float value) override;
-    float getParameter(uint8_t index) const override;
-    void reset() override;
-    void updateCoefficients(float freq, float q);
-};
-
-#endif
-```
-
----
-
-### Bước 2: Triển Khai Module
-
-Tạo `src/effects/your_effect.cpp`:
-
-```cpp
-#include "your_effect.h"
-#include <cmath>
-
-#define SAMPLE_RATE 96000.0f
-
-YourEffect::YourEffect() 
-    : DSPModule("YourEffect"), 
-      param1(0.0f), 
-      param2(1.0f) {
-    filter_left.setNeutral();
-    filter_right.setNeutral();
-}
-
-void YourEffect::process(float32_t* buffer, uint32_t samples) {
-    if (!enabled) return;
-    
-    // Xử lý stereo xen kẽ: [L0, R0, L1, R1, ...]
-    for (uint32_t i = 0; i < samples; i += 2) {
-        buffer[i] = filter_left.process(buffer[i] * param1);
-        buffer[i + 1] = filter_right.process(buffer[i + 1] * param1);
-    }
-}
-
-void YourEffect::setParameter(uint8_t index, float value) {
-    switch (index) {
-        case 0:  // Tần số
-            param1 = fmax(20.0f, fmin(20000.0f, value));
-            updateCoefficients(param1, param2);
-            break;
-        case 1:  // Q
-            param2 = fmax(0.1f, fmin(10.0f, value));
-            updateCoefficients(param1, param2);
-            break;
-    }
-}
-
-float YourEffect::getParameter(uint8_t index) const {
-    return (index == 0) ? param1 : param2;
-}
-
-void YourEffect::reset() {
-    filter_left.reset();
-    filter_right.reset();
-}
-
-void YourEffect::updateCoefficients(float freq, float q) {
-    // Tính hệ số biquad...
-    // (chi tiết giống như phiên bản tiếng Anh)
-}
-```
-
----
-
-### Bước 3: Đăng Ký Module
-
-Chỉnh sửa `src/effects/dsp_pipeline.h`:
-
-```cpp
-#include "your_effect.h"
-
-class DSPPipeline {
-private:
-    YourEffect your_effect;  // Thêm module
-    
-public:
-    void initModules() {
-        modules[YOUR_MODULE_ID] = &your_effect;
-    }
-};
-```
-
----
-
-### Bước 4: Thêm vào Thứ Tự Pipeline
-
-Trong `src/effects/dsp_pipeline.cpp`:
-
-```cpp
-void DSPPipeline::process(float32_t* buffer, uint32_t samples) {
-    noise_gate.process(buffer, samples);
-    // ... các module khác ...
-    your_effect.process(buffer, samples);  // Thêm vào chuỗi
-    volume.process(buffer, samples);
-}
-```
-
----
-
-### Bước 5: Thêm Điều Khiển GUI
-
-Chỉnh sửa `dsp-control-app/js/app.js`:
-
-```javascript
-const yourEffectControls = {
-    id: 'your_effect',
-    name: 'Your Effect',
-    params: [
-        {
-            name: 'Tần Số',
-            id: 'param0',
-            min: 20,
-            max: 20000,
-            default: 1000,
-            unit: 'Hz'
-        },
-        {
-            name: 'Q Factor',
-            id: 'param1',
-            min: 0.1,
-            max: 10.0,
-            default: 1.0
-        }
-    ]
-};
-```
-
----
-
-### Bước 6: Xây Dựng & Kiểm Tra
-
-```bash
-# Xây dựng
-pio run
-
-# Tải lên
-pio run -t upload
-
-# Giám sát
-pio device monitor -b 115200
-```
-
----
-
-### Mẹo Thiết Kế Module
-
-#### 1. **Hiệu Quả Bộ Nhớ**
-```cpp
-// ✓ TỐT: Cấp phát tĩnh
-class MyEffect : public DSPModule {
-private:
-    float state[256];  // Buffer được cấp phát trước
-};
-
-// ✗ XẤU: Cấp phát động
-void process(...) {
-    float* buffer = new float[256];  // Gây phân mảnh!
-}
-```
-
-#### 2. **An Toàn Real-Time**
-```cpp
-// ✓ TỐT: Không có khóa, không có malloc
-void process(float32_t* buffer, uint32_t samples) {
-    for (uint32_t i = 0; i < samples; i++) {
-        buffer[i] *= gain;  // An toàn
-    }
-}
-```
-
-#### 3. **Hiệu Suất CPU**
-```cpp
-// ✓ TỐT: Tính toán tốn kém bên ngoài vòng lặp
-float gain_scale = db_to_linear(gain);  // Ngoài vòng lặp
-for (...) {
-    buffer[i] *= gain_scale;  // Bên trong vòng lặp
-}
-```
-
----
-
-### Ví Dụ: Module Hoàn Chỉnh Đơn Giản
-
-Một ví dụ hoàn chỉnh của module **Gain** đơn giản:
-
-```cpp
-// gain_custom.h
-#ifndef GAIN_CUSTOM_H
-#define GAIN_CUSTOM_H
-#include "dsp_module.h"
-
-class GainCustom : public DSPModule {
-private:
-    float gain_db;
-    float gain_linear;
-    void updateGain(float db);
-
-public:
-    GainCustom();
-    void process(float32_t* buffer, uint32_t samples) override;
-    void setParameter(uint8_t index, float value) override;
-    float getParameter(uint8_t index) const override;
-    void reset() override;
-};
-#endif
-```
-
----
-
-### Kiểm Tra Danh Sách
-
-- ✓ Module kế thừa từ `DSPModule`
-- ✓ Triển khai `process()` method
-- ✓ Triển khai `setParameter()` / `getParameter()`
-- ✓ Cấp phát bộ nhớ tĩnh
-- ✓ Không có vòng lặp vô hạn
-- ✓ Tham số được kiểm tra giới hạn
-- ✓ Đăng ký trong pipeline
-- ✓ Thêm GUI control
-- ✓ Biên dịch thành công
-- ✓ Kiểm tra trên ESP32
+Thông số ẩn (chỉ có trong CLI, `<khối>.adv.<tên>`) thì gọn hơn: một biến `float` với giá trị thường dùng, một dòng `f.hidden(w._limit, 0, 24, 6);` (giá trị, nhỏ nhất, lớn nhất, thường dùng) ở cuối `head()`, và `static void changed(StereoWidth& w)` bên cạnh nếu có gì phải tính lại. Preset, lệnh và báo cáo tự có từ dòng đó. Trong app thêm vào cuối danh sách `hidden({ ... })` của hiệu ứng trong `cli-core.js`, đúng thứ tự. Nếu là thông số ẩn đầu tiên thì ghi `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` vào mục của nó trong `TYPE_GROUPS`. Thêm một dòng vào `HIDDEN` trong `test_blocks.cpp`.

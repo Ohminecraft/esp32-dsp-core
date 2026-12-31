@@ -6,6 +6,10 @@
 #include "uart_protocol.h"
 #include <ESPAsyncWebServer.h>
 #include "pin_config.h"
+#if defined(USE_BUILTIN_SERIAL) && ARDUINO_USB_MODE && __has_include(<hal/usb_serial_jtag_ll.h>)    // the USB port of the ESP32-S3
+#include <hal/usb_serial_jtag_ll.h>
+#define UART_IS_USB
+#endif
 
 void UartProtocol::init(uint32_t baud) {
     //Serial2.begin(baud, SERIAL_8N1, UART_CONTROL_RX_PIN, UART_CONTROL_TX_PIN);
@@ -13,7 +17,15 @@ void UartProtocol::init(uint32_t baud) {
     UART.setPins(UART_CONTROL_RX_PIN, UART_CONTROL_TX_PIN);
     #endif
 
+    UART.setRxBufferSize(4096);   // before begin(). The USB port drops what does not fit (256 by default); the app sends up to 2.3 KB of a sound ahead
     UART.begin(115200);
+    #ifdef UART_IS_USB
+    // The port goes on through a restart or a crash. What the computer sent meanwhile waits in it, begin() has cleared the interrupt for it
+    // (Arduino core 4.0.0, arduino-esp32 issue 13137), and the port refuses everything else until it is read.
+    uint8_t old[64];
+    usb_serial_jtag_ll_read_rxfifo(old, sizeof(old));
+    #endif
+    if (!_txMux) _txMux = xSemaphoreCreateRecursiveMutex();
     resetParser();
 }
 
@@ -122,6 +134,7 @@ void UartProtocol::sendFrame(uint8_t cmd, uint8_t moduleId, const uint8_t* data,
     header[4] = dataLen & 0xFF;
     header[5] = (dataLen >> 8) & 0xFF;
 
+    if (_txMux) xSemaphoreTakeRecursive(_txMux, portMAX_DELAY);   // one frame at a time on the wire and in the batch
     UART.write(header, 6);
 
     uint8_t crc = cmd ^ moduleId ^ header[4] ^ header[5];
@@ -138,45 +151,40 @@ void UartProtocol::sendFrame(uint8_t cmd, uint8_t moduleId, const uint8_t* data,
     // ── Dual output: broadcast to WebSocket clients ────────────────────────
     #ifndef ONLY_SERIAL
     if (_ws && _ws->count() > 0) {
-        size_t totalLen = 7 + dataLen; 
-        
-        if (_isBatching) {
-            // If new frame won't fit, flush the current batch first
-            if (_batchSize + totalLen > BATCH_CAPACITY) {
-                _ws->binaryAll(_batchBuf, _batchSize);
-                _batchSize = 0;
-            }
-            
-            // Append to batch buffer
-            memcpy(_batchBuf + _batchSize, header, 6);
-            if (data && dataLen > 0) memcpy(_batchBuf + _batchSize + 6, data, dataLen);
-            _batchBuf[_batchSize + 6 + dataLen] = crc;
-            _batchSize += totalLen;
-        } else {
-            // Send single frame safely without alloca
-            uint8_t frameBuf[128]; // Max frame is 7+64 = 71
-            if (totalLen <= sizeof(frameBuf)) {
-                memcpy(frameBuf, header, 6);
-                if (data && dataLen > 0) memcpy(frameBuf + 6, data, dataLen);
-                frameBuf[6 + dataLen] = crc;
-                _ws->binaryAll(frameBuf, totalLen);
-            }
-        }
+        _outbox.add(header, sizeof(header), data, data ? dataLen : 0, crc);
+        if (!_isBatching || _outbox.waiting() >= WsOutbox::PIECE) _outbox.pump(*_ws, millis());
     }
+    #endif
+    if (_txMux) xSemaphoreGiveRecursive(_txMux);
+}
+
+bool UartProtocol::txReady() const {
+    #ifndef ONLY_SERIAL
+    if (_ws && _ws->count() > 0) return _outbox.waiting() < WsOutbox::PIECE / 2;
+    #endif
+    return true;
+}
+
+void UartProtocol::pumpWs() {
+    #ifndef ONLY_SERIAL
+    static_assert(WsOutbox::CONNECTED == WS_CONNECTED, "ws_outbox.h");
+    if (!_ws || !_txMux || xSemaphoreTakeRecursive(_txMux, 0) != pdTRUE) return;     // another task sends: next time
+    _outbox.pump(*_ws, millis());
+    xSemaphoreGiveRecursive(_txMux);
     #endif
 }
 
 void UartProtocol::startBatch() {
+    if (_txMux) xSemaphoreTakeRecursive(_txMux, portMAX_DELAY);   // held until endBatch(): other tasks wait, frames are not mixed
     _isBatching = true;
-    _batchSize = 0;
 }
 
 void UartProtocol::endBatch() {
-    if (_isBatching && _ws && _ws->count() > 0 && _batchSize > 0) {
-        _ws->binaryAll(_batchBuf, _batchSize);
-    }
     _isBatching = false;
-    _batchSize = 0;
+    #ifndef ONLY_SERIAL
+    if (_ws) _outbox.pump(*_ws, millis());
+    #endif
+    if (_txMux) xSemaphoreGiveRecursive(_txMux);
 }
 
 void UartProtocol::sendAck(uint8_t moduleId, uint8_t status, const uint8_t* data, uint16_t dataLen) {

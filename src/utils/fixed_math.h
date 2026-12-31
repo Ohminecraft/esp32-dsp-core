@@ -35,13 +35,14 @@ static inline float linear_to_db(float linear) {
 }
 
 /**
- * Fast log2 approximation using IEEE754 float representation.
- * Accuracy: ~5% error — suitable for energy threshold comparisons.
- * Cost: ~3-5 cycles vs ~200 cycles for log10f on ESP32.
+ * Fast log2 approximation using IEEE754 float representation, with a parabolic
+ * correction on the mantissa. Max error ~0.008 (~0.05 dB when used for levels).
  */
 __attribute__((always_inline)) static inline float IRAM_ATTR fast_log2(float x) {
     union { float f; uint32_t i; } u = {x};
-    return (float)((int32_t)(u.i) - (int32_t)0x3F800000) * (1.0f / (float)(1 << 23));
+    const float m = (float)(u.i & 0x007FFFFF) * (1.0f / (float)(1 << 23));   // mantissa fraction
+    return (float)((int32_t)(u.i) - (int32_t)0x3F800000) * (1.0f / (float)(1 << 23))
+           + 0.3466f * m * (1.0f - m);
 }
 
 /**
@@ -66,8 +67,7 @@ __attribute__((always_inline)) static inline float IRAM_ATTR fast_energy_sq_to_d
 /**
  * Fast dB to linear gain approximation via IEEE754 bit trick.
  * 10^(dB/20) = 2^(dB/6.0206)
- * Accuracy: ~0.2% error — suitable for gain application.
- * Cost: ~8 cycles vs ~100 cycles for powf(10, x/20) on ESP32.
+ * Max error ~0.03 dB (parabolic correction on the mantissa).
  */
 __attribute__((always_inline)) static inline float IRAM_ATTR fast_db_to_gain(float db) {
     if (!(db > -140.0f)) return 0.0f; // Handles NaN/Inf/Small
@@ -76,7 +76,8 @@ __attribute__((always_inline)) static inline float IRAM_ATTR fast_db_to_gain(flo
     const float log2_gain = db * 0.1660964f; // 1/6.0206
     union { float f; int32_t i; } u;
     const int32_t shift = (int32_t)(log2_gain * 8388608.0f);
-    u.i = shift + 0x3F800000;
+    const float frac = (float)(shift & 0x007FFFFF) * (1.0f / 8388608.0f);
+    u.i = shift - (int32_t)(frac * (1.0f - frac) * (0.3431f * 8388608.0f)) + 0x3F800000;
     
     if (u.i < 0x00800000) return 0.0f; // Underflow
     return u.f;
@@ -97,6 +98,17 @@ static inline float db001_to_sq(int32_t db_001) {
     return powf(10.0f, db / 10.0f);
 }
 
+// 1/sqrt(a) for a > 0, two Newton steps (~1e-5 relative error).
+__attribute__((always_inline)) static inline float IRAM_ATTR fast_rsqrt(float a) {
+    union { float f; uint32_t i; } u = { a };
+    u.i = 0x5f3759dfu - (u.i >> 1);
+    float y = u.f;
+    const float h = 0.5f * a;
+    y = y * (1.5f - h * y * y);
+    y = y * (1.5f - h * y * y);
+    return y;
+}
+
 // ============================================================================
 // Envelope Follower & RMS
 // ============================================================================
@@ -108,6 +120,13 @@ static inline float db001_to_sq(int32_t db_001) {
 static inline float calc_envelope_coeff(int32_t sample_rate, int32_t time_ms) {
     if (time_ms <= 0) return 1.0f;
     float tau = (float)sample_rate * (float)time_ms / 1000.0f;
+    return 1.0f - expf(-1.0f / tau);
+}
+
+/** The same for a time with a fraction, and for a filter that runs `rate` times a second. 0 ms = at once. */
+static inline float calc_envelope_coeff_f(float rate, float time_ms) {
+    if (!(time_ms > 0.0f)) return 1.0f;
+    const float tau = rate * time_ms / 1000.0f;
     return 1.0f - expf(-1.0f / tau);
 }
 

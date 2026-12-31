@@ -1,23 +1,18 @@
 /**
  * @file dynamic_bass.cpp
- * @brief Dynamic Bass — EQ-based bass extension, ESP32 Float32
+ * @brief Dynamic Bass — level-dependent bass boost (3-zone), ESP32 Float32
  *
- * OPTIMIZED for ESP32:
- *   - No sqrtf(): uses 10*log10(E²) ≡ 20*log10(sqrt(E²))
- *   - Fast log10 via IEEE754 bit trick (~5 cycles vs ~200 for log10f)
- *   - Decimated energy/alpha target: computed every 16 samples
- *   - Conditional filter processing: unused paths skipped
- *
- * 3-zone architecture with gainBoost as sole gain control.
+ * Cost per sample per channel: 4 biquads (detector LP, shelf, extra, sub; +1 if Enhanced), run block
+ * by block, plus a handful of multiply-adds. The expensive parts (energy -> dB -> zone -> alpha target) run once
+ * every DECIM_FACTOR samples; only the cheap alpha smoothing runs per sample.
+ * No sqrtf, no log10f, no division and no allocation in process() (the division inside the
+ * headroom guard only runs on the rare overshoot path).
  */
 
 #include "dynamic_bass.h"
 #include "../utils/psram.h"
 #include <math.h>
 #include <string.h>
-
-// Decimation factor: compute expensive dB/alpha every N samples
-static constexpr int DECIM_FACTOR = 16;
 
 // ============================================================================
 // init
@@ -37,17 +32,10 @@ void DynamicBass::init(int32_t sampleRate, int32_t numChannels) {
     _boostFullDb = -2400;
     _neutralDb   = -1600;
     _clipFullDb  =  -800;
+    updateThresholds();
 
-    if (_laFeedBuf == nullptr) {
-        _laFeedBuf = (float*)PSRAM_MALLOC((DYNBASS_LOOKAHEAD_MAX + 1) * sizeof(float));
-    }
-    // Tính lại samples từ ms * SR mới
-    if (_lookaheadMs <= 0.0f) {
-        _lookaheadSamples = 0;
-    } else {
-        int s = (int)(_lookaheadMs * 0.001f * (float)sampleRate + 0.5f);
-        _lookaheadSamples = (s > DYNBASS_LOOKAHEAD_MAX) ? DYNBASS_LOOKAHEAD_MAX : s;
-    }
+    allocLookahead();
+    updateLookaheadSamples();   // lookahead ms * NEW sample rate
     recalcFilters();
     reset();
 }
@@ -56,17 +44,17 @@ void DynamicBass::init(int32_t sampleRate, int32_t numChannels) {
 // reset
 // ============================================================================
 void DynamicBass::reset() {
-    if (_laFeedBuf) memset(_laFeedBuf, 0, (DYNBASS_LOOKAHEAD_MAX + 1) * sizeof(float));
-    _laWriteIdx = 0;
+    flushLookahead();
     _flp1.reset();
-    _fboost.reset();
-    _fboost2.reset();
-    _fboostExtra.reset();
-    _flowclip.reset();
+    _fshelf.reset();
+    _fenh.reset();
+    _fextra.reset();
+    _fsub.reset();
 
     _rmsEnergySq = 0.0f;
     _energyDb    = -96.0f;
     _alpha       = 0.0f;
+    _guardGain   = 1.0f;
 }
 
 // ============================================================================
@@ -80,20 +68,29 @@ bool DynamicBass::setCutoffFreq(int32_t fCut) {
 }
 
 void DynamicBass::setGainBoost(int32_t gainDb_x100) {
+    if (gainDb_x100 < 0)           gainDb_x100 = 0;
+    if (gainDb_x100 > kMaxGainX100) gainDb_x100 = kMaxGainX100;
     _gainBoostDb  = gainDb_x100;
-    _gainBoostDbF = (float)gainDb_x100 / 100.0f;
+    _gainBoostDbF = (float)gainDb_x100 * 0.01f;
     recalcFilters();
 }
 
 void DynamicBass::setEnhanced(bool enhanced) {
+    // The enhanced filter is skipped while disabled, so its state is stale: clear it on enable.
+    if (enhanced && !_enhanced) _fenh.reset();
     _enhanced = enhanced;
     recalcFilters();
 }
 
+void DynamicBass::useFilterForm() {
+    for (Biquad* f : { &_flp1, &_fshelf, &_fenh, &_fextra, &_fsub }) f->setForm(_filterForm);
+    recalcFilters();
+}
+
 // Threshold setters
-void DynamicBass::setBoostFullThreshold(int32_t db_001) { _boostFullDb = db_001; }
-void DynamicBass::setNeutralThreshold  (int32_t db_001) { _neutralDb   = db_001; }
-void DynamicBass::setClipFullThreshold (int32_t db_001) { _clipFullDb  = db_001; }
+void DynamicBass::setBoostFullThreshold(int32_t db_001) { _boostFullDb = db_001; updateThresholds(); }
+void DynamicBass::setNeutralThreshold  (int32_t db_001) { _neutralDb   = db_001; updateThresholds(); }
+void DynamicBass::setClipFullThreshold (int32_t db_001) { _clipFullDb  = db_001; updateThresholds(); }
 
 void DynamicBass::setClipAttack(int32_t ms) {
     if (ms <= 0) ms = 1;
@@ -109,162 +106,210 @@ void DynamicBass::setClipRelease(int32_t ms) {
 
 void DynamicBass::setLookahead(float ms) {
     _lookaheadMs = (ms < 0.0f) ? 0.0f : ms;
-    if (_lookaheadMs <= 0.0f) {
-        _lookaheadSamples = 0;
-    } else {
-        int s = (int)(_lookaheadMs * 0.001f * (float)_sampleRate + 0.5f);
-        _lookaheadSamples = (s > DYNBASS_LOOKAHEAD_MAX) ? DYNBASS_LOOKAHEAD_MAX : s;
-        if (_laFeedBuf == nullptr)
-            _laFeedBuf = (float*)PSRAM_MALLOC((DYNBASS_LOOKAHEAD_MAX + 1) * sizeof(float));
+    if (_lookaheadMs > 0.0f) allocLookahead();
+    updateLookaheadSamples();
+    // Only the delay line is flushed. The filters and the detector keep running, so changing the
+    // lookahead does not also restart the envelope (the old code called the full reset()).
+    flushLookahead();
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+void DynamicBass::allocLookahead() {
+    if (_laDelayBuf == nullptr) {
+        _laDelayBuf = (float*)PSRAM_MALLOC((DYNBASS_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
+        // On failure the pointer stays null and process() runs without lookahead.
     }
-    reset();
+}
+
+void DynamicBass::flushLookahead() {
+    if (_laDelayBuf) memset(_laDelayBuf, 0, (DYNBASS_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
+    _laWriteIdx = 0;
+}
+
+void DynamicBass::updateLookaheadSamples() {
+    if (_lookaheadMs <= 0.0f || _laDelayBuf == nullptr) {
+        _lookaheadSamples = 0;
+        return;
+    }
+    int s = (int)(_lookaheadMs * 0.001f * (float)_sampleRate + 0.5f);
+    _lookaheadSamples = (s > DYNBASS_LOOKAHEAD_MAX) ? DYNBASS_LOOKAHEAD_MAX : s;
+}
+
+// Order the thresholds and keep a minimum gap, so the zone maths never divides by ~0 and the
+// result is well-defined even while a UI slider is being dragged past its neighbour.
+void DynamicBass::updateThresholds() {
+    const float b = (float)_boostFullDb * 0.01f;
+    float       n = (float)_neutralDb   * 0.01f;
+    float       c = (float)_clipFullDb  * 0.01f;
+    if (n < b + kMinThreshGapDb) n = b + kMinThreshGapDb;
+    if (c < n + kMinThreshGapDb) c = n + kMinThreshGapDb;
+    _thrB = b;
+    _thrN = n;
+    _thrC = c;
 }
 
 // ============================================================================
 // recalcFilters
 // ============================================================================
 void DynamicBass::recalcFilters() {
-    const float fc   = (float)_fCut;
-    const float fs   = (float)_sampleRate;
-    const float gain = _gainBoostDbF;   // dB
+    const float fc = (float)_fCut;
+    const float fs = (float)_sampleRate;
+    const float G  = _gainBoostDbF;     // dB, 0..24
 
+    // Detector: bass band only (same corner as before so existing thresholds keep their meaning).
     _flp1.design(EQ_FILTER_TYPE_LOW_PASS, fc + 10.0f, 0.707f, 0.0f, fs);
 
-    // Main boost — low shelf
-    _fboost.design(EQ_FILTER_TYPE_LOW_SHELF, fc, 0.1f, gain, fs);
+    // Neutral target: low shelf, +G dB below fc, flat above ~2*fc. In SERIES on the audio path,
+    // so the response is exactly the shelf: no phase cancellation against the dry signal.
+    _fshelf.design(EQ_FILTER_TYPE_LOW_SHELF, fc, _shelfSlope, G, fs);
 
-    // Enhanced punch (bypass when _enhanced=false)
+    // Optional extra punch around fc (applied in every zone, like before).
     if (_enhanced) {
-        float enhGain = (gain / 20.0f) * 7.0f;
-        _fboost2.design(EQ_FILTER_TYPE_PEAKING, fc, 0.5f, enhGain, fs);
-    } else {
-        _fboost2.design(EQ_FILTER_TYPE_PEAKING, 1.0f, 0.707f, 0.0f, fs);
+        _fenh.design(EQ_FILTER_TYPE_PEAKING, fc, 0.5f, G * (_punchPercent / 100.0f), fs);
     }
 
-    // Extra boost for low-energy zone
-    const float extraBoostGain = gain * 0.9f;
-    _fboostExtra.design(EQ_FILTER_TYPE_PEAKING, fc * 0.6f, 0.5f, extraBoostGain, fs);
+    // Quiet-zone target: additional bump below fc (equal-loudness style), capped.
+    float extraDb = G * (_extraPercent / 100.0f);
+    if (extraDb > _extraMaxDb) extraDb = _extraMaxDb;
+    _fextra.design(EQ_FILTER_TYPE_PEAKING, fc * 0.6f, 0.5f, extraDb, fs);
 
-    // Sub limiter for high-energy zone
-    _flowclip.design(EQ_FILTER_TYPE_PEAKING, 35.0f, 0.6f, -20.0f, fs);
+    // Protect-zone target: cancel the shelf boost in the sub-bass region (cone excursion).
+    _fsub.design(EQ_FILTER_TYPE_PEAKING, _protectFreq, 0.6f, -G, fs);
 
     _envAttack  = calc_envelope_coeff(_sampleRate, _clipattack);
     _envRelease = calc_envelope_coeff(_sampleRate, _cliprelease);
-    _rmsCoeff   = calc_envelope_coeff(_sampleRate, 20);
+    _rmsCoeff   = calc_envelope_coeff_f(fs, _rmsMs);
+    _guardRel   = calc_envelope_coeff_f(fs, _guardMs);
+    _ceiling    = HEADROOM_CEIL * powf(10.0f, _ceilingDb / 20.0f);
 }
 
 // ============================================================================
 // computeTargetAlpha — 3-zone state machine (dBFS)
+//   +1 at/below boostFull, 0 at neutral, -1 at/above clipFull, linear in dB in between.
 // ============================================================================
 float IRAM_ATTR DynamicBass::computeTargetAlpha(float energyDb) const {
-    const float B = (float)_boostFullDb / 100.0f;
-    const float N = (float)_neutralDb   / 100.0f;
-    const float C = (float)_clipFullDb  / 100.0f;
-
-    if (energyDb <= B) {
-        return 1.0f;
-    }
-    if (energyDb < N) {
-        const float span = N - B;
-        return (span > 1e-6f) ? (N - energyDb) / span : 0.0f;
-    }
-    if (energyDb < C) {
-        const float span = C - N;
-        return (span > 1e-6f) ? -(energyDb - N) / span : -1.0f;
-    }
+    if (energyDb <= _thrB) return 1.0f;
+    if (energyDb <  _thrN) return (_thrN - energyDb) / (_thrN - _thrB);
+    if (energyDb <  _thrC) return -(energyDb - _thrN) / (_thrC - _thrN);
     return -1.0f;
 }
 
 // ============================================================================
-// process  — OPTIMIZED
+// process
 // ============================================================================
 void IRAM_ATTR DynamicBass::process(float* __restrict samples, size_t numSamples) {
     if (!_enabled) return;
 
-    float rmsEnergySq = _rmsEnergySq;
-    float alpha       = _alpha;
-
+    const int   nch      = (_numChannels > 2) ? 2 : _numChannels;   // state arrays hold 2 channels
+    const float invCh    = 1.0f / (float)nch;
     const float rmsCoeff = _rmsCoeff;
     const float envAtk   = _envAttack;
     const float envRel   = _envRelease;
+    const float guardRel = _guardRel;
+    const float ceiling  = _ceiling;
     const bool  enhanced = _enhanced;
+    const int   la       = (_laDelayBuf != nullptr) ? _lookaheadSamples : 0;
+    const int   laSize   = DYNBASS_LOOKAHEAD_MAX + 1;
 
-    // Cache target alpha from last known energy — updated every DECIM_FACTOR samples
+    float rmsEnergySq = _rmsEnergySq;
+    float alpha       = _alpha;
+    float guard       = _guardGain;
+    int   laW         = _laWriteIdx;
+
     float targetAlpha = computeTargetAlpha(_energyDb);
     int   decimCount  = 0;
 
-    const float invChannels = 1.0f / (float)_numChannels;
+    // The signal is handled in blocks: every filter runs over a whole block at once, then one
+    // scalar pass blends the curves. All filters are fed whatever the zone is, so their state is
+    // never stale, and the result is the same as running them sample by sample.
+    const int step = _numChannels;          // interleave stride
+    const int ofsR = nch - 1;               // offset of the right sample (0 in mono)
 
-    for (size_t i = 0; i < numSamples; i++) {
-        const int base = (int)(i * _numChannels);
+    for (size_t off = 0; off < numSamples; off += BLK) {
+        const size_t left = numSamples - off;
+        const int    n    = (left < (size_t)BLK) ? (int)left : BLK;
+        float* io = samples + off * (size_t)step;
 
-        // ── LP filter + energy accumulation (cheap: 1 biquad + multiply) ──
-        float sqSum = 0.0f;
-        float bassLp[2];
-        for (int ch = 0; ch < _numChannels; ch++) {
-            bassLp[ch] = _flp1.processSample(samples[base + ch], ch);
-            sqSum += bassLp[ch] * bassLp[ch];
+        for (int i = 0; i < n; i++) {
+            _inL[i] = io[i * step];
+            _inR[i] = io[i * step + ofsR];
         }
 
-        // ── Lookahead feed: ghi mono LP vào circular buffer,
-        //    đọc sample cũ hơn lookahead ms để feed vào energy detector
-        float monoLp = sqSum * invChannels; // sqAvg
-        float feedSq = monoLp; // default: no lookahead
-        if (_lookaheadSamples > 0 && _laFeedBuf != nullptr) {
-            _laFeedBuf[_laWriteIdx] = monoLp;
-            int readIdx = _laWriteIdx - _lookaheadSamples;
-            if (readIdx < 0) readIdx += DYNBASS_LOOKAHEAD_MAX + 1;
-            feedSq = _laFeedBuf[readIdx];
-            if (++_laWriteIdx > DYNBASS_LOOKAHEAD_MAX) _laWriteIdx = 0;
-        }
+        // ── 1. Detector on the CURRENT input (bass band RMS) ─────────────────
+        _flp1.processPlanarTo(_inL, _inR, _t0L, _t0R, n);
+        for (int i = 0; i < n; i++) {
+            const float bL = _t0L[i], bR = _t0R[i];
+            const float sqSum = (nch > 1) ? bL * bL + bR * bR : bL * bL;
+            rmsEnergySq += rmsCoeff * (sqSum * invCh - rmsEnergySq);
+            if (rmsEnergySq < 1e-20f) rmsEnergySq = 0.0f;   // never sit in the denormal range
 
-        // IIR energy update — dùng feedSq (đã lookahead nếu enabled)
-        rmsEnergySq = rmsEnergySq + rmsCoeff * (feedSq - rmsEnergySq);
-
-        // ── Decimated: expensive dB + alpha target every 16 samples ──
-        if (++decimCount >= DECIM_FACTOR) {
-            decimCount = 0;
-            // No sqrtf! Direct energy² → dB via fast bit-trick log2
-            const float energyDb = fast_energy_sq_to_db(rmsEnergySq);
-            targetAlpha = computeTargetAlpha(energyDb);
-        }
-
-        // ── Per-sample alpha smoothing (cheap: 1 multiply-add) ──
-        const float coeff = (targetAlpha > alpha) ? envAtk : envRel;
-        alpha = envelope_follow(alpha, targetAlpha, coeff);
-
-        // ── Filter chain with conditional processing ──
-        for (int ch = 0; ch < _numChannels; ch++) {
-
-            // Main boost (always runs — 1 biquad)
-            float boosted = _fboost.processSample(bassLp[ch], ch);
-            if (enhanced) boosted = _fboost2.processSample(boosted, ch);
-
-            float result;
-
-            if (alpha > 0.02f) {
-                // Low energy zone: extra boost active
-                const float extra = _fboostExtra.processSample(boosted, ch);
-                //_flowclip.processSample(0.0f, ch);  // keep state alive (zero input = cheap)
-                result = boosted + alpha * (extra - boosted);
-            } else if (alpha < -0.02f) {
-                // High energy zone: clip protection active
-                //_fboostExtra.processSample(0.0f, ch);  // keep state alive
-                const float clipped = _flowclip.processSample(boosted, ch);
-                result = boosted + (-alpha) * (clipped - boosted);
-            } else {
-                // Neutral zone: skip both extra filters entirely
-                //_fboostExtra.processSample(0.0f, ch);
-                //_flowclip.processSample(0.0f, ch);
-                result = boosted;
+            // ── 2. Decimated: energy -> dB -> zone -> target alpha ───────────
+            if (++decimCount >= DECIM_FACTOR) {
+                decimCount  = 0;
+                targetAlpha = computeTargetAlpha(fast_energy_sq_to_db(rmsEnergySq));
             }
 
-            samples[base + ch] = sat_float(samples[base + ch] + result);
+            // ── 3. Per-sample alpha smoothing ────────────────────────────────
+            //   alpha falling  = bass level rising  -> protect must engage    -> ATTACK
+            //   alpha rising   = bass level falling -> boost may come back    -> RELEASE
+            const float coeff = (targetAlpha < alpha) ? envAtk : envRel;
+            alpha += coeff * (targetAlpha - alpha);
+
+            _wQ[i] = (alpha > 0.0f) ?  alpha : 0.0f;
+            _wP[i] = (alpha < 0.0f) ? -alpha : 0.0f;
+        }
+
+        // ── 4. Audio path source: current input, or delayed by the lookahead ─
+        if (la > 0) {
+            for (int i = 0; i < n; i++) {
+                _laDelayBuf[laW * 2]     = _inL[i];
+                _laDelayBuf[laW * 2 + 1] = _inR[i];
+                int r = laW - la;
+                if (r < 0) r += laSize;
+                _inL[i] = _laDelayBuf[r * 2];
+                _inR[i] = _laDelayBuf[r * 2 + 1];
+                if (++laW >= laSize) laW = 0;
+            }
+        }
+
+        // ── 5. Target curves ─────────────────────────────────────────────────
+        _fshelf.processPlanarTo(_inL, _inR, _t0L, _t0R, n);                 // neutral
+        if (enhanced) _fenh.processPlanarTo(_t0L, _t0R, _t0L, _t0R, n);
+        _fextra.processPlanarTo(_t0L, _t0R, _t1L, _t1R, n);                 // quiet
+        _fsub.processPlanarTo(_t0L, _t0R, _t2L, _t2R, n);                   // protect
+
+        // ── 6. Blend by alpha + headroom guard (linked across channels) ──────
+        for (int i = 0; i < n; i++) {
+            const float wQuiet = _wQ[i], wProtect = _wP[i];
+
+            const float xl   = _inL[i];
+            const float yl   = _t0L[i] + wQuiet * (_t1L[i] - _t0L[i]) + wProtect * (_t2L[i] - _t0L[i]);
+            const float incL = yl - xl;
+            float scaleNeeded = 1.0f;
+            float s = boost_headroom_scale(xl, incL, ceiling);
+            if (s < scaleNeeded) scaleNeeded = s;
+
+            float xr = 0.0f, incR = 0.0f;
+            if (nch > 1) {
+                xr = _inR[i];
+                const float yr = _t0R[i] + wQuiet * (_t1R[i] - _t0R[i]) + wProtect * (_t2R[i] - _t0R[i]);
+                incR = yr - xr;
+                s = boost_headroom_scale(xr, incR, ceiling);
+                if (s < scaleNeeded) scaleNeeded = s;
+            }
+
+            guard = headroom_guard_step(guard, scaleNeeded, guardRel);
+            io[i * step] = xl + guard * incL;
+            if (nch > 1) io[i * step + 1] = xr + guard * incR;
         }
     }
 
     // Write back state
     _rmsEnergySq = rmsEnergySq;
     _alpha       = alpha;
+    _guardGain   = guard;
+    _laWriteIdx  = laW;
     _energyDb    = fast_energy_sq_to_db(rmsEnergySq);
 }

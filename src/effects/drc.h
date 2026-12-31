@@ -20,6 +20,12 @@
 #include "config.h"
 
 // Max sub-band frame buffer: 3 bands × frameSize × channels
+// 1 = correct 2nd-order Linkwitz-Riley crossover (Q=0.5, HP band subtracted in the sum, flat response).
+// 0 = legacy behaviour (Butterworth Q=0.7071 summed in phase: notch at the crossover frequency).
+#ifndef DRC_LR2_FIX
+#define DRC_LR2_FIX 1
+#endif
+
 static constexpr int DRC_MAX_BANDS     = 4; // fullband, low, mid, high
 static constexpr int DRC_MAX_CROSSOVERS = 2;
 static constexpr int DRC_DECIM         = 8;  // decimate dB/gain every N samples
@@ -52,14 +58,24 @@ struct DRCBand {
 class DRC : public DspModule {
     friend class PresetManager;
     friend class ParamController;
-    friend class Display;
+    friend struct MenuTable;
+    friend class MenuCurve;
+    friend struct BlockParams;
 public:
+    ~DRC() override { for (DRCBand& b : _bands) PSRAM_FREE(b.laDelayBuf); }
     void init(int32_t sampleRate, int32_t numChannels) override;
     void process(float* __restrict samples, size_t numSamples) override;
     void reset() override;
 
     const char* getName() const override { return "DRC"; }
-    uint8_t getModuleId() const override { return MODULE_ID_DRC; }
+    uint8_t getModuleId() const override { return _moduleId; }
+    void    setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DRC
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_DRC;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
+    int     latencySamples() const override {
+        const DRCBand& b = _bands[getNumBands() == 1 ? 0 : 1];   // multi-band: all bands share one delay
+        return b.laDelayBuf ? b.lookaheadSamples : 0;
+    }
 
     // ── Mode & Crossover ─────────────────────────────────────────────
     void setMode(DRCMode mode);
@@ -84,7 +100,13 @@ public:
 
     static constexpr int MAX_BANDS = DRC_MAX_BANDS;  // For friend class access
 
+    bool hasFilters() const override { return true; }
+
+protected:
+    void useFilterForm() override;
+
 private:
+    uint8_t _moduleId = MODULE_ID_DRC;
     DRCMode          _mode;
     DRCCrossoverType _cfType;
     int32_t          _fc[2];         // crossover frequencies Hz
@@ -97,14 +119,18 @@ private:
     // LR4/QCTRL: 2 cascaded biquads per path
     Biquad _xoverLp[DRC_MAX_CROSSOVERS][2];  // LP stages [crossover][stage]
     Biquad _xoverHp[DRC_MAX_CROSSOVERS][2];  // HP stages [crossover][stage]
+    Biquad _apComp;                          // LR4 3-band: all-pass on the low band
 
     // ── Sub-band buffer pointers (mapped from SharedScratchpad) ────────
     float* _subBandPtr[DRC_MAX_BANDS - 1] = {nullptr, nullptr, nullptr};
 
     void recalcBand(uint8_t band);
+    void updateLookahead();
+    void flushDelay(DRCBand& b);
     void designCrossover(uint8_t idx);
     int  getNumBands() const;       // number of bands from mode (1, 2, or 3)
     void applyBandDRC(DRCBand& b, float* buf, size_t numSamples);
+    void applyBandDRCPlanar(DRCBand& b, float* L, float* R, size_t numSamples);
 };
 
 #endif // DRC_H

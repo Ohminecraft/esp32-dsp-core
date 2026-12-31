@@ -38,7 +38,7 @@ public:
             g = 0;
             b = 0;
         } else {
-            r = 0;
+            int red = 0;
 
             // Playing: Color based on rate
             if (sampleRate <= 44100) {
@@ -52,9 +52,10 @@ public:
             // 2. CPU Usage Warning
             // If CPU > 85%, blend in Red to indicate heavy load
             if (cpuUsage > 85.0f) {
-                r = (uint8_t)((cpuUsage - 85.0f) * 15.0f); // 85->100 => 0->225 Red
-                if (r > 255) r = 255;
+                red = (int)((cpuUsage - 85.0f) * 15.0f); // 85->100 => 0->225 Red
+                if (red > 255) red = 255;
             }
+            r = (uint8_t)red;
 
             // 3. Heap Critical Warning
             // If Heap < 5%, flash Red rapidly
@@ -65,11 +66,15 @@ public:
             }
         }
 
-        // Write to S3 built-in RGB LED
-        // Note: rgbLedWrite is a built-in function in ESP32-S3 Arduino Core
-        #if CONFIG_IDF_TARGET_ESP32S3
-        rgbLedWrite(RGB_LED_PIN, r, g, b);
-        #endif
+        show();
+    }
+
+    /** This colour instead of what update() shows. */
+    void set(const uint8_t rgb[3]) {
+        r = rgb[0];
+        g = rgb[1];
+        b = rgb[2];
+        show();
     }
 
     /**
@@ -79,10 +84,7 @@ public:
         r = 0;
         g = 0;
         b = 0;
-
-        #if CONFIG_IDF_TARGET_ESP32S3
-        rgbLedWrite(RGB_LED_PIN, 0, 0, 0);
-        #endif
+        show(true);
     }
 
     /**
@@ -111,14 +113,28 @@ public:
             g = (uint8_t)((float)startG * level);
             b = (uint8_t)((float)startB * level);
 
-            #if CONFIG_IDF_TARGET_ESP32S3
-            rgbLedWrite(RGB_LED_PIN, r, g, b);
-            #endif
+            show();
 
             vTaskDelay(pdMS_TO_TICKS(12));
         }
 
         off();
+    }
+
+private:
+    uint8_t  _shownR = 0, _shownG = 0, _shownB = 0;
+    uint32_t _shownMs = 0;
+
+    // Write to the S3 built-in RGB LED (rgbLedWrite is part of the Arduino core). update() runs every
+    // millisecond and each write blocks on the RMT, so an unchanged colour is only repeated once a second.
+    void show(bool force = false) {
+        const uint32_t now = millis();
+        if (!force && r == _shownR && g == _shownG && b == _shownB && now - _shownMs < 1000) return;
+        _shownR = r; _shownG = g; _shownB = b;
+        _shownMs = now;
+        #if CONFIG_IDF_TARGET_ESP32S3
+        rgbLedWrite(RGB_LED_PIN, r, g, b);
+        #endif
     }
 };
 

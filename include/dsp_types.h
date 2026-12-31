@@ -27,6 +27,15 @@ static inline int32_t IRAM_ATTR floatToI32Sat(float x) {
     return (int32_t)(x * 2147483648.0f);
 }
 
+// Channels of the sub output. The classic ESP32 has no memory to spare for the second one.
+#ifndef SUB_OUT_CHANNELS
+  #ifdef CONFIG_IDF_TARGET_ESP32
+    #define SUB_OUT_CHANNELS 1
+  #else
+    #define SUB_OUT_CHANNELS 2
+  #endif
+#endif
+
 // ============================================================================
 // EQ Filter Types
 // ============================================================================
@@ -43,6 +52,12 @@ typedef enum {
     EQ_FILTER_TYPE_HIGH_PASS_ORDER1,
     EQ_FILTER_TYPE_COUNT
 } EQFilterType;
+
+// How a second-order filter is calculated (helper/biquad.h). The numbers are stored in presets.
+enum FilterForm : uint8_t {
+    FILTER_BIQUAD = 0,      // transposed direct form II: the cheaper one
+    FILTER_SVF    = 1       // state-variable: the same curve with far less rounding noise at low frequencies
+};
 
 // EQ Filter Parameters (matches communication protocol)
 typedef struct {

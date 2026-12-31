@@ -17,6 +17,7 @@
 #define WEB_SERVER_H
 
 #include <Arduino.h>
+#include <atomic>
 #include <ESPAsyncWebServer.h>
 #include <ArduinoJson.h>
 #include "wifi_manager.h"
@@ -69,9 +70,10 @@ private:
     ParamController* _paramCtrl = nullptr;
 
     uint8_t* _wsRxBuf = nullptr;
+    bool     _routed = false;           // handlers are registered
     size_t   _wsRxBufSize = 0;
 
-    bool _isWsConnected = false;
+    std::atomic<int> _wsClients{0};     // up in the network task, down in the control task (loop())
 
     // Frame parser per-client state
     // (reuse UartProtocol's existing parser logic via a helper)

@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define FIRMWARE_VERSION "1.5"
+#define FIRMWARE_VERSION "2.0"
 
 // ============================================================================
 // Audio Configuration
@@ -28,15 +28,21 @@
 
 #define DSP_NUM_CHANNELS        2       // Stereo
 #define DSP_DMA_BUFFER_COUNT    8       // Number of DMA buffers in the I2S driver
-#if defined(CONFIG_IDF_TARGET_ESP32) // ESP32 can handle max 256 frame size because out of heap
 #define DSP_FRAME_SIZE          256     // Samples per frame per channel
-#else 
-#define DSP_FRAME_SIZE          512 
-#endif
 #define DSP_FRAME_SAMPLES       (DSP_FRAME_SIZE * DSP_NUM_CHANNELS)
 
-//define USING_SUB_OUT               // Enable separate sub out channel on I2S_NUM_0 (see txSubHandle in AudioIO) - requires wiring to separate DAC input and additional I2S channel init
+#define USING_SUB_OUT               // Enable separate sub out channel on I2S_NUM_0 (see txSubHandle in AudioIO) - requires wiring to separate DAC input and additional I2S channel init
+//#define USING_OUTPUT_GUARD          // Enable output guard to mute audio and reset module state on NaN/Inf detection (may slightly decrease performance, but prevents runaway DAC output)
 //#define USE_MASTER_MODE
+//#define DISABLE_DUAL_CORE_DSP      // Disable dual-core DSP pipeline
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(USE_MASTER_MODE)
+    #define USING_AUX_IN              // Second input: an ADC on the clock of the source, its data on I2S_AUX_DATA_IN_PIN
+#endif
+
+#ifdef CONFIG_IDF_TARGET_ESP32
+    #define USING_SUB_OUT_ASYNC       // Requires for ESP32 target due to DRAM limitations
+#endif
 
 // ============================================================================
 // EQ Configuration
@@ -75,7 +81,18 @@
 #define MODULE_ID_ISF_2         0x0C
 #define MODULE_ID_PRE_EQ        0x0D  // Pre EQ (3-band tone control: Bass/Mid/Treble)
 #define MODULE_ID_MMPARAM_GAIN  0x0E
+// 0x0F was Virtual Bass. Do not use it again: presets of older firmware have it
 #define MODULE_ID_SYSTEM        0xF0
+
+// ── Sub-out chain (separate from _chain[]; only active when USING_SUB_OUT is defined) ──
+// These IDs are NOT part of DSP_MODULE_COUNT / the preset enable mask; the sub chain's
+// enable state is stored separately (see SubPresetData in preset_manager.cpp).
+#define MODULE_ID_SUB_GAIN          0x10  // sub output gain/mute; enabled == sub output active
+#define MODULE_ID_SUB_DYNAMIC_BASS  0x11
+#define MODULE_ID_SUB_EQ            0x12
+#define MODULE_ID_SUB_DYNAMIC_EQ    0x13
+#define MODULE_ID_SUB_DRC           0x14
+// 0x15 was Virtual Bass, as 0x0F above
 
 // ============================================================================
 // Command IDs (UART protocol)
@@ -145,7 +162,7 @@
 
 #define AUDIO_TASK_CORE         1
 #define AUDIO_TASK_PRIORITY     configMAX_PRIORITIES - 1
-#define AUDIO_TASK_STACK_SIZE   16000
+#define AUDIO_TASK_STACK_SIZE   8192
 
 #define CONTROL_TASK_CORE       0
 #define CONTROL_TASK_PRIORITY   12
@@ -192,11 +209,17 @@
 // Misc Configs
 // ============================================================================
 
-#define USING_DISPLAY
-#define USING_BATTERY_MON
-#define DISABLE_PERF_LOG
-//#define ONLY_SERIAL
-//#define USE_BUILTIN_SERIAL
+#ifndef RELEASE_BUILD    // releases set the next eight in platformio.ini (esp32s3_full and the others)
+//#define USING_DISPLAY
+//#define USING_BATTERY_MON
+//#define DISABLE_PERF_LOG
+#define ONLY_SERIAL
+#define USE_BUILTIN_SERIAL
+//#define SET_WIFI_ON_AS_DEFAULT
+// Without a display (panel.h), pins in pin_config.h
+#define USING_ENCODER             // rotary encoder with button: volume, tone, source, presets..., can be changed with sys.enc_* in the CLI
+//#define USING_TONE_POTS           // one potentiometer each for bass, mid and treble of Pre EQ
+#endif
 
 #define AUTO_SHUTDOWN_TIMER_MS 1800000 // 30min
 #define SHUTDOWN_COUNTDOWN_MS 5000 // 5s
@@ -204,14 +227,25 @@
 //#define ENCODER_EC11_BLUEPCB
 #define ENCODER_EC11_BLACKPCB // KY-040
 
+// Mute pin logic level (if used) — set to HIGH or LOW depending on your circuit
+#define MUTE_PIN_LOGIC LOW
+
+// ============================================================================
+// Blutooth Configuration/Commands
+// ============================================================================
+
+#define USING_AT_COMMAND_FOR_BT // Enable AT command passthrough for Bluetooth module (QCC5125) via UART
+#define AT_CMD_BAUD 115200
+#define AT_CMD_VOL_UP   "AT+VUP\r\n"
+#define AT_CMD_VOL_DOWN "AT+VDN\r\n"
+#define AT_CMD_PAUSE    "AT+PLAY\r\n"
+#define AT_CMD_BT_KICK  "AT+DISB\r\n"
+
 // Trigger GPIO settings now made for HYT QCC5125 remote control. Can customize gpio and timing parameters in web app or electron app (future).
 #define TRIGGER_GPIO_ACTIVE_LEVEL         HIGH    // Active state level (HIGH/LOW)
 #define TRIGGER_BT_KICK_DURATION_MS       3500     // Duration for BT Kick trigger pulse
 #define TRIGGER_VOL_UP_DURATION_MS        70     // Duration for Volume Up trigger pulse
 #define TRIGGER_VOL_DOWN_DURATION_MS      70     // Duration for Volume Down trigger pulse
 #define TRIGGER_PAUSE_DURATION_MS         70     // Duration for Pause trigger pulse
-
-// Mute pin logic level (if used) — set to HIGH or LOW depending on your circuit
-#define MUTE_PIN_LOGIC LOW
 
 #endif // CONFIG_H

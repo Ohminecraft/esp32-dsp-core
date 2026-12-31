@@ -23,6 +23,8 @@ public:
     const char* getName() const override { return "Volume"; }
     uint8_t getModuleId() const override { return _moduleId; }
     void setModuleId(uint8_t id) { _moduleId = id; }
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_VOLUME;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // ---- Parameter API ----
 
@@ -38,10 +40,17 @@ public:
      */
     void setMute(bool mute);
 
+    /** Polarity invert (180 degrees). Ramps through zero over one block, so switching does not click. */
+    void setInvert(bool invert);
+    bool isInverted() const { return _invert; }
+
     /**
      * Set mono state.
      */
     void setMono(bool mono) { _mono = mono; }
+
+    /** What is left of the signal while muted, 0 = nothing. The menu volume keeps a little, see DspPipeline::DspPipeline(). */
+    void setMuteGain(float gain) { _muteGain = gain; updateTargetGain(); }
 
     int16_t getGainDb() const { return _gainDb; }
     bool isMuted() const { return _muted; }
@@ -51,7 +60,9 @@ private:
     float   _gainLinear;    // Target linear gain
     float   _targetGain;    // Target gain (considering mute)
     float   _currentGain;   // Current ramped gain (smoothed)
+    float   _muteGain = 0.0f;
     bool    _muted;
+    bool    _invert = false;
     bool    _mono;
     int16_t _gainDb;        // Stored dB value
     uint8_t _moduleId;

@@ -43,16 +43,23 @@
 #include "dsp_module.h"
 #include "eq.h"
 #include "../utils/fixed_math.h"
+#include "../utils/psram.h"
 #include "config.h"
+
+// Filter-state policy for the two EQ paths while their alpha is ~0 (see dynamic_eq.cpp):
+//   0 = frozen (legacy), 1 = cold-start on re-engage, 2 = always running
+#ifndef DYNEQ_WARM_MODE
+#define DYNEQ_WARM_MODE 1
+#endif
 
 class DynamicEQ : public DspModule {
     friend class PresetManager;
     friend class ParamController;
-    friend class Display;
+    friend struct MenuTable;
+    friend struct BlockParams;
 
 public:
-    DynamicEQ() = default;
-
+    ~DynamicEQ() override { PSRAM_FREE(_laDelayBuf); }
     // -------------------------------------------------------------------------
     // DspModule interface
     // -------------------------------------------------------------------------
@@ -72,7 +79,10 @@ public:
     void reset() override;
 
     const char* getName()    const override { return "DynamicEQ"; }
-    uint8_t     getModuleId() const override { return MODULE_ID_DYNAMIC_EQ; }
+    uint8_t     getModuleId() const override { return _moduleId; }
+    void        setModuleId(uint8_t id)       { _moduleId = id; }   // sub-out instance uses MODULE_ID_SUB_DYNAMIC_EQ
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_DYNAMIC_EQ;
+    uint8_t getBlockType() const override { return BLOCK_TYPE; }
 
     // -------------------------------------------------------------------------
     // Optional: separate watch buffer (matches original pcm_watch parameter)
@@ -91,9 +101,10 @@ public:
     void setHighEnergyThreshold  (int32_t db_001);
     void setAttackTime (int32_t ms);
     void setReleaseTime(int32_t ms);
-    // Lookahead: delay feed vào energy detector Nms.
-    // Output signal không bị delay — chỉ level detection nhìn trước.
+    // Lookahead: audio bị delay N ms, detector đo tín hiệu chưa delay nên phản ứng sớm hơn.
+    // 0 = tắt (không thêm latency). Tối đa 10 ms @ 96 kHz.
     void setLookahead(float ms);
+    int  latencySamples() const override { return _laDelayBuf ? _lookaheadSamples : 0; }
 
     // Convenience: read back current smoothed energy (dBFS) and blend factors
     float getEnergyDb()   const { return _energyDb;   }
@@ -105,7 +116,14 @@ public:
     // -------------------------------------------------------------------------
     ParametricEQ& getEqLow()  { return _eqLow;  }
     ParametricEQ& getEqHigh() { return _eqHigh; }
+
+    bool hasFilters() const override { return true; }
+
+protected:
+    void useFilterForm() override { _eqLow.setFilterForm(_filterForm); _eqHigh.setFilterForm(_filterForm); }
+
 private:
+    uint8_t _moduleId = MODULE_ID_DYNAMIC_EQ;
     // ---- Inner EQ engines ------------------------------------------------
     ParametricEQ _eqLow;
     ParametricEQ _eqHigh;
@@ -115,12 +133,18 @@ private:
 
     // ---- Energy follower -------------------------------------------------
     float   _energyDb    = -96.0f;  // smoothed energy in dBFS
-    float   _rmsCoeff    = 0.0f;    // per-sample RMS IIR coeff (20 ms window)
+    float   _rmsMs       = 20.0f;   // window, hidden parameter (dsp_blocks.h)
+    float   _rmsCoeff    = 0.0f;    // per-sample RMS IIR coeff
     float   _rmsEnergySq = 0.0f;    // one-pole IIR state for rms²
 
     // ---- Blend factors ---------------------------------------------------
+    bool    _lowActive  = false;   // path ran last frame
+    bool    _highActive = false;
+
     float   _alphaLow  = 0.0f;     // [0..1]  contribution of eqLow
     float   _alphaHigh = 0.0f;     // [0..1]  contribution of eqHigh
+    float   _prevAL = 0.0f;        // alphas at the end of the last frame (ramped per sample)
+    float   _prevAH = 0.0f;
 
     // ---- Transition smoothing (frame-rate) --------------------------------
     float   _attackCoeff  = 0.0f;
@@ -135,12 +159,12 @@ private:
 
     // ---- Processing buffers (mapped dynamically from _scratchpad) ---------
 
-    // ---- Lookahead feed buffer (energy detector only) --------------------
+    // ---- Lookahead: stereo delay line on the AUDIO path (PSRAM) ----------
     static constexpr int DYNEQ_LOOKAHEAD_MAX = 960; // 10ms @ 96kHz
     float   _lookaheadMs      = 0.0f;
     int     _lookaheadSamples = 0;
     int     _laWriteIdx       = 0;
-    float*  _laFeedBuf        = nullptr; // PSRAM: mono squared, (MAX+1) floats
+    float*  _laDelayBuf       = nullptr; // PSRAM: (MAX+1) frames * 2 ch
 
     // ---- Internal helpers ------------------------------------------------
     void  recalcCoeffs();

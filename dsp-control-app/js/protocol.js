@@ -63,12 +63,55 @@ export const CMD = {
     REPORT_DYNEQ:     0x46, // energyDb(f32) + alphaLow(f32) + alphaHigh(f32)
     REPORT_COMPANDER: 0x47, // envLinear(f32, 0..1) + gainDb(f32)
     REPORT_DRC:       0x48, // gainDb(f32) × 4 bands
+    REPORT_BASSENH:   0x62, // Bass Enhancer: levelDb(f32) + boostDb(f32)
+    REPORT_LOUDNESS:  0x64, // Loudness: momentary, short-term, integrated LUFS (f32) + boostDb(f32)
+    REPORT_LIMITER:   0x63, // Limiter: true peak at its input dB(f32) + gainDb(f32)
     GET_MODULE_METER: 0x49, // Request one meter report; data[0]=moduleId
     GET_BATTERY_STATUS: 0x4C, // Request battery status report
     REPORT_BATTERY: 0x4D,      // Push battery status (SoC, mAh, voltage, current, state)
+    // Bluetooth AT passthrough (firmware built with USING_AT_COMMAND_FOR_BT), MODULE.SYSTEM
+    BT_AT_SEND:   0x50,     // app -> device: raw bytes for the BT module's UART (<=64 B); empty = ask capability
+    BT_AT_RX:     0x51,     // device -> app: [direction(0 = from BT module)] + bytes
+    REPORT_BT_AT: 0x52,     // device -> app: [1][baud u32 LE] = passthrough present, [0] = absent
+    // Effects-chain order. Module SYSTEM = main chain, module SUB_GAIN (0x10) = sub chain. Payloads are module IDs, one byte each.
+    SET_CHAIN_ORDER:    0x53, // app -> device: IDs of the movable slots (all of them, each exactly once); ACK 0 = applied, 1 = refused
+    GET_CHAIN_ORDER:    0x54, // app -> device: no payload, answer is REPORT_CHAIN_ORDER
+    REPORT_CHAIN_ORDER: 0x55, // device -> app: [headLocked][tailLocked][IDs of the whole chain, in order]; no IDs: the graph is not two plain chains
+    // Firmware log + CPU profile (CLI tab), MODULE.SYSTEM
+    LOG_CONTROL: 0x56,         // app -> device: [stream][profile]; expires after 10 s
+    LOG_DATA:    0x57,         // device -> app: log text (<=64 B per frame); empty = log supported
+    // System settings (CLI tab), MODULE.SYSTEM — see control/sys_cmd.h
+    SYS_SET:     0x58,         // app -> device: [key][value f32]; ACK 0 = accepted
+    SYS_GET:     0x59,         // app -> device: no payload
+    SYS_REPORT:  0x5A,         // device -> app: [key][value f32]
+    SYS_TEXT_SET:    0x68,     // app -> device: [key][text, 48 bytes at most]; ACK 0 = accepted
+    SYS_TEXT_REPORT: 0x69,     // device -> app: [key][text]
+    // Effect graph, MODULE.SYSTEM — see control/graph_cmd.h and graph-core.js. Frame: [index][count][up to 60 bytes]
+    SET_GRAPH:    0x5B,        // app -> device: one frame, empty = factory graph; ACK 0 = accepted, [1][error][block] = refused
+    GET_GRAPH:    0x5C,        // app -> device: no payload
+    REPORT_GRAPH: 0x5D,        // device -> app: one frame
+    GET_BLOCKS:    0x5E,       // app -> device: no payload
+    REPORT_BLOCKS: 0x5F,       // device -> app: [index][count] and up to 12 x [ID][type][flags: 1 = on, 2 = running][load u16, 0.1 % of one core]
+    GET_CORE_LOAD:    0x60,    // app -> device: no payload
+    REPORT_CORE_LOAD: 0x61,    // device -> app: [core 0 u16][core 1 u16], 0.1 % of the time for one audio block; 0xFFFF = does no audio
+    // Sounds for switching on and off, MODULE.SYSTEM. See audio/sound_player.h
+    SOUND:        0x65,        // app -> device: [0 list | 1 new | 2 store | 3 play | 4 remove][slot]...; ACK 0 = accepted
+    SOUND_DATA:   0x66,        // app -> device: [offset u32][up to 60 bytes]
+    SOUND_REPORT: 0x67,        // device -> app: [0][slot][channels][frames u32] | [1][bytes received u32] | [2][result]
+    // What the chip recorded when the firmware crashed, MODULE.SYSTEM. See utils/crash_record.h
+    CRASH:        0x6A,        // app -> device: [0 get | 1 forget]
+    CRASH_REPORT: 0x6B,        // device -> app: [index][count][up to 60 bytes of text]; [0][0] = nothing recorded
+    // What this firmware is, MODULE.SYSTEM. See utils/firmware_info.h
+    FIRMWARE_GET:    0x6C,     // app -> device: no payload
+    FIRMWARE_REPORT: 0x6D,     // device -> app: [data format u16][build u32][version][0][variant]
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };
+
+// SET_PARAM: the same for every type of block that has filters. 0 = biquad, 1 = state-variable filter
+export const PARAM_FILTER_FORM = 0x40;
+// The first of the hidden parameters of a block, which only the CLI has: <block>.adv
+export const PARAM_HIDDEN = 0x50;
 
 export const MODULE = {
     PRE_GAIN: 0x01,
@@ -85,38 +128,20 @@ export const MODULE = {
     ISF_2: 0x0C,   // Index Selectable Filter instance 2
     PRE_EQ: 0x0D,  // Pre EQ (3-band tone control: Bass/Mid/Treble)
     MMPARAMGAIN: 0x0E,
+    // 0x0F and 0x15 were Virtual Bass
+    // Sub-out chain (firmware built with USING_SUB_OUT)
+    SUB_GAIN: 0x10,
+    SUB_DYNAMIC_BASS: 0x11,
+    SUB_EQ: 0x12,
+    SUB_DYNAMIC_EQ: 0x13,
+    SUB_DRC: 0x14,
     SYSTEM: 0xF0
 };
 
-export const MODULE_NAMES = {
-    [MODULE.PRE_GAIN]: 'Pre Gain',
-    [MODULE.MMPARAMGAIN]: 'Main Menu Gain',
-    [MODULE.PRE_EQ]: 'Pre EQ',
-    [MODULE.COMPANDER]: 'Compander',
-    [MODULE.EXCITER]: 'Exciter',
-    [MODULE.DYNAMIC_BASS]: 'Dynamic Bass',
-    [MODULE.DYNAMIC_EQ]: 'Dynamic EQ',
-    [MODULE.PRE_EQ]: 'Pre EQ (Tone)',
-    [MODULE.EQ_DSP_1]: 'Parametric EQ 1',
-    [MODULE.EQ_DSP_2]: 'Parametric EQ 2',
-    [MODULE.LEFTRIGHT_EQ]: 'Left Right EQ',
-    [MODULE.ISF_1]: 'Index Selectable Filter 1',
-    [MODULE.ISF_2]: 'Index Selectable Filter 2',
-    [MODULE.DRC]: 'Dynamic Range Compression',
-    [MODULE.POST_GAIN]: 'Post Gain',
-};
-
-export const MODULE_ORDER = [
-    MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.COMPANDER, MODULE.EXCITER,
-    MODULE.DYNAMIC_BASS, MODULE.DYNAMIC_EQ,
-    MODULE.ISF_1, MODULE.ISF_2,
-    MODULE.EQ_DSP_1, MODULE.EQ_DSP_2, MODULE.LEFTRIGHT_EQ,
-    MODULE.DRC, MODULE.POST_GAIN
-];
-
 export const EQ_FILTER_TYPES = [
     'Peaking', 'Low Shelf', 'High Shelf', 'Low Pass',
-    'High Pass', 'Band Pass', 'Notch'
+    'High Pass', 'Band Pass', 'Notch',
+    'Low Pass 1st', 'High Pass 1st'
 ];
 
 // Sentinel for "ISF override disabled — use RMS detector".
@@ -203,7 +228,7 @@ export function buildSetEqBand(moduleId, band, pregainDb, enabled, type, freq, g
     return buildFrame(CMD.SET_EQ_BAND, moduleId, data);
 }
 
-export function buildSetDynEqBand(isHigh, band, pregainDb, enabled, type, freq, gainDb, q) {
+export function buildSetDynEqBand(isHigh, band, pregainDb, enabled, type, freq, gainDb, q, moduleId = MODULE.DYNAMIC_EQ) {
     const cmd = isHigh ? CMD.SET_DYNEQ_HIGH_BAND : CMD.SET_DYNEQ_LOW_BAND;
     const data = [
         ...floatToLE(pregainDb),
@@ -212,16 +237,16 @@ export function buildSetDynEqBand(isHigh, band, pregainDb, enabled, type, freq, 
         ...floatToLE(gainDb),
         ...floatToLE(q)
     ];
-    return buildFrame(cmd, MODULE.DYNAMIC_EQ, data);
+    return buildFrame(cmd, moduleId, data);
 }
 
-export function buildSetDynEqThresholds(lowDb, normalDb, highDb, attackMs, releaseMs, lookaheadMs = 0) {
+export function buildSetDynEqThresholds(lowDb, normalDb, highDb, attackMs, releaseMs, lookaheadMs = 0, moduleId = MODULE.DYNAMIC_EQ) {
     // Data: low, normal, high, attack, release, lookahead — 6 × f32 = 24 bytes
     const data = [
         ...floatToLE(lowDb), ...floatToLE(normalDb), ...floatToLE(highDb),
         ...floatToLE(attackMs), ...floatToLE(releaseMs), ...floatToLE(lookaheadMs)
     ];
-    return buildFrame(CMD.SET_DYNEQ_THRESH, MODULE.DYNAMIC_EQ, data);
+    return buildFrame(CMD.SET_DYNEQ_THRESH, moduleId, data);
 }
 
 export function buildSavePreset(slot) { return buildFrame(CMD.SAVE_PRESET, MODULE.SYSTEM, [slot]); }
@@ -231,6 +256,21 @@ export function buildSetOutputSource(src) { return buildFrame(CMD.SET_OUTPUT_SOU
 
 export function buildGetAllState() {
     return buildFrame(CMD.GET_ALL_STATE, MODULE.SYSTEM);
+}
+
+/** Bytes to write to the Bluetooth module's UART (1..64 bytes, terminator included by the caller). */
+export function buildBtAtSend(bytes) {
+    return buildFrame(CMD.BT_AT_SEND, MODULE.SYSTEM, Array.from(bytes));
+}
+
+/** Start/stop the firmware log stream; profile adds the per-module CPU report every 2 s. */
+export function buildLogControl(stream, profile) {
+    return buildFrame(CMD.LOG_CONTROL, MODULE.SYSTEM, [stream ? 1 : 0, profile ? 1 : 0]);
+}
+
+/** Ask whether the firmware has the BT passthrough (answer: REPORT_BT_AT). */
+export function buildBtAtProbe() {
+    return buildFrame(CMD.BT_AT_SEND, MODULE.SYSTEM, []);
 }
 
 /** Request a live meter snapshot for one dynamic module. */
@@ -310,11 +350,6 @@ export function buildSetIsfConfig(moduleId, numPresets, rmsMs, slewMs, overrideD
     return buildFrame(CMD.SET_ISF_CONFIG, moduleId, data);
 }
 
-/** Request ISF state for both instances. */
-export function buildGetIsfState() {
-    return buildFrame(CMD.GET_ISF_STATE, MODULE.ISF_1);
-}
-
 // ─── WiFi Builders ──────────────────────────────────────────────────────
 // (Unaffected by the numeric-value unification — SSIDs/passwords are text,
 //  IP/RSSI/enc flags are already plain single-purpose bytes.)
@@ -345,11 +380,7 @@ export function buildWifiSetSTA(ssid, pass, staticIpStr = "") {
         const parts = staticIpStr.split('.').map(p => parseInt(p));
         if (parts.length === 4) {
             data.push(...parts);
-        } else {
-            data.push(0,0,0,0);
         }
-    } else {
-        data.push(0,0,0,0);
     }
     return buildFrame(CMD.WIFI_SET_STA, MODULE.SYSTEM, data);
 }
@@ -429,6 +460,9 @@ export class FrameParser {
     }
 
     onFrame(cb) { this._callback = cb; }
+
+    /** Another connection: half a frame of the one before is worth nothing */
+    reset() { this._state = 'SYNC1'; }
 
     feed(bytes) {
         for (const byte of bytes) {

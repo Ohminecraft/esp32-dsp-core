@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "esp_amp")(type "KiCad")(uri "${KIPRJMOD}/../lib/esp_amp.pretty")(options "")(descr "Parts of the ESP32-S3 + BTM395 amplifier"))
+)

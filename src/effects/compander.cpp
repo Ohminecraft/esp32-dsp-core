@@ -24,11 +24,16 @@ void Compander::init(int32_t sampleRate, int32_t numChannels) {
     const float savedLookaheadMs = _lookaheadMs;
 
     DspModule::init(sampleRate, numChannels);
-    _thresholdDb = -20.0f;  // dB
+    for (CompanderKnee& k : _knees) k = CompanderKnee();
+    _knees[0] = { 1, -20.0f, 0.0f, 0.0f };
     _ratioBelowQ88 = 100;  // 1.00:1, SDK/UI 0.01 steps
     _ratioAboveQ88 = 400;  // 4.00:1
-    _attackMs = 10;
-    _releaseMs = 100;
+    _attackMs = 10.0f;
+    _releaseMs = 100.0f;
+    _rms = false;
+    _averageMs = 100.0f;
+    _gainAttackMs = _gainReleaseMs = 0.0f;
+    _makeupDb = 0.0f;
     _pregainQ412 = 4096;   // 1.0 (0 dB)
     _lookaheadMs  = savedLookaheadMs; // khôi phục — recalcCoeffs() tính lại samples
 
@@ -48,117 +53,129 @@ void IRAM_ATTR Compander::process(float* __restrict samples, size_t numSamples) 
     float envelope   = _state.envelope;
     float gainLinear = _state.gainLinear;
     int   decimCount = _state.decimCount;
+    float smoothDb   = _smoothDb;
+    float glideDb    = _glideDb;
 
     const float pregain      = _pregain;
-    const float thresholdDb  = _thresholdDb;
-    const float slopeAbove   = _slopeAbove;
-    const float slopeBelow   = _slopeBelow;
     const float attackCoeff  = _attackCoeff;
     const float releaseCoeff = _releaseCoeff;
+    const bool  smooth       = _gainAttackMs > 0.0f || _gainReleaseMs > 0.0f;
+    const bool  even         = smooth || _rms;              // in straight lines between two values, not in steps
+    float       applied      = _applied;
+    float       appliedStep  = _appliedStep;
     const int   numCh        = _numChannels;
 
-    // ── Lookahead path ────────────────────────────────────────────────────────
-    // Khi lookahead > 0: level detection trên tín hiệu HIỆN TẠI,
-    // gain áp lên tín hiệu ĐÃ DELAY đọc từ circular buffer.
-    // Khi lookahead = 0: path giống cũ, không overhead buffer.
-    const int lookahead = _lookaheadSamples;
-    const int bufSize   = COMP_LOOKAHEAD_MAX + 1;
+    // The block is handled in three passes: peak of the CURRENT input, envelope + gain, then apply.
+    // With lookahead the gain goes on the DELAYED signal from the circular buffer.
+    const int  lookahead = _lookaheadSamples;
+    const int  bufSize   = COMP_LOOKAHEAD_MAX + 1;
+    const bool delayed   = (lookahead > 0 && _laDelayBuf != nullptr);
+    int writeIdx = _laWriteIdx;
 
-    if (lookahead > 0 && _laDelayBuf != nullptr) {
-        int writeIdx = _laWriteIdx;
+    for (size_t off = 0; off < numSamples; off += BLK) {
+        const size_t left = numSamples - off;
+        const int    n    = (left < (size_t)BLK) ? (int)left : BLK;
+        float* io = samples + off * (size_t)numCh;
 
-        for (size_t i = 0; i < numSamples; i++) {
-            const int base = (int)(i * numCh);
-
-            // 1. Ghi sample HIỆN TẠI vào delay buffer
-            _laDelayBuf[writeIdx * 2]     = samples[base];
-            _laDelayBuf[writeIdx * 2 + 1] = (numCh > 1) ? samples[base + 1] : samples[base];
-
-            // 2. Đọc sample ĐÃ DELAY (lookahead samples trước)
-            int readIdx = writeIdx - lookahead;
-            if (readIdx < 0) readIdx += bufSize;
-            const float dL = _laDelayBuf[readIdx * 2];
-            const float dR = _laDelayBuf[readIdx * 2 + 1];
-
-            // 3. Pregain + peak detection trên tín hiệu HIỆN TẠI
-            float peak = 0.0f;
-            for (int ch = 0; ch < numCh; ch++) {
-                float a = fast_abs(samples[base + ch]) * pregain;
-                if (a > peak) peak = a;
+        // 1. Pregain + peak detection, or the mean magnitude of both channels (stereo written out: no inner channel loop)
+        if (_rms) {
+            const float k = pregain / (float)numCh;
+            for (int i = 0; i < n; i++) {
+                float sum = 0.0f;
+                for (int ch = 0; ch < numCh; ch++) sum += fast_abs(io[i * numCh + ch]);
+                _blk[i] = sum * k;
             }
-
-            // 4. Envelope follower
-            const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
-            envelope = envelope_follow(envelope, peak, coeff);
-
-            // 5. Decimated gain computation
-            if (++decimCount >= COMP_DECIM) {
-                decimCount = 0;
-                const float envClamped = (envelope < 1.58e-5f) ? 1.58e-5f : envelope;
-                const float envDb = fast_linear_to_db(envClamped);
-                float gainDb = (envDb > thresholdDb)
-                    ? (thresholdDb - envDb) * slopeAbove
-                    : (thresholdDb - envDb) * slopeBelow;
-                if (gainDb >  36.0f) gainDb =  36.0f;
-                if (gainDb < -96.0f) gainDb = -96.0f;
-                gainLinear = fast_db_to_gain(gainDb);
+        } else if (numCh == 2) {
+            for (int i = 0; i < n; i++) {
+                const float al = fast_abs(io[2 * i])     * pregain;
+                const float ar = fast_abs(io[2 * i + 1]) * pregain;
+                float peak = 0.0f;
+                if (al > peak) peak = al;
+                if (ar > peak) peak = ar;
+                _blk[i] = peak;
             }
-
-            // 6. Apply gain lên tín hiệu ĐÃ DELAY
-            const float totalGain = pregain * gainLinear;
-            samples[base]     = dL * totalGain;
-            if (numCh > 1) samples[base + 1] = dR * totalGain;
-
-            if (++writeIdx >= bufSize) writeIdx = 0;
+        } else {
+            for (int i = 0; i < n; i++) {
+                float peak = 0.0f;
+                for (int ch = 0; ch < numCh; ch++) {
+                    float a = fast_abs(io[i * numCh + ch]) * pregain;
+                    if (a > peak) peak = a;
+                }
+                _blk[i] = peak;
+            }
         }
 
-        _laWriteIdx = writeIdx;
-
-    } else {
-        // ── No-lookahead path (original behaviour, zero overhead) ────────────
-        for (size_t i = 0; i < numSamples; i++) {
-            const int base = (int)(i * numCh);
-
-            // 1. Pregain + peak detection
-            float peak = 0.0f;
-            for (int ch = 0; ch < numCh; ch++) {
-                float a = fast_abs(samples[base + ch]) * pregain;
-                if (a > peak) peak = a;
-            }
-
-            // 2. Envelope follower
+        // 2. Envelope follower + decimated gain computation
+        for (int i = 0; i < n; i++) {
+            const float peak  = _blk[i];
             const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
             envelope = envelope_follow(envelope, peak, coeff);
 
-            // 3. Decimated gain computation
             if (++decimCount >= COMP_DECIM) {
                 decimCount = 0;
-                const float envClamped = (envelope < 1.58e-5f) ? 1.58e-5f : envelope;
-                const float envDb = fast_linear_to_db(envClamped);
-                float gainDb = (envDb > thresholdDb)
-                    ? (thresholdDb - envDb) * slopeAbove
-                    : (thresholdDb - envDb) * slopeBelow;
-                if (gainDb >  36.0f) gainDb =  36.0f;
-                if (gainDb < -96.0f) gainDb = -96.0f;
+                float gainDb = curve(levelDb(envelope));
+                if (smooth) gainDb = smoothDb + (gainDb < smoothDb ? _gainAttackCoeff : _gainReleaseCoeff) * (gainDb - smoothDb);
+                smoothDb = gainDb;
+                gainDb += _makeupDb;
+                if (gainDb > 36.0f) gainDb = 36.0f;
                 gainLinear = fast_db_to_gain(gainDb);
+                if (glideDb == 0.0f && !even) {
+                    applied     = gainLinear;
+                    appliedStep = 0.0f;
+                } else {                                    // in a straight line to where it is at the next step
+                    glideDb -= _glideCoeff * glideDb;
+                    if (fast_abs(glideDb) < 0.01f) glideDb = 0.0f;
+                    appliedStep = (gainLinear * fast_db_to_gain(glideDb) - applied) * (1.0f / COMP_DECIM);
+                }
             }
+            _blk[i] = pregain * applied;
+            applied += appliedStep;
+        }
 
-            // 4. Apply gain
-            const float totalGain = pregain * gainLinear;
-            for (int ch = 0; ch < numCh; ch++) {
-                samples[base + ch] *= totalGain;
+        // 3. Apply gain
+        if (delayed) {
+            for (int i = 0; i < n; i++) {
+                const int base = i * numCh;
+                _laDelayBuf[writeIdx * 2]     = io[base];
+                _laDelayBuf[writeIdx * 2 + 1] = (numCh > 1) ? io[base + 1] : io[base];
+
+                int readIdx = writeIdx - lookahead;
+                if (readIdx < 0) readIdx += bufSize;
+                io[base] = _laDelayBuf[readIdx * 2] * _blk[i];
+                if (numCh > 1) io[base + 1] = _laDelayBuf[readIdx * 2 + 1] * _blk[i];
+
+                if (++writeIdx >= bufSize) writeIdx = 0;
+            }
+        } else if (numCh == 2) {
+            for (int i = 0; i < n; i++) {
+                const float g = _blk[i];
+                io[2 * i]     *= g;
+                io[2 * i + 1] *= g;
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                for (int ch = 0; ch < numCh; ch++) io[i * numCh + ch] *= _blk[i];
             }
         }
     }
+    _laWriteIdx = writeIdx;
 
     // ── Persist state ──
     _state.envelope   = envelope;
     _state.gainLinear = gainLinear;
     _state.decimCount = decimCount;
+    _smoothDb = smoothDb;
+    _glideDb  = glideDb;
+    _applied  = applied;
+    _appliedStep = appliedStep;
 }
 
 void Compander::reset() {
     _state.reset();
+    _smoothDb = 0.0f;
+    _glideDb  = 0.0f;
+    _applied  = 1.0f;
+    _appliedStep = 0.0f;
     // Flush lookahead buffer và reset write pointer
     if (_laDelayBuf) {
         memset(_laDelayBuf, 0, (COMP_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
@@ -168,14 +185,34 @@ void Compander::reset() {
 
 void Compander::recalcCoeffs() {
 
+    _points = 0;
+    for (const CompanderKnee& k : _knees) {
+        if (!k.enabled) continue;
+        int at = _points++;
+        for (; at > 0 && _level[at - 1] > k.level; at--) { _level[at] = _level[at - 1]; _gain[at] = _gain[at - 1]; _half[at] = _half[at - 1]; }
+        _level[at] = k.level;
+        _gain[at]  = k.gain;
+        _half[at]  = 0.5f * k.width;
+    }
     // Ratio format matches the control UI and SDK-style storage:
     // 100 = 1.00:1, 400 = 4.00:1.
-    _slopeAbove = DynamicsProcessor::ratioToSlope(_ratioAboveQ88);
-    _slopeBelow = DynamicsProcessor::ratioToSlope(_ratioBelowQ88);
+    _slope[0]       = DynamicsProcessor::ratioToSlope(_ratioBelowQ88);
+    _slope[_points] = DynamicsProcessor::ratioToSlope(_ratioAboveQ88);
+    for (int i = 1; i < _points; i++) {
+        const float apart = _level[i] - _level[i - 1];
+        _slope[i] = (_gain[i - 1] - _gain[i]) / (apart > 0.01f ? apart : 0.01f);
+        if (_half[i - 1] > 0.5f * apart) _half[i - 1] = 0.5f * apart;
+        if (_half[i]     > 0.5f * apart) _half[i]     = 0.5f * apart;
+    }
+    for (int i = 0; i < _points; i++) _bend[i] = _half[i] > 0.0f ? (_slope[i] - _slope[i + 1]) / (4.0f * _half[i]) : 0.0f;
 
+    const float rate = (float)_sampleRate;
     _pregain = (float)_pregainQ412 / 4096.0f;
-    _attackCoeff  = calc_envelope_coeff(_sampleRate, _attackMs);
-    _releaseCoeff = calc_envelope_coeff(_sampleRate, _releaseMs);
+    _attackCoeff  = calc_envelope_coeff_f(rate, _rms ? _averageMs : _attackMs);
+    _releaseCoeff = calc_envelope_coeff_f(rate, _rms ? _averageMs : _releaseMs);
+    _gainAttackCoeff  = calc_envelope_coeff_f(rate / COMP_DECIM, _gainAttackMs);
+    _gainReleaseCoeff = calc_envelope_coeff_f(rate / COMP_DECIM, _gainReleaseMs);
+    _glideCoeff       = calc_envelope_coeff_f(rate / COMP_DECIM, _glideMs);
 
     // Lookahead: ms → samples, clamp vào [0, COMP_LOOKAHEAD_MAX]
     if (_lookaheadMs <= 0.0f) {
@@ -186,12 +223,37 @@ void Compander::recalcCoeffs() {
     }
 }
 
-void Compander::setThreshold(float db)     { _thresholdDb = db; recalcCoeffs(); }
+static float within(float v, float lo, float hi) { return !(v >= lo) ? lo : v > hi ? hi : v; }         // NaN: lo
+
+void Compander::setThreshold(float db)     { _knees[0].level = db; recalcCoeffs(); }
+
+void Compander::setKnee(int i, const CompanderKnee& k) {
+    if (i < 0 || i >= COMP_KNEES) return;
+    // Point 0 takes any level, like setThreshold()
+    _knees[i] = { (uint8_t)(k.enabled || i == 0), i ? within(k.level, -96.0f, 36.0f) : k.level, within(k.gain, -96.0f, 36.0f), within(k.width, 0.0f, 48.0f) };
+    recalcCoeffs();
+}
+
+void Compander::setRms(bool on) {
+    if (on == _rms) return;
+    _rms = on;
+    recalcCoeffs();
+}
 void Compander::setRatioBelow(int32_t ratio_q88) { _ratioBelowQ88 = (ratio_q88 < 10) ? 10 : ratio_q88; recalcCoeffs(); }
 void Compander::setRatioAbove(int32_t ratio_q88) { _ratioAboveQ88 = (ratio_q88 < 100) ? 100 : ratio_q88; recalcCoeffs(); }
-void Compander::setAttackTime(int32_t ms)        { _attackMs = (ms < 1) ? 1 : ms; recalcCoeffs(); }
-void Compander::setReleaseTime(int32_t ms)       { _releaseMs = (ms < 1) ? 1 : ms; recalcCoeffs(); }
+void Compander::setAttackTime(float ms)          { _attackMs = within(ms, 0.01f, 1e6f); recalcCoeffs(); }
+void Compander::setReleaseTime(float ms)         { _releaseMs = within(ms, 0.01f, 1e6f); recalcCoeffs(); }
+void Compander::setAverageTime(float ms)         { _averageMs = within(ms, 0.01f, 1e6f); recalcCoeffs(); }
+void Compander::setGainAttack(float ms)          { _gainAttackMs = within(ms, 0.0f, 1e6f); recalcCoeffs(); }
+void Compander::setGainRelease(float ms)         { _gainReleaseMs = within(ms, 0.0f, 1e6f); recalcCoeffs(); }
+void Compander::setMakeup(float db)              { _makeupDb = within(db, -36.0f, 36.0f); recalcCoeffs(); }
 void Compander::setPregain(int32_t gain_q412)    { _pregainQ412 = (gain_q412 < 1) ? 4096 : gain_q412; recalcCoeffs(); }
+
+float Compander::gainNow() const {
+    const bool  smooth = _gainAttackMs > 0.0f || _gainReleaseMs > 0.0f;         // then it does not jump by itself
+    const float db = (smooth ? _smoothDb : curve(levelDb(_state.envelope))) + _makeupDb;
+    return (db > 36.0f ? 36.0f : db) + _glideDb;
+}
 
 void Compander::setLookahead(float ms) {
     _lookaheadMs = (ms < 0.0f) ? 0.0f : ms;

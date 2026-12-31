@@ -20,11 +20,11 @@ void DspWebServer::init(WiFiManager* wifi, UartProtocol* uart, ParamController* 
     _wsRxBuf = (uint8_t*)PSRAM_MALLOC(512);
     _wsRxBufSize = _wsRxBuf ? 512 : 0;
 
-    // Register WebSocket with server and set up event handler
-    _setupWebSocket();
-
-    // Register REST routes + static file serving
-    _setupRoutes();
+    if (!_routed) {                     // the server keeps them while WiFi is off
+        _setupWebSocket();
+        _setupRoutes();
+        _routed = true;
+    }
 
     // Tell UartProtocol about our WebSocket for dual output
     if (_uart) {
@@ -55,7 +55,7 @@ uint8_t DspWebServer::getClientCount() const {
 }
 
 bool DspWebServer::isWsConnected() const {
-    return _isWsConnected;
+    return _wsClients > 0;
 }
 
 // ── private: WebSocket setup ──────────────────────────────────────────────────
@@ -74,12 +74,12 @@ void DspWebServer::_onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* clie
         case WS_EVT_CONNECT:
             LOG_INFO(TAG, "WS client #%lu connected from %s",
                      client->id(), client->remoteIP().toString().c_str());
-            _isWsConnected = true;
+            _wsClients++;
             break;
 
         case WS_EVT_DISCONNECT:
             LOG_INFO(TAG, "WS client #%lu disconnected", client->id());
-            _isWsConnected = false;
+            _wsClients--;
             break;
 
         case WS_EVT_DATA: {
@@ -120,7 +120,7 @@ void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
     uint16_t dataLen  = (uint16_t)data[4] | ((uint16_t)data[5] << 8);
 
     // Validate total length
-    if (len != (size_t)(7 + dataLen)) return;
+    if (dataLen > UART_MAX_DATA_LEN || len != (size_t)(7 + dataLen)) return;
 
     // Validate CRC8 (XOR of cmd..data bytes)
     uint8_t crc = 0;
@@ -136,7 +136,7 @@ void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
     wsCmd.moduleId = moduleId;
     wsCmd.dataLen  = dataLen;
     wsCmd.valid    = true;
-    if (dataLen > 0 && dataLen <= UART_MAX_DATA_LEN) {
+    if (dataLen > 0) {
         memcpy(wsCmd.data, &data[6], dataLen);
     }
 
@@ -238,14 +238,15 @@ void DspWebServer::_setupRoutes() {
     // ── Serve embedded UI (gzip from PROGMEM — zero SPI bus usage) ───────────
     // Single handler used for / and SPA fallback.
     // Browser decompresses gzip automatically via Content-Encoding header.
+    // The browser keeps the page, but asks each time whether it is still the one of this firmware (304 = yes): with a time in its place it
+    // went on with the old page for days after an update.
     auto serveUI = [](AsyncWebServerRequest* req) {
-        AsyncWebServerResponse* res = req->beginResponse(
-            200, "text/html",
-            UI_HTML_GZ,
-            UI_HTML_GZ_LEN
-        );
-        res->addHeader("Content-Encoding", "gzip");
-        res->addHeader("Cache-Control", "public, max-age=604800");
+        const AsyncWebHeader* has = req->getHeader("If-None-Match");
+        const bool same = has && has->value().indexOf(UI_HTML_ETAG) >= 0;
+        AsyncWebServerResponse* res = same ? req->beginResponse(304) : req->beginResponse(200, "text/html", UI_HTML_GZ, UI_HTML_GZ_LEN);
+        if (!same) res->addHeader("Content-Encoding", "gzip");
+        res->addHeader("ETag", UI_HTML_ETAG);
+        res->addHeader("Cache-Control", "no-cache");
         req->send(res);
     };
 

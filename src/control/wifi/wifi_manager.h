@@ -50,9 +50,12 @@ class WiFiManager {
 public:
     /**
      * Initialise WiFi. Loads NVS config and starts in AP or STA mode.
-     * Call once from setup() after other inits.
+     * On the control task, behind everything else: see wifi_switch.h. false: the driver did not start.
      */
-    void init();
+    bool init();
+
+    /** The driver off, its memory is free again. */
+    void stop();
 
     // ── Status ────────────────────────────────────────────────────────────────
 

@@ -40,7 +40,7 @@ export class DRCGraph {
         this._canvas.style.width  = `${w}px`;
         this._canvas.style.height = `${h}px`;
         this._ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        this.draw();
+        this.draw(this._thresholdDb, this._ratio);
     }
 
     /** @param {number} thresholdDb  e.g. -15.0 */
@@ -181,7 +181,7 @@ export class DRCGraph {
         ctx.shadowBlur = 0;
 
         // ── Legend ────────────────────────────────────────────────────────
-        const legendX = pad.left + 12;
+        const legendX = pad.left + plotW - 130;       // below the curve
         const legendY = pad.top + plotH - 60;
 
         const drawLegendItem = (x, y, color, dash, label) => {

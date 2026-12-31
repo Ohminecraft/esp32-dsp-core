@@ -6,14 +6,19 @@
 #ifndef PARAM_CONTROLLER_H
 #define PARAM_CONTROLLER_H
 
+#include <atomic>
 #include "../../audio/audio_io.h"
 #include "../../effects/dsp_pipeline.h"
 #include "preset_manager.h"
+#include "../../utils/audio_cmd_queue.h"
 #include "../uart_protocol.h"
+#include "../graph_control.h"
 #include "../wifi/wifi_manager.h"
 #include "../display/battery_monitor.h"
+#include "../../audio/sound_player.h"
 
 extern volatile uint16_t s_cpu_usage;
+extern volatile uint16_t s_coreLoad[2];      // see CMD_REPORT_CORE_LOAD
 extern volatile uint8_t  s_heapPct;
 extern volatile uint32_t s_fs;
 
@@ -27,19 +32,55 @@ public:
     void setWifiManager(WiFiManager* wifiMgr);
 
     /** Wire up the battery monitor instance so CMD_GET_BATTERY_STATUS can report on it. */
+    void setSounds(SoundPlayer* s) { _sounds = s; }      // only if the device has room for them
     void setBatteryMonitor(BatteryMonitor* batteryMgr);
+    /** Laid over every preset that a command loads: volume and tone of the TFT menu. */
+    void setOverlay(PresetPostApplyFn post, void* ctx) { _overlay = post; _overlayCtx = ctx; }
 
     /** Call from the control task loop to poll for UART commands. */
     void handleCommand(const UartCommand& cmd);
 
     void pollWifiStatus();
 
+    /** Route module-mutating commands through the Core0->audio-task queue. */
+    void setAudioQueue(AudioCmdQueue* q) { _aq = q; _graph.init(_pipeline, q); }     // after init()
+
+    /** Send acks/errors produced by commands that ran on the audio task. Call from the Core 0 control loop. */
+    void flushResults();
+
+    /** Core 0: the device changed something by itself, show it in the app. */
+    void tellBlock(uint8_t id);
+    void tellState();                   // everything, like the answer to GET_ALL_STATE
+    void reportSystem();                // system settings, with those of the battery monitor if there is one
+
 private:
+    // ── Core0 -> audio task plumbing ──────────────────────────────────────────
+    AudioCmdQueue* _aq = nullptr;
+    void dispatchQueued(const UartCommand& cmd);          // Core 0: copy into queue (or apply inline when idle)
+    void applyQueued(const UartCommand& cmd);             // audio task: runs the real handler
+    static void applyThunk(void* ctx, const uint8_t* payload, uint16_t len);
+    bool onAudio() const { return _aq && _aq->inApply(); }
+    void ack(uint8_t moduleId, uint8_t status);           // direct on Core 0, deferred when on audio task
+    void err(uint8_t errorCode);
+
+    struct Result { uint8_t moduleId; uint8_t code; uint8_t isError; };
+    static constexpr uint16_t RES_N = 64;
+    Result                _res[RES_N];
+    std::atomic<uint32_t> _resHead{0};   // consumer (flushResults)
+    std::atomic<uint32_t> _resTail{0};   // producer (whoever applies; serialised by the queue drain lock)
+    std::atomic<uint32_t> _flushing{0};
+    volatile uint32_t     _resDropped = 0;
+    void pushResult(uint8_t moduleId, uint8_t code, uint8_t isError);
+
     DspPipeline*   _pipeline;
     UartProtocol*  _uart;
     PresetManager* _presetMgr;
     WiFiManager*   _wifiMgr = nullptr;
     BatteryMonitor* _batteryMgr = nullptr;
+    SoundPlayer*    _sounds = nullptr;
+    PresetPostApplyFn _overlay = nullptr;
+    void*           _overlayCtx = nullptr;
+    GraphControl    _graph;
 
     // ── Existing handlers ─────────────────────────────────────────────────────
     void handleEnableDisable(const UartCommand& cmd, bool enable);
@@ -59,6 +100,8 @@ private:
 
     // ── Battery ────────────────────────────────────────────────────────────────
     void handleGetBatteryStatus(const UartCommand& cmd);
+    bool setBattery(uint8_t key, float v);      // SYS_KEY_BATT_...; false: no INA226, or out of range
+    bool hasBtLink() const;
 
     // ── ISF handlers ──────────────────────────────────────────────────────────
 
@@ -77,7 +120,7 @@ private:
      *     [4..5] gain   (int16 LE, Q8.8 dB)
      *     [6..7] Q      (uint16 LE, Q6.10)
      *
-     * moduleId selects instance: MODULE_ID_ISF_1 or MODULE_ID_ISF_2
+     * moduleId selects the block: MODULE_ID_ISF_1, MODULE_ID_ISF_2 or an added ISF
      */
     void handleSetIsfCommonPresetParams(const UartCommand& cmd);
     void handleSetIsfBandParams(const UartCommand& cmd);
@@ -95,22 +138,20 @@ private:
     void handleSetIsfConfig(const UartCommand& cmd);
 
     /**
-     * CMD_GET_ISF_STATE — firmware responds with REPORT_ISF for both instances.
+     * CMD_GET_ISF_STATE — REPORT_ISF of an added ISF when the module byte is its ID, otherwise of both built-in ones.
      */
     void handleGetIsfState(const UartCommand& cmd);
 
-    /**
-     * Send REPORT_ISF frame for one ISF instance.
-     *
-     * Frame data:
-     *   [0]     instance     (uint8)   0=ISF1, 1=ISF2
-     *   [1..2]  level_q88    (int16)   current level dB Q8.8
-     *   [3..4]  slew_q88     (int16)   fractional index * 256
-     *   [5]     active_a     (uint8)   floor(slewIndex)
-     *   [6]     active_b     (uint8)   ceil(slewIndex)
-     *   [7]     num_presets  (uint8)
-     */
-    void sendIsfState(uint8_t instanceIdx);
+    // ── Reports of one block ──────────────────────────────────────────────────
+    /** The parameters of a block, as in the state dump; nothing when it is gone. Only between startBatch() and endBatch(). */
+    void sendBlock(uint8_t id);
+    void sendParam(uint8_t id, uint8_t param, float value);
+    void sendFilterForm(const DspModule& m);
+    void sendHidden(DspModule& m);         // parameters that only the CLI shows
+    void sendEq(uint8_t cmd, uint8_t id, const ParametricEQ& eq, uint8_t flag = 0);     // flag: added to the band index
+    void sendIsfPresets(const IndexSelectableFilter& isf);
+    void sendIsfState(const IndexSelectableFilter& isf);
+    void sendMeter(uint8_t id);
 
     // ── Utilities ─────────────────────────────────────────────────────────────
     static int32_t extractInt32(const uint8_t* data);
@@ -123,8 +164,11 @@ private:
     /** Pack IEEE-754 float32 into 4 bytes, little-endian. */
     static void packFloat(uint8_t* dest, float value);
 
-    /** Resolve ISF instance from module ID. Returns nullptr if not ISF. */
-    IndexSelectableFilter* resolveIsf(uint8_t moduleId);
+    /** The block with this ID if it is a T, otherwise nullptr. */
+    template <class T> T* block(uint8_t id) const {
+        DspModule* m = _pipeline->getModuleById(id);
+        return m && m->getBlockType() == T::BLOCK_TYPE ? static_cast<T*>(m) : nullptr;
+    }
 };
 
 #endif // PARAM_CONTROLLER_H

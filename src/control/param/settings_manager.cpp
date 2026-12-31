@@ -31,7 +31,11 @@ void SettingsManager::saveDefault() {
     
     // Default values
     defaults.brightness = 255;                          // 100% brightness
+    #ifdef SET_WIFI_ON_AS_DEFAULT
+    defaults.wifiEnabled = true;
+    #else
     defaults.wifiEnabled = false;
+    #endif
     
     defaults.magic = SETTINGS_MAGIC;
     

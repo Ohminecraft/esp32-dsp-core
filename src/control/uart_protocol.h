@@ -17,6 +17,12 @@
 class AsyncWebSocket;
 class AsyncWebSocketClient;
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#ifndef ONLY_SERIAL
+#include "wifi/ws_outbox.h"
+#endif
+
 #ifdef USE_BUILTIN_SERIAL
 #define UART Serial
 #else
@@ -25,7 +31,25 @@ class AsyncWebSocketClient;
 
 // Maximum data payload
 #define UART_MAX_DATA_LEN 64
-#define BATCH_CAPACITY    2048
+
+// CMD_SET_PARAM: the same for every type of block that has filters. Value: FilterForm
+#define PARAM_FILTER_FORM 0x40
+// The first hidden parameter of a block (dsp_blocks.h), then the others in the order of BlockParams. Only the CLI of the app has them
+#define PARAM_HIDDEN      0x50
+// Parameters of the Compander besides 0 to 6. Point k of its curve, 0 to 4: + 4 * k + (0 on, 1 level, 2 gain, 3 width of the
+// knee). The first point is always on, and its level is parameter 0.
+#define PARAM_COMP_RMS          0x10
+#define PARAM_COMP_AVERAGE      0x11
+#define PARAM_COMP_GAIN_ATTACK  0x12
+#define PARAM_COMP_GAIN_RELEASE 0x13
+#define PARAM_COMP_MAKEUP       0x14
+#define PARAM_COMP_KNEE         0x20
+// Meter of a Bass Enhancer: level of its band dBFS f32, what is added to it dB f32
+#define CMD_REPORT_BASSENH 0x62
+// Meter of a Limiter: true peak that comes in dB f32, its gain dB f32
+#define CMD_REPORT_LIMITER 0x63
+// Meter of a Loudness block: momentary, short-term and integrated LUFS, what is added at 20 Hz dB, f32 each. -96 = nothing yet
+#define CMD_REPORT_LOUDNESS 0x64
 
 struct UartCommand {
   uint8_t cmd;
@@ -91,14 +115,18 @@ public:
    */
   void setWebSocket(AsyncWebSocket* ws) { _ws = ws; }
 
+  /** false while much waits for a WebSocket client (the log stream waits instead of piling up). */
+  bool txReady() const;
+
+  /** Sends what waits for the WebSocket clients, see ws_outbox.h. Often, on the control task. */
+  void pumpWs();
+
   /**
-   * Start batching multiple frames into a single WebSocket packet.
+   * Frames that belong together: other tasks wait, and on the WebSocket they go in as few messages as possible.
    */
   void startBatch();
 
-  /**
-   * End batching and send the accumulated frames as a single WebSocket message.
-   */
+  /** Ends it. */
   void endBatch();
 
   /**
@@ -131,9 +159,11 @@ private:
   AsyncWebSocket* _ws = nullptr;
 
   // Batching support
+  SemaphoreHandle_t _txMux = nullptr;   // sendFrame() is used by the control task and by the async_tcp (WebSocket) task
   bool _isBatching = false;
-  uint8_t _batchBuf[BATCH_CAPACITY]; 
-  size_t _batchSize = 0;
+  #ifndef ONLY_SERIAL
+  WsOutbox _outbox;
+  #endif
 
   void resetParser();
   uint8_t calcCRC8(const uint8_t *data, size_t len);
