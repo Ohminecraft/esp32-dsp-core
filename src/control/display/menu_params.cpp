@@ -242,6 +242,7 @@ struct MenuTable {
             { "Ceiling", "dBTP", -24, 0, 0.1f, 1, EVEN, nullptr, GET(Limiter, x.getCeiling()), SET(Limiter, x.setCeiling(v)), nullptr },
             { "Release", "ms", 10, 2000, 1, 0, COARSE, nullptr, GET(Limiter, x.getRelease()), SET(Limiter, x.setRelease(v)), nullptr },
             { "Lookahead", "ms", 0.5f, 5, 0.1f, 1, EVEN, nullptr, GET(Limiter, x.getLookahead()), SET(Limiter, x.setLookahead(v)), nullptr },
+            { "Low battery cut", "dB", 0, 24, 0.5f, 1, EVEN, nullptr, GET(Limiter, x.getBatteryCut()), SET(Limiter, x.setBatteryCut(v)), nullptr },
             { "True peak in", "dB", -96, 24, 1, 1, EVEN, nullptr, GET(Limiter, x.getLevelDb()), nullptr, nullptr },
             { "Reduction", "dB", 0, 96, 1, 1, EVEN, nullptr, GET(Limiter, -x.getGainDb()), nullptr, nullptr },
         };
@@ -272,6 +273,24 @@ struct MenuTable {
             { "Momentary", "LUFS", -96, 24, 1, 1, EVEN, nullptr, GET(Loudness, x.getMomentary()), nullptr, nullptr },
             { "Short-term", "LUFS", -96, 24, 1, 1, EVEN, nullptr, GET(Loudness, x.getShortTerm()), nullptr, nullptr },
             { "Integrated", "LUFS", -96, 24, 1, 1, EVEN, nullptr, GET(Loudness, x.getIntegrated()), nullptr, nullptr },
+        };
+        return LIST(P);
+    }
+    static List leveler() {
+        static const MenuParam P[] = {
+            { "Target", "LUFS", -40, -8, 0.5f, 1, EVEN, nullptr, GET(Leveler, x.getTarget()), SET(Leveler, x.setTarget(v)), nullptr },
+            { "Max boost", "dB", 0, 20, 0.5f, 1, EVEN, nullptr, GET(Leveler, x.getMaxBoost()), SET(Leveler, x.setMaxBoost(v)), nullptr },
+            { "Max cut", "dB", 0, 24, 0.5f, 1, EVEN, nullptr, GET(Leveler, x.getMaxCut()), SET(Leveler, x.setMaxCut(v)), nullptr },
+            { "Response time", "s", 1, 60, 1, 0, EVEN, nullptr, GET(Leveler, x.getTime()), SET(Leveler, x.setTime(v)), nullptr },
+            { "Music", "LUFS", -96, 24, 1, 1, EVEN, nullptr, GET(Leveler, x.getLevel()), nullptr, nullptr },
+            { "Gain", "dB", -24, 20, 1, 1, EVEN, nullptr, GET(Leveler, x.getGainDb()), nullptr, nullptr },
+        };
+        return LIST(P);
+    }
+    static List stereoWidth() {
+        static const MenuParam P[] = {
+            { "Width", "%", 0, 200, 1, 0, EVEN, nullptr, GET(StereoWidth, x.getWidth()), SET(StereoWidth, x.setWidth(whole(v))), nullptr },
+            { "Mono bass", "Hz", 0, 500, 5, 0, EVEN, nullptr, GET(StereoWidth, x.getMonoBass()), SET(StereoWidth, x.setMonoBass(whole(v))), nullptr },
         };
         return LIST(P);
     }
@@ -365,6 +384,8 @@ struct MenuTable {
             case BLOCK_DELAY:         return delay();
             case BLOCK_CROSSOVER:     return crossover();
             case BLOCK_LOUDNESS:      return loudness();
+            case BLOCK_LEVELER:       return leveler();
+            case BLOCK_STEREO_WIDTH:  return stereoWidth();
             case GRAPH_KIND_MIXER:    return part ? mixerInput() : List{ nullptr, 0 };
             default:                  return { nullptr, 0 };
         }
@@ -451,6 +472,8 @@ static const char* typeName(uint8_t kind) {
         case BLOCK_DELAY:         return "Delay";
         case BLOCK_CROSSOVER:     return "Crossover";
         case BLOCK_LOUDNESS:      return "Loudness";
+        case BLOCK_LEVELER:       return "Leveler";
+        case BLOCK_STEREO_WIDTH:  return "Stereo Width";
         case GRAPH_KIND_MIXER:    return "Mixer";
         case GRAPH_KIND_MONO:     return "Mono";
         case GRAPH_KIND_IN:       return "Bluetooth";

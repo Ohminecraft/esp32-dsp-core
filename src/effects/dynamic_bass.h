@@ -184,6 +184,7 @@ private:
     float   _rmsMs        = 20.0f;   // bass-band RMS window
     float   _guardMs      = 40.0f;   // headroom guard recovery
     float   _ceilingDb    = 0.0f;    // level that the boost never takes the sum above, re HEADROOM_CEIL
+    float   _zoneGapDb    = 0.5f;    // minimum spacing between the three thresholds
 
     // Decimation factor: compute expensive dB/alpha every N samples
     static constexpr int DECIM_FACTOR = 16;
@@ -198,7 +199,6 @@ private:
 
     // ---- Tuning constants ------------------------------------------------------
     static constexpr int32_t kMaxGainX100  = 2400;   // +24 dB
-    static constexpr float kMinThreshGapDb = 0.5f;   // minimum spacing between the three thresholds
     
     // ---- Helpers ----
     void  recalcFilters();

@@ -7,7 +7,7 @@
  * keeps its own copy of what the device REPORTED (real units), and after a change it reads the state again.
  *
  *   get [<group|path>]                 set <path> <value>          set <group> key=value key=value ...
- *   <group>.adv.<name>: hidden parameters, which no panel shows    set <group>.adv factory
+ *   <group>.adv.<name>: hidden parameters, which no panel shows    set <group>.adv factory    yes: to the warning before a constant is changed
  *   enable|disable <module>            save <1-5>   load <1-5>
  *   graph [connect <a> <b> | cut <a> <b> | add <block> [before <block>] | move <block> before <block> | remove <block> |
  *          name <block> [<text>] | apply | revert | factory]
@@ -27,8 +27,8 @@ import { firmwareCore } from './firmware-core.js';
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
 // so names at file level would collide between files.
 const cliModule = (() => {
-const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, CONNECT_DB: 16, DISCONNECT_DB: 17, SOURCE: 18, ENC_TURN: 19, ENC_PUSH_TURN: 20, ENC_CLICK1: 21, ENC_CLICK2: 22, ENC_CLICK3: 23, ENC_HOLD: 24, ENC_LONG: 25, TONE_DB: 26, SOURCE_DB: 27, PAIRING_DB: 28, PAIRING_S: 29, BASS_MIN: 30, BASS_MAX: 31, MID_MIN: 32, MID_MAX: 33, TREBLE_MIN: 34, TREBLE_MAX: 35, STEP_VOLUME: 36, STEP_TONE: 37, STEP_SUB: 38, REBOOT: 0x70, DEFAULTS: 0x71,
-              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88, BT_DEVICE: 0x89, AUX_LEVEL: 0x8A };
+const SYS = { MUTE_SOURCE: 1, MUTE_DB: 2, MUTE_MS: 3, DUAL: 4, GUARD: 5, WIFI: 6, RATE_MUTE_MS: 7, BATT_CELLS: 8, BATT_MAH: 9, BATT_SHUNT: 10, POWER_ON_MS: 11, POWER_OFF_MS: 12, AUTO_OFF_MIN: 13, STARTUP_DB: 14, SHUTDOWN_DB: 15, CONNECT_DB: 16, DISCONNECT_DB: 17, SOURCE: 18, ENC_TURN: 19, ENC_PUSH_TURN: 20, ENC_CLICK1: 21, ENC_CLICK2: 22, ENC_CLICK3: 23, ENC_HOLD: 24, ENC_LONG: 25, TONE_DB: 26, SOURCE_DB: 27, PAIRING_DB: 28, PAIRING_S: 29, BASS_MIN: 30, BASS_MAX: 31, MID_MIN: 32, MID_MAX: 33, TREBLE_MIN: 34, TREBLE_MAX: 35, STEP_VOLUME: 36, STEP_TONE: 37, STEP_SUB: 38, BATT_LIMIT_V: 39, REBOOT: 0x70, DEFAULTS: 0x71,
+              MUTED: 0x80, LEVEL: 0x81, PIN: 0x82, DUAL_AVAIL: 0x83, MASTER: 0x84, WIFI_AVAIL: 0x85, RESET_REASON: 0x86, LAST_OFF: 0x87, FIRST_CLOCK: 0x88, BT_DEVICE: 0x89, AUX_LEVEL: 0x8A, BATT_LIMIT: 0x8B };
 const SYS_TEXTS = { bt_query: 1, bt_connected: 2, at1: 3, at2: 4, at3: 5, bt_vol_up: 6, bt_vol_down: 7 }, SYS_TEXT_MAX = 48;      // settings that are a text: how the Bluetooth module is asked for the connected device, AT commands for the encoder
 const ENC_TURNS = ['none', 'volume', 'bass', 'mid', 'treble', 'sub', 'bt_volume', 'volume_both'], ENC_ACTIONS = ['none', 'tone', 'source', 'preset', 'mute', 'wifi', 'at1', 'at2', 'at3'];       // Panel::Turn, Panel::Action
 const BT_DEVICE = ['not asked, there is no sound for it', 'none', 'connected', 'the module does not answer'];
@@ -60,11 +60,19 @@ const AT_IDLE_MS = 150, AT_REPLY_MS = 2000;
 //   id      in SET_PARAM                         scale   it is sent multiplied by this, as a whole number
 //   grid    steps per unit that the device keeps; without it a num is a float there
 //   usual   factory value, only of hidden parameters
+//   risk    what can go wrong: it is a constant of the algorithm, and the first change of it needs a yes
 
 const num  = (min, max, unit = '', extra = {}) => ({ kind: 'num', min, max, unit, ...extra });
 const int  = (min, max, unit = '', extra = {}) => ({ kind: 'int', min, max, unit, ...extra });
 const flag = (extra = {}) => ({ kind: 'flag', ...extra });
 const pick = (names, extra = {}) => ({ kind: 'pick', names, ...extra });
+
+// `test`: what a signal can be, by the numbers in its command
+const TEST_KINDS = ['off', 'sine', 'pink', 'sweep'], TEST_PINK_MAX = -12;
+const TEST_PARAMS = {
+    freq: num(10, 22000, 'Hz'), from: num(10, 22000, 'Hz'), to: num(10, 22000, 'Hz'), level: num(-80, 0, 'dB'),
+    out: pick(['both', 'left', 'right', 'sub']), at: pick(['input', 'output']), sec: num(0.1, 600, 's')
+};
 
 const GAIN_PARAMS = {
     gain: { ...num(-96, 24, 'dB', { grid: 256 }), id: 0 }, mute: { ...flag(), id: 1 }, mono: { ...flag(), id: 2 }
@@ -112,13 +120,19 @@ const BASSENH_PARAMS = {
     balance:   { ...int(0, 100, '%'), id: 5 },
     lookahead: { ...num(0, 5, 'ms'), id: 6 }
 };
-const LIMITER_PARAMS = { ceiling: { ...num(-24, 0, 'dBTP'), id: 0 }, release: { ...num(10, 2000, 'ms'), id: 1 }, lookahead: { ...num(0.5, 5, 'ms'), id: 2 } };
+const LIMITER_PARAMS = { ceiling: { ...num(-24, 0, 'dBTP'), id: 0 }, release: { ...num(10, 2000, 'ms'), id: 1 }, lookahead: { ...num(0.5, 5, 'ms'), id: 2 },
+                         battery: { ...num(0, 24, 'dB'), id: 3 } };        // how much lower the ceiling is when it is empty
 const DELAY_PARAMS = { left: { ...num(0, 20, 'ms'), id: 0 }, right: { ...num(0, 20, 'ms'), id: 1 } };
 const XOVER_PARAMS = { type: { ...pick(['lp', 'hp']), id: 0 }, slope: { ...pick(['lr4', 'lr8']), id: 1 }, freq: { ...int(20, 20000, 'Hz'), id: 2 } };
 const LOUDNESS_PARAMS = {
     strength:  { ...int(0, 100, '%'), id: 0 }, full_scale: { ...num(70, 120, 'dB SPL'), id: 1 },
     reference: { ...num(60, 90, 'phon'), id: 2 }, max_boost: { ...num(0, 20, 'dB'), id: 3 }
 };
+const LEVELER_PARAMS = {
+    target:  { ...num(-40, -8, 'LUFS'), id: 0 }, max_boost: { ...num(0, 20, 'dB'), id: 1 },
+    max_cut: { ...num(0, 24, 'dB'), id: 2 }, time: { ...num(1, 60, 's'), id: 3 }
+};
+const WIDTH_PARAMS = { width: { ...int(0, 200, '%'), id: 0 }, mono_bass: { ...int(0, 500, 'Hz'), id: 1 } };        // mono_bass: 0 = off
 const DYNEQ_PARAMS = {
     low_thr:    num(-60, 0, 'dB', { grid: 100 }), normal_thr: num(-60, 0, 'dB', { grid: 100 }), high_thr: num(-60, 0, 'dB', { grid: 100 }),
     attack:     int(1, 2000, 'ms'), release: int(1, 2000, 'ms'), lookahead: num(0, 10, 'ms')
@@ -152,25 +166,49 @@ const MIX_INPUTS = Object.fromEntries(Array.from({ length: graphCore.MIX_INPUTS 
 const FILTER_PARAM = { ...pick(['biquad', 'svf']), id: PARAM_FILTER_FORM };          // <group>.filter, see hasFilters()
 
 // Hidden parameters, by the number that dsp_blocks.cpp gives them. Only for the CLI: no panel shows them
-const hidden = (list) => Object.fromEntries(Object.entries(list).map(([k, [spec, usual]], i) => [k, { ...spec, id: PARAM_HIDDEN + i, usual }]));
+const hidden = (list) => Object.fromEntries(Object.entries(list).map(([k, [spec, usual, risk]], i) => [k, { ...spec, id: PARAM_HIDDEN + i, usual, ...(risk && { risk }) }]));
+const HOLD = [num(1, 200, 'ms'), 25, 'only for measure=exact. Shorter than half a wave of the bass, the gain follows the wave itself and distorts it'];
+const NOT_FLAT = 'the low and the high side no longer add up to what went in: a peak or a dip at the crossover', NOT_ISO = 'what is added no longer follows ISO 226';
 const COMP_HIDDEN = hidden({
     max_gain: [num(0, 36, 'dB'), 36], max_cut: [num(0, 96, 'dB'), 96],          // limits of the curve
-    glide: [num(1, 1000, 'ms'), 20]                                             // of a change while it plays
+    glide: [num(1, 1000, 'ms'), 20],                                            // of a change while it plays
+    measure: [pick(['classic', 'exact']), 0],                                   // how it measures the level
+    hold: HOLD
 });
+const DRC_HIDDEN = hidden({ measure: [pick(['classic', 'exact']), 0], hold: HOLD });
+const XOVER_HIDDEN = hidden({ lr4_q: [num(0.3, 4), 0.70711, NOT_FLAT], lr8_q1: [num(0.3, 4), 0.5412, NOT_FLAT], lr8_q2: [num(0.3, 4), 1.30656, NOT_FLAT] });
 const ISF_HIDDEN = hidden({ hysteresis: [num(0, 12, 'dB'), 3] });
 const EXCITER_HIDDEN = hidden({ bass_freq: [num(50, 300, 'Hz'), 250], drive: [num(10, 400, '%'), 90] });
 const DYNBASS_HIDDEN = hidden({
     quiet_ratio: [num(0, 200, '%'), 90], quiet_max: [num(0, 24, 'dB'), 9],      // more boost in the quiet zone: part of the boost, and at most
     punch: [num(0, 100, '%'), 35], protect_freq: [num(20, 100, 'Hz'), 35], slope: [num(0.3, 1), 1],
-    rms: [num(1, 500, 'ms'), 20], guard_release: [num(1, 2000, 'ms'), 40], ceiling: [num(-24, 0, 'dBFS'), 0]
+    rms: [num(1, 500, 'ms'), 20], guard_release: [num(1, 2000, 'ms'), 40], ceiling: [num(-24, 0, 'dBFS'), 0],
+    zone_gap: [num(0.1, 12, 'dB'), 0.5, 'thresholds that are closer together are moved apart by it. Small, the bass jumps between boost and protection; large, the thresholds are not those that you set']
 });
 const DYNEQ_HIDDEN = hidden({ rms: [num(1, 500, 'ms'), 20] });
-const LOUDNESS_HIDDEN = hidden({ average: [num(200, 20000, 'ms'), 2000], gate: [num(-90, -40, 'LUFS'), -70] });
+const LOUDNESS_HIDDEN = hidden({
+    average: [num(200, 20000, 'ms'), 2000], gate: [num(-90, -40, 'LUFS'), -70],
+    low_hz: [num(10, 100, 'Hz'), 27.5, NOT_ISO], mid_hz: [num(50, 1000, 'Hz'), 133.5, NOT_ISO], treble_hz: [num(2000, 16000, 'Hz'), 8988, NOT_ISO], treble_q: [num(0.3, 4), 0.745, NOT_ISO],
+    per_phon: [num(0.1, 2, 'dB'), 0.524, 'max_boost and the boost that the meter shows are no longer those at 20 Hz'],
+    offset: [num(-12, 12, 'dB'), -0.648, 'the meter no longer shows LUFS as in BS.1770, and the boost starts at another level'],
+    low_gain: [num(0, 200, '%'), 100, NOT_ISO], mid_gain: [num(0, 200, '%'), 100, NOT_ISO], treble_gain: [num(0, 200, '%'), 100, NOT_ISO]
+});
+const LEVELER_HIDDEN = hidden({
+    gate: [num(-80, -20, 'LUFS'), -50],                                         // what is quieter does not count
+    jump: [num(0, 20, 'dB'), 4], gap: [num(0.5, 20, 's'), 2],                   // louder than the average by this counts at once; a pause that begins a new piece
+    rise: [num(0.1, 60, 'dB/s'), 3], fall: [num(0.1, 100, 'dB/s'), 12], peak_fall: [num(0.1, 60, 'dB/s'), 0.5]        // speed of the gain, and of the room it leaves for peaks
+});
+const WIDTH_HIDDEN = hidden({ mono_q: [num(0.3, 2), 0.70711, 'high, the difference of the channels gets a peak above the corner of the mono bass; low, it falls more slowly'] });
 const BASSENH_HIDDEN = hidden({
     gate: [num(-120, -40, 'dBFS'), -90], start: [num(1, 2000, 'ms'), 40],
     max_raise: [num(0, 24, 'dB'), 14], harm_gain: [num(-24, 12, 'dB'), 0],
     rise: [num(10, 1000, '%'), 100], fall: [num(10, 1000, '%'), 100],           // speed of the levelling for the harmonics
-    guard_release: [num(1, 2000, 'ms'), 40], ceiling: [num(-24, 0, 'dBFS'), 0]
+    guard_release: [num(1, 2000, 'ms'), 40], ceiling: [num(-24, 0, 'dBFS'), 0],
+    average: [num(10, 10000, 'ms'), 500, 'short, the gate opens and closes with every beat; long, bass comes back late after a pause'],
+    raise_time: [num(1, 1000, 'ms'), 21, 'short, the raise follows the wave and distorts the bass; long, loud notes come out too loud'],
+    change: [num(1, 1000, 'ms'), 10, 'short, changes of parameters click'],
+    knee: [num(100, 20000), 1930, 'another level from which the levelling gets faster: low, it pumps; high, quiet notes get their harmonics late'],
+    floor: [num(0, 0.5), 0.125, 'more of the lowest bass goes to a speaker that cannot play it']
 });
 const ISF_PRESET_PARAMS = { threshold: num(-96, 0, 'dB', { grid: 256 }), pregain: num(-24, 24, 'dB', { grid: 256 }) };
 
@@ -185,6 +223,7 @@ const SYS_PARAMS = {
     batt_cells:  { ...int(1, 6, ''), key: SYS.BATT_CELLS },          // only there with a battery monitor
     batt_mah:    { ...int(100, 20000, 'mAh'), key: SYS.BATT_MAH },
     batt_shunt:  { ...int(1, 1000, 'mOhm'), key: SYS.BATT_SHUNT },
+    batt_limit_v: { ...num(3.6, 4.2, 'V', { grid: 1000 }), key: SYS.BATT_LIMIT_V },     // per cell: from here on the limiters spare it
     power_on_ms:  { ...int(0, 10000, 'ms'), key: SYS.POWER_ON_MS },     // only there with a power latch
     power_off_ms: { ...int(1000, 20000, 'ms'), key: SYS.POWER_OFF_MS },
     auto_off_min: { ...int(0, 1440, 'min'), key: SYS.AUTO_OFF_MIN },
@@ -234,7 +273,7 @@ const GROUPS = {
     lreq:      { kind: 'lr', mod: MODULE.LEFTRIGHT_EQ, title: 'Left/Right EQ' },
     eq_left:   { kind: 'eq', mod: MODULE.LEFTRIGHT_EQ, title: 'EQ Left (on/off shared with eq_right)' },
     eq_right:  { kind: 'eq', mod: MODULE.LEFTRIGHT_EQ, right: true, title: 'EQ Right (on/off shared with eq_left)' },
-    drc:       { kind: 'drc', mod: MODULE.DRC, title: 'Multiband DRC' },
+    drc:       { kind: 'drc', mod: MODULE.DRC, adv: DRC_HIDDEN, title: 'Multiband DRC' },
     post_gain: { kind: 'flat', mod: MODULE.POST_GAIN, params: GAIN_PARAMS, locked: true, title: 'Post Gain (left/right)' },
 
     'sub':         { kind: 'flat', mod: MODULE.SUB_GAIN, sub: true, title: 'Sub output (enable = on/off)',
@@ -242,7 +281,7 @@ const GROUPS = {
     'sub.dynbass': { kind: 'flat', mod: MODULE.SUB_DYNAMIC_BASS, sub: true, params: DYNBASS_PARAMS, adv: DYNBASS_HIDDEN, filters: true, title: 'Sub Dynamic Bass' },
     'sub.eq':      { kind: 'eq', mod: MODULE.SUB_EQ, sub: true, title: 'Sub EQ' },
     'sub.dyneq':   { kind: 'dyneq', mod: MODULE.SUB_DYNAMIC_EQ, sub: true, adv: DYNEQ_HIDDEN, title: 'Sub Dynamic EQ' },
-    'sub.drc':     { kind: 'drc', mod: MODULE.SUB_DRC, sub: true, title: 'Sub DRC' },
+    'sub.drc':     { kind: 'drc', mod: MODULE.SUB_DRC, sub: true, adv: DRC_HIDDEN, title: 'Sub DRC' },
     'sub.isf':     { kind: 'isf', mod: MODULE.ISF_2, sub: true, adv: ISF_HIDDEN, title: 'Sub ISF (ISF 2)' },
 
     sys:       { kind: 'sys', title: 'System settings' }
@@ -259,13 +298,15 @@ const TYPE_GROUPS = {
     [TYPE.DYNAMIC_EQ]:   { kind: 'dyneq', adv: DYNEQ_HIDDEN, title: 'Dynamic EQ' },
     [TYPE.ISF]:          { kind: 'isf', adv: ISF_HIDDEN, title: 'ISF' },
     [TYPE.LEFTRIGHT_EQ]: { kind: 'lr', title: 'Left/Right EQ' },
-    [TYPE.DRC]:          { kind: 'drc', title: 'Multiband DRC' },
+    [TYPE.DRC]:          { kind: 'drc', adv: DRC_HIDDEN, title: 'Multiband DRC' },
     [TYPE.BASS_ENHANCER]: { kind: 'flat', params: BASSENH_PARAMS, adv: BASSENH_HIDDEN, filters: true, title: 'Bass Enhancer' },
     [TYPE.DC_BLOCKER]:   { kind: 'flat', params: { freq: { ...num(1, 20, 'Hz'), id: 0 } }, title: 'DC Blocker' },
     [TYPE.LIMITER]:      { kind: 'flat', params: LIMITER_PARAMS, title: 'Limiter' },
     [TYPE.DELAY]:        { kind: 'flat', params: DELAY_PARAMS, title: 'Delay' },
-    [TYPE.CROSSOVER]:    { kind: 'flat', params: XOVER_PARAMS, filters: true, title: 'Crossover' },
-    [TYPE.LOUDNESS]:     { kind: 'flat', params: LOUDNESS_PARAMS, adv: LOUDNESS_HIDDEN, filters: true, title: 'Loudness' }
+    [TYPE.CROSSOVER]:    { kind: 'flat', params: XOVER_PARAMS, adv: XOVER_HIDDEN, filters: true, title: 'Crossover' },
+    [TYPE.LOUDNESS]:     { kind: 'flat', params: LOUDNESS_PARAMS, adv: LOUDNESS_HIDDEN, filters: true, title: 'Loudness' },
+    [TYPE.LEVELER]:      { kind: 'flat', params: LEVELER_PARAMS, adv: LEVELER_HIDDEN, filters: true, title: 'Leveler' },
+    [TYPE.STEREO_WIDTH]: { kind: 'flat', params: WIDTH_PARAMS, adv: WIDTH_HIDDEN, filters: true, title: 'Stereo Width' }
 };
 
 const isSpec = (s) => typeof s?.kind === 'string';
@@ -388,6 +429,8 @@ function createCli(io, opts = {}) {
 
     let out = null;             // where the line that runs now prints, if not in the CLI tab
     let soundFile = null;       // the file for that line, if it is `sound ... load`
+    let held = null;            // the last line changes constants of an algorithm and waits for a yes: { args, risks }
+    const known = new Set();    // those whose warning has got one
 
     const print = (t, c = '') => (out ?? io.print)(t, c);
 
@@ -495,8 +538,9 @@ function createCli(io, opts = {}) {
     function hiddenOf(g, rest, path) {
         const list = Object.entries(g.adv).filter(([k]) => rest.length === 1 || rest.length === 2 && k === rest[1]);
         if (!list.length) fail(`unknown parameter ${path}`);
-        if (list.some(([, spec]) => flatValue(g, spec) === undefined)) fail(`this firmware has no ${path} (update the firmware)`);
-        return list;
+        const have = list.filter(([, spec]) => flatValue(g, spec) !== undefined);          // older firmware has fewer
+        if (!have.length) fail(`this firmware has no ${path} (update the firmware)`);
+        return have;
     }
     const isUsual = (g, spec) => Math.fround(spec.usual) === flatValue(g, spec);
     const factoryText = (spec) => `   (factory ${formatValue(spec, spec.usual)})`;
@@ -629,6 +673,7 @@ function createCli(io, opts = {}) {
         print(`sys.input_level = ${dBFS(s[SYS.LEVEL])}`, 'cli-dim');
         const auxUsed = !model.graph || model.graph.nodes.some(n => n.kind === graphCore.KIND.IN_AUX);
         if (blockModel.hasAux(model)) print(`sys.aux_level = ${auxUsed ? dBFS(s[SYS.AUX_LEVEL]) : 'not used (graph add aux)'}`, 'cli-dim');
+        if (s[SYS.BATT_LIMIT] !== undefined) print(`sys.batt_limit = ${s[SYS.BATT_LIMIT]} %`, 'cli-dim');
         print(`sys.master_mode = ${s[SYS.MASTER] ? 'yes' : 'no'}`, 'cli-dim');
         if (s[SYS.BT_DEVICE] !== undefined) print(`sys.bt_device = ${BT_DEVICE[s[SYS.BT_DEVICE]] || s[SYS.BT_DEVICE]}`, 'cli-dim');
         if (s[SYS.RESET_REASON] === undefined) return;      // older firmware
@@ -1014,6 +1059,24 @@ function createCli(io, opts = {}) {
         if (!readBack) fail('sent, but reading the state back timed out');
     }
 
+    /** Warns of the constants on a line that nobody has said yes to yet. true: it did, and the line has to wait. */
+    function warned(list, args) {
+        const risks = [], lines = [];
+        for (const [path, value] of list) {
+            const { name, g, rest } = resolve(path);
+            if (!isHidden(g, rest) || rest.length !== 2 || /^factory$/i.test(value)) continue;
+            const [[k, spec]] = hiddenOf(g, rest, path), at = `${name}.adv.${k}`;
+            if (parseValue(spec, value, at) === spec.usual || !spec.risk || known.has(spec)) continue;
+            lines.push(`warning: ${at} is a constant of the algorithm (now ${formatValue(spec, flatValue(g, spec))}, factory ${formatValue(spec, spec.usual)}): ${spec.risk}`);
+            risks.push(spec);
+        }
+        if (!risks.length) return false;
+        lines.forEach(l => print(l, 'cli-err'));
+        print('nothing has been changed yet:  yes  changes it, any other line drops it', 'cli-dim');
+        held = { args, risks };
+        return true;
+    }
+
     async function setCommand(args) {
         const list = assignments(args);
         const force = list.length === 1 && list[0][0] === 'sys.wifi' && /\s*force$/i.test(list[0][1]);
@@ -1023,6 +1086,7 @@ function createCli(io, opts = {}) {
             fail('you are connected over WiFi: turning it off disconnects this app.  Type:  wifi off force');
         }
         if (force) list[0][1] = list[0][1].replace(/\s*force$/i, '');
+        if (warned(list, args)) return;
         const p = plan(list);
         if (force && io.transport?.() === 'websocket') {     // the link goes down with the command: nothing to read back
             await sendAndWait(p.frames);
@@ -1279,12 +1343,46 @@ function createCli(io, opts = {}) {
         print(`ok  ${name}: ${soundText(model.sounds?.[slot])}`, 'cli-ok');
     }
 
+    // ── Test signals ───────────────────────────────────────────────────────
+
+    const TEST_USAGE = 'usage: test sine [freq=1000]|pink|sweep [from=20] [to=20000]  [level=-20] [out=both|left|right|sub] [at=input|output] [sec=30]     test stop';
+
+    function testText(t) {
+        if (!t.kind) return 'no test signal';
+        const hz = t.kind === 1 ? ` ${fmtNum(t.from)} Hz` : t.kind === 3 ? ` ${fmtNum(t.from)} to ${fmtNum(t.to)} Hz` : '';
+        return `${TEST_KINDS[t.kind]}${hz}, ${fmtNum(t.level)} dB, out=${TEST_PARAMS.out.names[t.out]}, at=${TEST_PARAMS.at.names[t.behind]}, ${fmtNum(Math.round(t.ms / 100) / 10)} s left`;
+    }
+
+    async function testCommand(args) {
+        const word = (args[0] || '').toLowerCase(), kind = TEST_KINDS.indexOf(word), stop = word === 'stop';
+        if (args.length && !(stop ? args.length === 1 : kind > 0)) fail(TEST_USAGE);
+        const v = {};
+        for (const a of args.slice(1)) {
+            const [, key, value] = a.toLowerCase().match(/^(\w+)=(.+)$/) ?? [];
+            if (!TEST_PARAMS[key] || (key === 'freq' && kind !== 1) || ((key === 'from' || key === 'to') && kind !== 3)) fail(`test ${word}: "${a}"?  ${TEST_USAGE}`);
+            v[key] = parseValue(TEST_PARAMS[key], value, key);
+        }
+        const sub = v.out === 3, out = v.out ?? 0, at = v.at ?? Number(sub), level = v.level ?? (at ? -40 : -20);         // straight to the output: no volume in between
+        if (sub && !at) fail('out=sub: only with at=output');
+        if (kind === 2 && level > TEST_PINK_MAX) fail(`pink: up to ${TEST_PINK_MAX} dB, or its peaks clip`);
+        await refreshed();
+        if (!model.test) fail('this firmware has no test signals (update the firmware)');
+        if (!args.length) { print(testText(model.test)); return print(TEST_USAGE.replace('usage: ', ''), 'cli-dim'); }
+        if (sub && !hasSub()) fail('this firmware has no sub output (USING_SUB_OUT)');
+        const from = kind === 3 ? v.from ?? 20 : v.freq ?? (sub ? 50 : 1000), to = kind === 3 ? v.to ?? 20000 : from, ms = Math.round(1000 * (v.sec ?? [0, 30, 60, 10][kind]));
+        const r = await sendAndWait([buildFrame(CMD.TEST, MODULE.SYSTEM, stop ? [0] : [kind, out, at, 0, ...floatToLE(level), ...floatToLE(from), ...floatToLE(to), ...u32(ms)])]);
+        if (!r.length) fail('no answer from the device');
+        if (r[0].code !== 0) fail(`the device refused that: it needs an input clock${sub ? ', and the sub output has to be on' : ''}`);
+        print(stop ? 'the test signal is off' : `playing: ${testText({ kind, out, behind: at, level, from, to, ms })}`, 'cli-ok');
+    }
+
     const HELP = [
         'get                               list the groups',
         'get <group|path>                  show values        e.g. get comp    get eq1.b3    get sys',
         'set <path> <value>                e.g. set comp.threshold -20',
         'set <group|band> k=v k=v ...      e.g. set eq1.b1 type=hp freq=40 q=0.7 on',
         'set <block>.adv k=v ...           hidden parameters, in no panel    e.g. get bassenh1.adv    set bassenh1.adv.gate -100    set bassenh1.adv factory',
+        'yes                               to the warning that comes before the first change of a constant (help <block> marks them)',
         'enable <module> / disable <module>',
         'save <1-5> / load <1-5>           device presets (changes are not saved until you save)',
         'graph                             show the effect graph, and what its blocks need',
@@ -1298,6 +1396,7 @@ function createCli(io, opts = {}) {
         'wifi on|off      sys defaults      reboot',
         'crash [forget]                    what the device recorded when its firmware crashed',
         'sound                             your own sounds    sound startup|shutdown|connect|disconnect|pairing|source_bt|source_aux load | play | remove    set sys.connect_db -10    set sys.pairing_s 10',
+        'test                              a signal in place of the music    test sine|pink|sweep [freq=] [from=] [to=] [level=] [out=both|left|right|sub] [at=input|output] [sec=]    test stop',
         'set sys.bt_query <AT command>     asks the Bluetooth module for the connected device; set sys.bt_connected <text>: in its answer when there is one',
         'set sys.source bt|aux|mix     what is heard when the graph has an AUX IN; mix = both, only here',
         'set sys.enc_<turn|push_turn|click1|click2|click3|hold|long> <action>     encoder of a device without a display (help sys); set sys.at1 <AT command>: for the actions at1 to at3; sys.bt_vol_up, sys.bt_vol_down: for bt_volume and volume_both; sys.tone_db: level of its tones, -60 = none',
@@ -1351,7 +1450,7 @@ function createCli(io, opts = {}) {
             print('mute_source level: mute when the input stays below mute_db for mute_ms (in master mode "clock" means level too)', 'cli-dim');
             print('wifi off force: needed when you are connected over WiFi yourself', 'cli-dim');
         }
-        if (g.adv) Object.entries(g.adv).forEach(([k, s]) => print(`${name}.adv.${k}   ${describe(s)}${factoryText(s)}`));
+        if (g.adv) Object.entries(g.adv).forEach(([k, s]) => print(`${name}.adv.${k}   ${describe(s)}${factoryText(s)}${s.risk ? '   constant' : ''}`));
     }
 
     function slotArg(args) {
@@ -1363,7 +1462,8 @@ function createCli(io, opts = {}) {
     async function run(line) {
         const args = line.trim().split(/\s+/).filter(Boolean);
         if (!args.length) return;
-        const word = args.shift().toLowerCase();
+        const word = args.shift().toLowerCase(), waits = held;
+        held = null;
         const text = line.trim().match(/^(?:set\s+)?sys[.\s]\s*(bt_query|bt_connected|bt_vol_up|bt_vol_down|at[123])(?:\s*=\s*|\s+)(\S.*)$/i);
 
         switch (word) {
@@ -1384,6 +1484,10 @@ function createCli(io, opts = {}) {
                 return getCommand(args);
             case 'set':
                 return text ? setSysText(text[1].toLowerCase(), text[2]) : setCommand(args);
+            case 'yes':
+                if (!waits || args.length) fail('there is nothing to say yes to');
+                waits.risks.forEach(r => known.add(r));
+                return setCommand(waits.args);
             case 'enable': case 'disable': {
                 if (args.length !== 1) fail(`usage: ${word} <module>`);
                 return setCommand([`${args[0]}.enable`, word === 'enable' ? 'on' : 'off']);
@@ -1441,6 +1545,8 @@ function createCli(io, opts = {}) {
                 return graphCommand(args);
             case 'sound':
                 return soundCommand(args);
+            case 'test':
+                return testCommand(args);
             case 'atcmd':                                       // as it was typed: capitals and spaces count
                 return atCommand(line.trim().slice(word.length).trim());
             default:
@@ -1473,9 +1579,15 @@ function createCli(io, opts = {}) {
         const words = text.split(/\s+/);
         const last = words[words.length - 1].toLowerCase();
         let list;
-        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'graph', 'atcmd', 'sys', 'sound', 'wifi', 'reboot', 'crash', 'log', 'prof', 'help', 'clear'];
+        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'graph', 'atcmd', 'sys', 'sound', 'test', 'wifi', 'reboot', 'crash', 'log', 'prof', 'help', 'clear'];
         else if (words[0].toLowerCase() === 'atcmd') list = [];
         else if (words[0].toLowerCase() === 'sound') list = words.length === 2 ? SOUNDS : words.length === 3 ? ['load', 'play', 'remove'] : [];
+        else if (words[0].toLowerCase() === 'test') {
+            const kind = TEST_KINDS.indexOf((words[1] || '').toLowerCase()), key = last.split('=')[0];
+            if (words.length === 2) list = [...TEST_KINDS.slice(1), 'stop'];
+            else if (kind < 1) list = [];
+            else list = last.includes('=') ? (TEST_PARAMS[key]?.names ?? []).map(n => `${key}=${n}`) : [...[[], ['freq'], [], ['from', 'to']][kind], 'level', 'out', 'at', 'sec'].map(k => `${k}=`);
+        }
         else if (words[0].toLowerCase() === 'graph') {
             const g = draft ? draft.graph : model.graph;
             if (words.length === 2) list = ['connect', 'cut', 'add', 'move', 'remove', 'name', 'apply', 'revert', 'factory'];
@@ -1509,7 +1621,7 @@ function createCli(io, opts = {}) {
 
 return { createCli, tables: { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS,
                               MIX_PARAMS, FILTER_PARAM, hasFilters, NUM_BANDS, NUM_PRESETS, DUMP_FRAMES, flag,
-                              SYS, SYS_PARAMS, SYS_TEXTS, SYS_TEXT_MAX, SOUNDS, soundLevel, RESET_REASONS, OFF_REASONS, crashOf } };
+                              SYS, SYS_PARAMS, SYS_TEXTS, SYS_TEXT_MAX, SOUNDS, soundLevel, TEST_PARAMS, TEST_PINK_MAX, RESET_REASONS, OFF_REASONS, crashOf } };
 })();
 
 export const createCli = cliModule.createCli;

@@ -65,6 +65,7 @@ export const CMD = {
     REPORT_DRC:       0x48, // gainDb(f32) × 4 bands
     REPORT_BASSENH:   0x62, // Bass Enhancer: levelDb(f32) + boostDb(f32)
     REPORT_LOUDNESS:  0x64, // Loudness: momentary, short-term, integrated LUFS (f32) + boostDb(f32)
+    REPORT_LEVELER:   0x72, // Leveler: loudness of the music LUFS(f32) + gainDb(f32)
     REPORT_LIMITER:   0x63, // Limiter: true peak at its input dB(f32) + gainDb(f32)
     GET_MODULE_METER: 0x49, // Request one meter report; data[0]=moduleId
     GET_BATTERY_STATUS: 0x4C, // Request battery status report
@@ -105,6 +106,13 @@ export const CMD = {
     FIRMWARE_GET:    0x6C,     // app -> device: no payload
     FIRMWARE_REPORT: 0x6D,     // device -> app: [data format u16][build u32][version][0][variant]
     // 0x6E, 0x6F: silent before the chip is restarted for a new firmware, used by firmware/quiet.js
+    // Test signals, MODULE.SYSTEM. See audio/test_signal.h. Kind: 0 none, 1 sine, 2 pink noise, 3 sweep
+    TEST:         0x70,        // app -> device: [0] stop | [kind][output][behind the effects][0][level dB f32][from Hz f32][to Hz f32][time ms u32]; ACK 0 = started
+    TEST_REPORT:  0x71,        // device -> app: the same, time = what is left
+    // 0x72: REPORT_LEVELER, see above
+    // Two settings at the same loudness, MODULE.SYSTEM. See audio/compare.h
+    COMPARE:        0x73,      // app -> device: [slot: 0 end, 1 A, 2 B][flags: 1 silence, 2 new settings]; ACK | no payload: report, and a sign of life
+    COMPARE_REPORT: 0x74,      // device -> app: [slot][known: bit 0 A, bit 1 B][0][0][A adds dB f32][B adds dB f32][lowered by dB f32]
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };

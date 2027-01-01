@@ -10,6 +10,7 @@
  *   choice   options [{ value, label, hidden }]; a hidden one is only shown while it is set
  *   switch, text, level, info
  *   sound    slot, sound = its name in the CLI, volume = the number for its level
+ *   test     outs = [[word of the CLI, label]]: where a test signal can come out
  *   backup, restore      of all presets and settings, see backup.js
  *   action   line of the CLI, again = what the button says when it asks again, done = said afterwards
  */
@@ -19,7 +20,7 @@ import { graphCore } from './graph-core.js';
 import { firmwareCore } from './firmware-core.js';
 
 export const sysCore = (() => {
-const { SYS, SYS_PARAMS, SYS_TEXTS, SOUNDS, soundLevel, RESET_REASONS, OFF_REASONS, crashOf } = cliTables;
+const { SYS, SYS_PARAMS, SYS_TEXTS, SOUNDS, soundLevel, TEST_PARAMS, TEST_PINK_MAX, RESET_REASONS, OFF_REASONS, crashOf } = cliTables;
 const TURNS = ['Nothing', 'Volume', 'Bass', 'Mid', 'Treble', 'Sub level', 'Bluetooth volume', 'Both volumes'];                             // ENC_TURNS
 const ACTIONS = ['Nothing', 'Volume, bass, mid, treble', 'Change source', 'Next preset', 'Mute', 'WiFi on or off', 'AT command 1', 'AT command 2', 'AT command 3'];      // ENC_ACTIONS
 const GESTURES = [['enc_turn', 'Turn'], ['enc_push_turn', 'Press and turn'], ['enc_click1', 'One click'], ['enc_click2', 'Two clicks'], ['enc_click3', 'Three clicks'],
@@ -60,7 +61,8 @@ function layout(model) {
         ['Power button', [
             seconds('power_on_ms', 'Hold to switch on', { special: [0, 'at once'] }), seconds('power_off_ms', 'Hold to switch off'),
             number('auto_off_min', 'Off after silence of', 'min', { special: [0, 'never'] })]],
-        ['Battery', [number('batt_cells', 'Cells in series', ''), number('batt_mah', 'Capacity', 'mAh', { step: 50 }), number('batt_shunt', 'Shunt', 'mΩ')]],
+        ['Battery', [number('batt_cells', 'Cells in series', ''), number('batt_mah', 'Capacity', 'mAh', { step: 50 }), number('batt_shunt', 'Shunt', 'mΩ'),
+                     number('batt_limit_v', 'Limiters lower below', 'V per cell', { step: 0.01, special: [3.6, 'never'] }), info('batt_limit', 'Limiters lowered')]],
         ['Sounds', [...[0, 1, 2, 3, 6, 4, 5].filter(slot => model.sounds?.[slot]).map(slot => sound(model.sounds[slot], slot)),
                     model.sounds?.[6] && number('pairing_s', 'Waiting again after', 's', { special: [0, 'once'] })]],
         ['Bluetooth', [info('bt_device', 'Device'), text('bt_query', 'Question to the module'), text('bt_connected', 'Answer of a device')]],
@@ -69,6 +71,7 @@ function layout(model) {
             number('step_volume', 'Step of the volume', 'dB', { step: 0.1 }), number('step_tone', 'Step of the tone', 'dB', { step: 0.1 }), number('step_sub', 'Step of the sub', 'dB', { step: 0.1 }),
             number('tone_db', 'Level of its tones', 'dB', { special: [-60, 'off'] }), ...COMMANDS.map(([name, label]) => text(name, label))]],
         ['Tone controls', [ends('bass', 'Bass'), ends('mid', 'Mid'), ends('treble', 'Treble')]],
+        ['Test signal', [model.test && { kind: 'test', name: 'test', label: 'Signal', outs: [['both', 'Left and right'], ['left', 'Left'], ['right', 'Right'], ...(sub ? [['sub', 'Sub']] : [])] }]],
         ['Device', [
             s[SYS.WIFI_AVAIL] ? flag('wifi', 'WiFi') : false, s[SYS.WIFI_AVAIL] === 2 && info('wifi_problem', 'WiFi did not start'), s[SYS.DUAL_AVAIL] ? flag('dualcore', 'Both cores') : false, flag('guard', 'Output guard'),
             model.firmware && { kind: 'info', name: 'firmware', label: 'Firmware' }, info('master_mode', 'I2S clock from'), info('mute_pin', 'Mute pin'), info('last_reset', 'Last start'), crashOf(model) && { kind: 'info', name: 'crash', label: 'Last crash' }, info('last_off', 'Switched off by'), info('first_clock', 'First clock'),
@@ -90,6 +93,7 @@ const INFO = {
     mute_pin:    { key: SYS.PIN, text: (v) => v < 0 ? 'none' : `GPIO ${v}` },
     last_reset:  { key: SYS.RESET_REASON, text: (v) => RESET_REASONS[v] ?? String(v) },
     last_off:    { key: SYS.LAST_OFF, text: (v) => OFF_REASONS[v] ?? String(v) },
+    batt_limit:  { key: SYS.BATT_LIMIT, text: (v) => `${v} %` },
     first_clock: { key: SYS.FIRST_CLOCK, text: (v) => v < 0 ? 'none yet' : `${(v / 1000).toFixed(1)} s after the start` }
 };
 const crashText = (c) => c ? `${c.task}: ${c.reason}${c.same ? '' : ', other firmware'}` : 'none';
@@ -104,10 +108,32 @@ function level(model, name) {
 
 const soundText = (sound) => sound?.frames ? `${Number((sound.frames / 48000).toFixed(2))} s` : '';
 
+// ── Test signal ──
+
+/** What the page starts with. input, output: the level at each place, since behind the effects there is no volume. */
+const testForm = () => ({ kind: 'sine', out: 'both', at: 'input', freq: 1000, from: 20, to: 20000, input: -20, output: -40 });
+const testPlace = (form) => form.out === 'sub' ? 'output' : form.at;
+/** The highest level that this signal may have. */
+const testMax = (form) => form.kind === 'pink' ? TEST_PINK_MAX : TEST_PARAMS.level.max;
+
+/** What counts for a number that was typed in one of its boxes: freq, from, to, or the level at the place it goes to. */
+function testNumber(form, key, typed) {
+    const v = parseFloat(String(typed).replace(',', '.')), spec = TEST_PARAMS[key === 'level' ? 'level' : 'freq'];
+    if (Number.isNaN(v)) return form;
+    const tidy = Math.max(spec.min, Math.min(key === 'level' ? testMax(form) : spec.max, Math.round(v * 10) / 10));
+    return { ...form, [key === 'level' ? testPlace(form) : key]: tidy };
+}
+
+/** Its line in the CLI. */
+function testLine(form) {
+    const at = testPlace(form), hz = form.kind === 'sine' ? ` freq=${form.freq}` : form.kind === 'sweep' ? ` from=${form.from} to=${form.to}` : '';
+    return `test ${form.kind}${hz} level=${Math.min(form[at], testMax(form))} out=${form.out} at=${at}`;
+}
+
 // ── Numbers ──
 
 const steps = (row) => Math.round(1 / row.step);
-const shown = (row, value) => Number((value / row.per).toFixed(row.step < 1 ? 1 : 0));
+const shown = (row, value) => Number((value / row.per).toFixed(row.step < 0.1 ? 2 : row.step < 1 ? 1 : 0));
 
 /** What the device gets for what was typed, within its limits. undefined: that is no number. */
 function taken(row, typed) {
@@ -120,5 +146,5 @@ function taken(row, typed) {
 /** The word for a value that means something of its own. */
 const note = (row, value) => row.special && value === row.special[0] ? row.special[1] : '';
 
-return { layout, text, level, soundText, shown, taken, note, keyOf, SCALE };
+return { layout, text, level, soundText, shown, taken, note, keyOf, testForm, testPlace, testMax, testNumber, testLine, SCALE };
 })();

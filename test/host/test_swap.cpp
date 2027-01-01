@@ -328,23 +328,23 @@ static void blocks(bool dual) {
         for (uint8_t t : TYPES) insert(g, 0x30 + t, t, MODULE_ID_EQ_DSP_2);
 #ifdef USING_SUB_OUT
         int effects = 0; for (int i = 0; i < g.nNodes; i++) effects += g.node[i].kind < BLOCK_TYPES;
-        for (uint8_t t : TYPES) if (effects < GRAPH_MAX_MODULES) { insert(g, 0x40 + t, t, MODULE_ID_SUB_EQ); effects++; }
+        for (uint8_t t : TYPES) if (effects < GRAPH_MAX_MODULES) { insert(g, 0x50 + t, t, MODULE_ID_SUB_EQ); effects++; }
         full = effects == GRAPH_MAX_MODULES;
 #endif
     });
     if (!all || !full) { check(false, mode, "a graph with every type is accepted", 0); return; }
     use();
     int have = 0;
-    for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) { m->enable(); have++; }
+    for (uint8_t i = 0x30; i < 0x70; i++) if (DspModule* m = p.getModuleById(i)) { m->enable(); have++; }
     calm(); a.run(300);
     int ran = 0;
-    for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) ran += m->loadCyc > 0;
+    for (uint8_t i = 0x30; i < 0x70; i++) if (DspModule* m = p.getModuleById(i)) ran += m->loadCyc > 0;
     Player::clear(); a.run(100);
     check(have >= (int)sizeof(TYPES) && ran == have && Player::step(0) > 0.2 * normal && Player::step(0) < 20 * normal && !p.getNanResets(), mode, "all types on every path: blocks that ran", ran);
     if (dual) { a.s->waitIdle(); a.s->flush(); }
     p.init(48000, 2);
     int rate = 0;
-    for (uint8_t i = 0x30; i < 0x50; i++) if (DspModule* m = p.getModuleById(i)) rate += m->_sampleRate == 48000;
+    for (uint8_t i = 0x30; i < 0x70; i++) if (DspModule* m = p.getModuleById(i)) rate += m->_sampleRate == 48000;
     a.run(50);
     check(rate >= (int)sizeof(TYPES) && rate == have && !p.graphBusy(), mode, "a new sample rate reaches the added blocks", rate);
     if (dual) { a.s->waitIdle(); a.s->flush(); }

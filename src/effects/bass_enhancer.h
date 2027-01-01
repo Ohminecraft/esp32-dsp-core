@@ -82,11 +82,9 @@ private:
     static constexpr int   CHUNK       = 16;        // frames between two values of level and gains, straight lines between them
     static constexpr int   LATE_MAX    = 480;       // frames: 5 ms at 96 kHz
     static constexpr float HARM_GAIN   = 43.0f;     // the square as loud as the bass at the corners
-    static constexpr float FLOOR       = 0.125f;    // of HP2, far below its corner
     static constexpr float FALL        = 1.035f;    // of n in a second, x lower corner x (level x n² - 1)
     static constexpr float RISE        = 236.0f;    // of n in a second, / lower corner
-    static constexpr float KNEE        = 1930.0f;   // / lower corner: from this n on (-54 dBFS at 87 Hz) both in proportion to n
-    static constexpr float AVERAGE_MS = 500.0f, RAISE_MS = 21.0f, CHANGE_MS = 10.0f, METER_MS = 150.0f;
+    static constexpr float METER_MS    = 150.0f;
 
     void design();
     void targets();
@@ -101,6 +99,9 @@ private:
     float   _harmDb = 0.0f;
     float   _risePercent = 100.0f, _fallPercent = 100.0f;   // speed of the levelling
     float   _guardMs = 40.0f, _ceilingDb = 0.0f;    // the guard: release, and the level that raising never takes the sum above
+    float   _averageMs = 500.0f, _raiseMs = 21.0f, _changeMs = 10.0f;       // average for the gate, way of the raise, of the gains after a change
+    float   _knee  = 1930.0f;                       // / lower corner: from this n on (-54 dBFS at 87 Hz) FALL and RISE in proportion to n
+    float   _floor = 0.125f;                        // of HP2, far below its corner
 
     // Filters. Those of 1st order are written out in process(): coefficients here, states below
     Biquad _split, _directHp, _raisedHp;
@@ -117,7 +118,7 @@ private:
     float _toBass = 1.0f, _toHigh = 1.0f, _toNote = 0.0f, _toEven = HARM_GAIN;
     float _bass = 1.0f,   _high = 1.0f,   _note = 0.0f,   _even = HARM_GAIN;    // note, even: of the bass itself and of its square
     float _ceiling = HEADROOM_CEIL, _silence = 0.0f, _maxN = 1.0f;              // _maxN: a level below _silence counts as that
-    float _maxRaise = 0.0f, _reach = 0.0f, _perKnee = 0.0f, _riseStep = 0.0f, _fallStep = 0.0f;       // _perKnee: 1 / the n of KNEE
+    float _maxRaise = 0.0f, _reach = 0.0f, _perKnee = 0.0f, _riseStep = 0.0f, _fallStep = 0.0f;       // _perKnee: 1 / the n of _knee
     float _shareRe = 0.0f, _shareIm = 0.0f;         // raised against direct way in the middle between the corners, without the gain
     float _raise = 0.0f;
     float _awake = 0.0f, _average = 0.0f;           // 0..1, and what decides it

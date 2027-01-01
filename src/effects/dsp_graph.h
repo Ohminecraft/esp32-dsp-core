@@ -57,6 +57,8 @@ enum BlockType : uint8_t {
     BLOCK_DELAY,
     BLOCK_CROSSOVER,
     BLOCK_LOUDNESS,
+    BLOCK_LEVELER,
+    BLOCK_STEREO_WIDTH,
     BLOCK_TYPES                        // one past the last
 };
 
@@ -239,6 +241,8 @@ const GraphNode* graphFindNode(const DspGraph& g, uint8_t id);
 #define GRAPH_INPUT_MAIN 1
 #define GRAPH_INPUT_AUX  2
 uint8_t graphInputs(const DspGraph& g);
+/** Does what block `from` makes reach the input of block `to`? The same about an input that is off. */
+bool graphFeeds(const DspGraph& g, uint8_t from, uint8_t to);
 
 /** Limit a wanted core split to one that is allowed: k main modules (at least 2) and j sub modules on core 0. */
 void graphClampCut(const GraphProgram& p, size_t& k, size_t& j);

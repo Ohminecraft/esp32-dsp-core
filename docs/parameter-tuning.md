@@ -256,6 +256,7 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 | Ceiling | `ceiling` | -24 to 0 dBTP | -1 |
 | Release | `release` | 10 to 2000 ms | 100 |
 | Lookahead | `lookahead` | 0.5 to 5 ms | 2 |
+| Low battery cut | `battery` | 0 to 24 dB | 0 |
 
 - It measures the true peak: the music between two samples can be louder than the samples, up to 3 dB with high tones. The samples never get above the ceiling. The peaks between them are read up to 0.4 dB too low at 15 kHz, and more above that, which is why the ceiling is -1 dB from the factory.
 - Below the ceiling the sound is not changed at all, only later: by the lookahead and about 0.1 ms.
@@ -265,6 +266,7 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - Changing the lookahead, or switching the block on, interrupts the sound for a few ms.
 - With a limiter only on the sub path, the sub comes later than the speakers by its lookahead. With one of the same lookahead on both, they are in time.
 - It protects the DAC and the amplifier input from clipping. It does not know the speaker: for one that must get less, lower the ceiling.
+- Low battery cut, only with a battery monitor: as the battery runs down, the ceiling goes down by up to so many dB, so that loud peaks no longer pull the voltage of a weak battery down. It begins at `sys.batt_limit_v` (3.8 V per cell from the factory) and is complete at 3.6 V. The voltage counts as an average over 10 s, the ceiling follows within seconds and comes back more slowly. `sys.batt_limit` shows how far it is now, 100 % = all of it.
 
 ### Crossover
 
@@ -316,6 +318,37 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 - When the music gets louder, the boost goes within a second; when it gets quieter it comes back over several seconds. In a pause it stays.
 - Meter: Momentary is the last 0.4 s, Short-term the last 3 s, Integrated everything since the block was switched on, without pauses and very quiet parts (ITU-R BS.1770). To start again, switch the block off and on. It measures what comes in, without the boost.
 
+### Leveler
+
+`leveler1`, only as an added block. Brings quiet and loud songs to the same loudness. It measures how loud the music is over a long time (ITU-R BS.1770) and changes the gain slowly, so that the loud and quiet parts of one song stay as they are.
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Target | `target` | -40 to -8 LUFS | -16 |
+| Max boost | `max_boost` | 0 to 20 dB | 6 |
+| Max cut | `max_cut` | 0 to 24 dB | 12 |
+| Response time | `time` | 1 to 60 s | 15 |
+
+- The volume of the device (MM Gain) does not count: turning it down is not made up for. The volume of a phone that changes the music itself does count.
+- A pause of 2 s or more counts as the end of a song. What was measured before is forgotten, and the gain is raised only after 3 s of the next song are known. If that is much louder, the gain goes down at once.
+- In a pause the gain stands still, so noise is not raised. It is never raised so far that the peaks go above full scale.
+- Put it in front of Compander, DRC and Loudness: their thresholds then fit every song.
+- A shorter response time also levels the parts of a song, which takes dynamics away.
+- The meters show the loudness of the last 3 s without the gain, and the gain.
+
+### Stereo Width
+
+`width1`, only as an added block. Makes the stereo picture narrower or wider and, if wanted, the bass mono.
+
+| Panel | CLI | Range | Factory |
+|---|---|---|---|
+| Width | `width` | 0 to 200 % | 100 |
+| Mono bass | `mono_bass` | off, 20 to 500 Hz | off |
+
+- Width is the level of the difference between the channels: 0 % is mono, 100 % leaves it as it is, 200 % doubles it. What both channels have in common never changes, so the music stays the same on a mono speaker.
+- Mono bass takes the difference away below the frequency, 12 dB per octave. Two speakers then play the bass together instead of against each other. 80 to 150 Hz is usual. In the CLI 0 is off.
+- Above 100 % peaks can get higher. Lower Pre Gain, or put a Limiter at the end.
+
 ### Hidden parameters
 
 Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<name>`; the panels do not show them. They belong to the block like all the others: presets and exported files keep them.
@@ -323,13 +356,17 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 - `help bassenh1` lists them with range and factory value, `get bassenh1.adv` shows all of them, and `get bassenh1` those that are not at the factory value.
 - `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
 - `set bassenh1.adv factory` puts all of a block back, `set bassenh1.adv.gate factory` a single one.
-- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, DRC, DC Blocker, Limiter, Crossover, Delay, Gain and Mixer have none.
+- With the factory values every effect sounds as it always did. EQ, Left/Right EQ, DC Blocker, Limiter, Delay, Gain and Mixer have none.
+- Some of them, marked with ⚠ in the table, are constants of the algorithm. Another value can make an effect worse than it was, or wrong. Before the first change the CLI says what can happen and waits: `yes` makes the change, any other line drops it. Each of them asks once until the app is started again, and putting one back to `factory` never asks.
 
 | Block | `adv.` | Range | Factory | What it does |
 |---|---|---|---|---|
 | Compander | `max_gain` | 0 to 36 dB | 36 | the curve never raises by more than this. The make-up gain comes on top |
 | | `max_cut` | 0 to 96 dB | 96 | the curve never takes away more than this, for example 20 for a gate that does not close completely |
 | | `glide` | 1 to 1000 ms | 20 | how long the gain takes to follow when a parameter is changed while music plays |
+| | `measure` | `classic`, `exact` | `classic` | how the level is measured, see below |
+| | ⚠ `hold` | 1 to 200 ms | 25 | with `exact`: how long a peak is held before it falls. Shorter than half a wave of the bass, the gain follows the wave itself and distorts it |
+| DRC | `measure`, ⚠ `hold` | as for the Compander | `classic`, 25 | |
 | Exciter | `bass_freq` | 50 to 300 Hz | 250 | what is below is not touched by Dry |
 | | `drive` | 10 to 400 % | 90 | how hard the treble goes into the clipper: more is louder and has more harmonics |
 | Dynamic Bass | `quiet_ratio` | 0 to 200 % | 90 | extra bass below the boost threshold, as a part of the gain boost |
@@ -340,6 +377,7 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 | | `rms` | 1 to 500 ms | 20 | time over which the level of the bass is measured |
 | | `guard_release` | 1 to 2000 ms | 40 | how fast the boost comes back after it had to give way at the ceiling |
 | | `ceiling` | -24 to 0 dBFS | 0 | the boost gives way so that the sum stays below this level. Sound that is louder by itself is not limited |
+| | ⚠ `zone_gap` | 0.1 to 12 dB | 0.5 | smallest distance between the three thresholds. Closer ones are moved apart by it |
 | Dynamic EQ | `rms` | 1 to 500 ms | 20 | time over which the level is measured |
 | ISF | `hysteresis` | 0 to 12 dB | 3 | the level must be this much below a threshold before the preset under it is used again |
 | Bass Enhancer | `gate` | -120 to -40 dBFS | -90 | bass that is on average below this is not raised |
@@ -348,8 +386,28 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 | | `harm_gain` | -24 to 12 dB | 0 | level of the 2nd harmonic |
 | | `rise`, `fall` | 10 to 1000 % | 100 | how fast the levelling for the harmonics follows when the bass gets quieter (`rise`) or louder (`fall`) |
 | | `guard_release`, `ceiling` | as for Dynamic Bass | 40, 0 | |
+| | ⚠ `average` | 10 to 10000 ms | 500 | over which time the bass is averaged for `gate` |
+| | ⚠ `raise_time` | 1 to 1000 ms | 21 | how fast the raise follows the level |
+| | ⚠ `change` | 1 to 1000 ms | 10 | how long a change of a parameter takes |
+| | ⚠ `knee` | 100 to 20000 | 1930 | level from which on the levelling for the harmonics works faster |
+| | ⚠ `floor` | 0 to 0.5 | 0.125 | so much of the bass below the high-pass corner is still raised |
+| Crossover | ⚠ `lr4_q` | 0.3 to 4 | 0.70711 | Q of both filters of a side with 24 dB. With another value the two sides no longer add up to what went in |
+| | ⚠ `lr8_q1`, ⚠ `lr8_q2` | 0.3 to 4 | 0.5412, 1.30656 | the same for 48 dB |
 | Loudness | `average` | 200 to 20000 ms | 2000 | over which time the level for the boost is averaged |
 | | `gate` | -90 to -40 LUFS | -70 | what is quieter counts as a pause: the boost stays as it is |
+| | ⚠ `low_hz`, ⚠ `mid_hz` | 10 to 100, 50 to 1000 Hz | 27.5, 133.5 | corners of the two shelves that raise the bass |
+| | ⚠ `treble_hz`, ⚠ `treble_q` | 2000 to 16000 Hz, 0.3 to 4 | 8988, 0.745 | the filter that raises the treble |
+| | ⚠ `low_gain`, ⚠ `mid_gain`, ⚠ `treble_gain` | 0 to 200 % | 100 | so much of what ISO 226 asks for each of them |
+| | ⚠ `per_phon` | 0.1 to 2 dB | 0.524 | boost at 20 Hz for each phon below the reference level |
+| | ⚠ `offset` | -12 to 12 dB | -0.648 | what is added to the measured loudness, as BS.1770 says |
+| Leveler | `gate` | -80 to -20 LUFS | -50 | what is quieter counts as a pause |
+| | `gap` | 0.5 to 20 s | 2 | a pause of this length is the end of a song |
+| | `jump` | 0 to 20 dB | 4 | music that is louder than the average by more than this brings the gain down at once |
+| | `rise`, `fall` | 0.1 to 60, 0.1 to 100 dB/s | 3, 12 | how fast the gain goes at most |
+| | `peak_fall` | 0.1 to 60 dB/s | 0.5 | how fast the highest peak is forgotten, which keeps the boost below full scale |
+| Stereo Width | ⚠ `mono_q` | 0.3 to 2 | 0.70711 | Q of the filter of Mono bass |
+
+**`measure`.** `classic` is how these effects always measured. With `peak` it reads a steady tone up to 5 dB too low, depending on attack, release and the frequency, and with `rms` it takes the average of the samples, not their power. `exact` reads the top of the wave and the true RMS value, whatever the times are, and the gain changes more evenly. It needs more CPU. Since it reads higher, an effect with the same threshold does more: set the threshold again after changing it. Example: `set comp.adv.measure exact`.
 
 A higher `gate` helps when the noise of a source is raised in pauses. High values of `max_raise`, `quiet_max` and `drive` can overload small speakers: change them in small steps, at low volume.
 
@@ -463,7 +521,7 @@ Chỉ có dạng khối thêm vào (`dcblock1`). Bỏ thành phần DC, là ph�
 
 Chỉ có dạng khối thêm vào (`limiter1`). Tín hiệu ra không bao giờ vượt Ceiling, dù mức vào tăng đột ngột đến đâu. Đây là hiệu ứng duy nhất được phép đứng giữa Post Gain và OUT, hoặc giữa Sub Gain và OUT SUB. Đặt ở đó thì nó chặn được mọi thứ phía trước.
 
-- Ceiling (`ceiling`): -24 đến 0 dBTP, xuất xưởng -1. Release (`release`): 10 đến 2000 ms, xuất xưởng 100. Lookahead (`lookahead`): 0.5 đến 5 ms, xuất xưởng 2.
+- Ceiling (`ceiling`): -24 đến 0 dBTP, xuất xưởng -1. Release (`release`): 10 đến 2000 ms, xuất xưởng 100. Lookahead (`lookahead`): 0.5 đến 5 ms, xuất xưởng 2. Low battery cut (`battery`): 0 đến 24 dB, xuất xưởng 0.
 - Khối đo true peak: tín hiệu giữa hai mẫu có thể lớn hơn chính các mẫu, tới 3 dB ở tần số cao. Các mẫu không bao giờ vượt Ceiling. Đỉnh giữa hai mẫu có thể bị đọc thấp hơn tối đa 0.4 dB ở 15 kHz, cao hơn nữa thì sai nhiều hơn, vì vậy giá trị xuất xưởng là -1 dB.
 - Dưới Ceiling thì âm thanh giữ nguyên hoàn toàn, chỉ trễ thêm bằng Lookahead cộng khoảng 0.1 ms.
 - Hai kênh luôn giảm như nhau nên hình ảnh stereo không lệch.
@@ -472,6 +530,7 @@ Chỉ có dạng khối thêm vào (`limiter1`). Tín hiệu ra không bao giờ
 - Đổi Lookahead hoặc bật khối làm tiếng ngắt vài ms.
 - Nếu chỉ đường sub có Limiter thì sub trễ hơn loa chính đúng bằng Lookahead. Đặt cùng Lookahead cho cả hai đường thì chúng khớp nhau.
 - Khối bảo vệ DAC và ngõ vào ampli khỏi bị cắt đỉnh. Nó không biết loa chịu được bao nhiêu: loa yếu hơn thì hạ Ceiling.
+- Low battery cut chỉ có khi thiết bị gắn mạch đo pin: pin càng yếu thì Ceiling càng hạ, tối đa bấy nhiêu dB, để những đỉnh lớn không kéo sụt điện áp của pin yếu. Bắt đầu hạ từ `sys.batt_limit_v` (xuất xưởng 3.8 V mỗi cell) và hạ hết mức ở 3.6 V. Điện áp được lấy trung bình 10 giây, Ceiling hạ trong vài giây và trở lại chậm hơn. `sys.batt_limit` cho biết đang hạ đến đâu, 100 % là hạ hết mức.
 
 ### [Crossover](#crossover)
 
@@ -507,6 +566,26 @@ Chỉ có dạng khối thêm vào (`loudness1`). Khi nghe nhỏ, tai mất bass
 - Nhạc to lên thì phần bù rút trong khoảng một giây, nhạc nhỏ đi thì phần bù trở lại trong vài giây. Lúc nghỉ giữa bài nó đứng yên.
 - Đồng hồ: Momentary là 0.4 s gần nhất, Short-term là 3 s gần nhất, Integrated tính từ lúc bật khối, bỏ qua khoảng nghỉ và đoạn rất nhỏ (ITU-R BS.1770). Muốn đo lại từ đầu thì tắt rồi bật khối. Nó đo tín hiệu vào, chưa tính phần bù.
 
+### [Leveler](#leveler)
+
+Chỉ có dạng khối thêm vào (`leveler1`). Đưa bài nhỏ và bài to về cùng một độ to. Khối đo độ to trong thời gian dài (ITU-R BS.1770) rồi đổi gain từ từ, nên đoạn to và đoạn nhỏ trong cùng một bài vẫn giữ nguyên tương quan.
+
+- Target (`target`): -40 đến -8 LUFS, xuất xưởng -16. Max boost (`max_boost`): 0 đến 20 dB, xuất xưởng 6. Max cut (`max_cut`): 0 đến 24 dB, xuất xưởng 12. Response time (`time`): 1 đến 60 giây, xuất xưởng 15.
+- Âm lượng của thiết bị (MM Gain) không tính vào phép đo: vặn nhỏ thì khối không kéo to trở lại. Âm lượng của điện thoại nếu làm đổi chính tín hiệu nhạc thì có tính.
+- Nghỉ từ 2 giây trở lên được coi là hết bài. Số đo cũ bị bỏ, và gain chỉ được tăng khi đã nghe 3 giây của bài mới. Bài mới to hơn hẳn thì gain hạ ngay.
+- Lúc nghỉ gain đứng yên nên tiếng ồn không bị kéo to. Gain không bao giờ tăng đến mức đỉnh nhạc vượt full scale.
+- Nên đặt trước Compander, DRC và Loudness: khi đó ngưỡng của chúng hợp với mọi bài.
+- Response time ngắn thì các đoạn trong một bài cũng bị san bằng, nhạc mất độ động.
+- Đồng hồ cho biết độ to của 3 giây gần nhất khi chưa tính gain, và gain đang dùng.
+
+### [Stereo Width](#stereo-width)
+
+Chỉ có dạng khối thêm vào (`width1`). Làm hình ảnh stereo hẹp lại hoặc rộng ra, và có thể cho phần bass thành mono.
+
+- Width (`width`): 0 đến 200 %, xuất xưởng 100. Đây là độ lớn của phần khác nhau giữa hai kênh: 0 % là mono, 100 % giữ nguyên, 200 % gấp đôi. Phần giống nhau ở hai kênh không bao giờ đổi, nên nghe qua loa mono vẫn như cũ.
+- Mono bass (`mono_bass`): tắt, hoặc 20 đến 500 Hz, xuất xưởng tắt (trong CLI là 0). Dưới tần số này phần khác nhau bị bỏ đi, 12 dB/octave, để hai loa cùng đẩy bass thay vì chống nhau. Thường dùng 80 đến 150 Hz.
+- Trên 100 % thì đỉnh có thể cao hơn. Hạ Pre Gain, hoặc đặt Limiter ở cuối.
+
 ### [Thông số ẩn](#hidden-parameters)
 
 Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh được bằng CLI với tên `<khối>.adv.<tên>`, bảng chỉnh không hiện. Preset và file Export vẫn lưu chúng như mọi thông số khác. Phạm vi và giá trị xuất xưởng ở bảng phần tiếng Anh, hoặc gõ `help bassenh1`.
@@ -514,12 +593,18 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 - `get bassenh1.adv` xem tất cả, `get bassenh1` chỉ hiện những thông số ẩn đã khác giá trị xuất xưởng.
 - `set bassenh1.adv.gate -100`, `set dynbass.adv rms=50 ceiling=-6`.
 - `set bassenh1.adv factory` trả cả khối về giá trị xuất xưởng, `set bassenh1.adv.gate factory` trả một thông số.
-- Ở giá trị xuất xưởng, hiệu ứng nghe y như trước. EQ, Left/Right EQ, DRC, DC Blocker, Limiter, Crossover, Delay, Gain và Mixer không có thông số ẩn.
+- Ở giá trị xuất xưởng, hiệu ứng nghe y như trước. EQ, Left/Right EQ, DC Blocker, Limiter, Delay, Gain và Mixer không có thông số ẩn.
+- Những thông số có dấu ⚠ là hằng số của thuật toán. Đặt giá trị khác có thể làm hiệu ứng tệ hơn hoặc sai hẳn. Trước lần chỉnh đầu tiên CLI nói rõ điều gì có thể xảy ra rồi chờ: gõ `yes` thì mới đổi, gõ dòng khác thì bỏ. Mỗi thông số chỉ hỏi một lần cho đến khi mở lại app, và trả về `factory` thì không hỏi.
 
 **Compander**
 
 - `max_gain`, `max_cut`: đường cong không tăng quá, không giảm quá bấy nhiêu dB. Ví dụ `max_cut` 20 cho noise gate không đóng hẳn. Make-up gain cộng thêm bên ngoài.
 - `glide`: gain mất bao lâu để theo kịp khi đổi thông số lúc đang phát.
+
+**Compander và DRC**
+
+- `measure`: cách đo mức. `classic` là cách đo từ trước đến nay: với `peak` nó đọc một âm đều thấp hơn thực tế tới 5 dB, tuỳ attack, release và tần số; với `rms` nó lấy trung bình biên độ chứ không phải công suất. `exact` đọc đúng đỉnh sóng và đúng giá trị RMS, dù các thời gian đặt bao nhiêu, và gain thay đổi đều hơn. Cách này tốn CPU hơn. Vì nó đọc cao hơn nên cùng một ngưỡng thì hiệu ứng làm việc nhiều hơn: đổi xong nên chỉnh lại ngưỡng. Ví dụ `set comp.adv.measure exact`.
+- ⚠ `hold`: với `exact`, đỉnh được giữ bao lâu trước khi giảm. Ngắn hơn nửa chu kỳ của nốt bass thì gain chạy theo chính dạng sóng và làm méo bass.
 
 **Exciter**
 
@@ -534,6 +619,7 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 - `slope`: độ dốc ở đầu trên của phần nâng, 1 là dốc nhất.
 - `rms`: thời gian đo mức bass.
 - `ceiling`: phần nâng tự nhường để tổng không vượt mức này. Tiếng gốc vốn đã to hơn thì không bị giới hạn. `guard_release`: sau khi nhường, phần nâng trở lại nhanh hay chậm.
+- ⚠ `zone_gap`: khoảng cách nhỏ nhất giữa ba ngưỡng, đặt gần hơn thì bị tách ra bấy nhiêu.
 
 **Dynamic EQ**
 
@@ -551,10 +637,26 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 - `harm_gain`: độ to của hài bậc 2.
 - `rise`, `fall`: hài âm theo kịp nhanh hay chậm khi bass nhỏ đi (`rise`) hoặc to lên (`fall`).
 - `ceiling`, `guard_release`: như của Dynamic Bass.
+- ⚠ `average`: mức bass so với `gate` được lấy trung bình trong bao lâu. ⚠ `raise_time`: phần nâng chạy theo mức nhanh hay chậm. ⚠ `change`: một thay đổi thông số diễn ra trong bao lâu. ⚠ `knee`: từ mức nào thì bộ san mức cho hài âm chạy nhanh hơn. ⚠ `floor`: phần bass dưới High-pass corner vẫn còn được nâng.
+
+**Crossover**
+
+- ⚠ `lr4_q`, `lr8_q1`, `lr8_q2`: Q của các filter ở độ dốc 24 và 48 dB. Đổi đi thì hai phía không còn cộng lại đúng bằng tín hiệu ban đầu.
 
 **Loudness**
 
 - `average`: mức dùng để bù được lấy trung bình trong bao lâu.
 - `gate`: nhỏ hơn mức này thì coi là khoảng nghỉ, phần bù giữ nguyên.
+- ⚠ `low_hz`, `mid_hz`, `treble_hz`, `treble_q`: vị trí ba filter dùng để bù. ⚠ `low_gain`, `mid_gain`, `treble_gain`: mỗi filter bù bao nhiêu phần trăm so với ISO 226. ⚠ `per_phon`: bù bao nhiêu dB ở 20 Hz cho mỗi phon. ⚠ `offset`: số cộng thêm vào độ to đo được, theo BS.1770.
+
+**Leveler**
+
+- `gate`: nhỏ hơn mức này thì coi là khoảng nghỉ. `gap`: nghỉ bao lâu thì coi là hết bài.
+- `jump`: nhạc to hơn mức trung bình quá bấy nhiêu dB thì gain hạ ngay.
+- `rise`, `fall`: gain được tăng và giảm nhanh nhất bao nhiêu dB mỗi giây. `peak_fall`: đỉnh cao nhất được quên đi nhanh hay chậm, đỉnh này giữ cho phần nâng không vượt full scale.
+
+**Stereo Width**
+
+- ⚠ `mono_q`: Q của filter dùng cho Mono bass.
 
 `max_raise`, `quiet_max` và `drive` đặt cao có thể làm loa nhỏ quá tải: tăng từng chút một, ở âm lượng nhỏ.

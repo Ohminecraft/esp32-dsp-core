@@ -38,17 +38,25 @@ void Crossover::set(int32_t& value, int32_t to) {
     }
 }
 
+void Crossover::changeQ() {
+    const ParametricEQ& eq = _eq[_change ? _used ^ 1 : _used];
+    bool same = true;
+    for (int i = 0; i < 4; i++) same = same && (bandQ(i) == 0.0f || eq.getBandParams(i).Q == wire(bandQ(i)));
+    if (same) return;
+    design(_eq[_plays ? _used ^ 1 : _used]);
+    _change = _plays;
+}
+
 void Crossover::design(ParametricEQ& eq) {
-    static const float Q[2][4] = { { 0.70711f, 0.70711f, 0.0f, 0.0f }, { 0.54120f, 1.30656f, 0.54120f, 1.30656f } };
     for (uint8_t i = 0; i < 4; i++) {
         EQFilterParams b = eq.getBandParams(i);
-        const bool on = Q[_slope][i] > 0.0f;
+        const bool on = bandQ(i) > 0.0f;
         if (!on && !b.enabled) continue;
         b.enabled = on;
         b.type    = _type ? EQ_FILTER_TYPE_HIGH_PASS : EQ_FILTER_TYPE_LOW_PASS;
         b.f0      = (uint16_t)_freq;
         b.gain    = 0;
-        if (on) b.Q = (int16_t)(Q[_slope][i] * 1024.0f + 0.5f);
+        if (on) b.Q = wire(bandQ(i));
         eq.setBand(i, b);
     }
 }

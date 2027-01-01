@@ -95,7 +95,7 @@ o = await run('graph remove eq4', 'graph remove eq3', 'graph apply', 'get'); che
 // Every parameter that the help shows, on every type of block: the value read back is the one that was set
 const value = (spec) => {
     if (spec === 'on|off') return 'on';
-    if (spec.includes('|') && !spec.startsWith('auto')) return spec.split('|').includes('3band') ? '3band' : spec.split('|')[1];
+    if (spec.includes('|') && !spec.startsWith('auto')) return spec.split('|').includes('3band') ? '3band' : spec.split(/[| ]/)[1];
     const [, a, b] = spec.match(/(-?[\d.]+)\.\.(-?[\d.]+)/);
     return String(Math.round((Number(a) + Number(b)) / 2));
 };
@@ -107,13 +107,14 @@ async function everyParameter(name, title) {
     const all = (await run(`help ${name}`)).flatMap(paths);
     const bad = [];
     for (const [path, v] of all) {
-        const r = await run(`set ${path} ${v}`);
+        let r = await run(`set ${path} ${v}`);
+        if (has(r, 'warning: ')) r = await run('yes');              // a constant of the algorithm
         if (!r.some(l => l.startsWith(`ok  ${path} = `))) bad.push(`${path} ${v}: ${r.join(' / ')}`);
     }
     check(all.length >= 2 && !bad.length, `${title}: ${all.length} parameters`, bad);
 }
 await run('graph factory');
-const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1', dcblock: 'dcblock1', limiter: 'limiter1', delay: 'delay1', xover: 'xover1', loudness: 'loudness1' };
+const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1', dcblock: 'dcblock1', limiter: 'limiter1', delay: 'delay1', xover: 'xover1', loudness: 'loudness1', leveler: 'leveler1', width: 'width1' };
 o = await run(...Object.keys(TYPES).map(t => `graph add ${t} before drc`), 'graph apply');
 check(has(o, 'ok', 'lreq > ' + Object.values(TYPES).join(' > ') + ' > drc'), 'one of every type', o);
 for (const [t, name] of Object.entries(TYPES)) await everyParameter(name, `new ${t}`);
@@ -141,13 +142,15 @@ check(cli.complete('get comp.k2.').join() === 'comp.k2.enabled,comp.k2.level,com
 
 // Hidden parameters
 {
-    const ADV = { comp2: 3, exciter2: 2, dynbass2: 8, dyneq2: 1, isf3: 1, bassenh1: 8, loudness1: 2 }, wrong = [];
+    const ADV = { comp2: [4, 1], drc2: [1, 1], exciter2: [2, 0], dynbass2: [8, 1], dyneq2: [1, 0], isf3: [1, 0], bassenh1: [8, 5], loudness1: [2, 9], xover1: [0, 3], leveler1: [6, 0], width1: [0, 1] }, wrong = [];     // usual ones, and constants of the algorithm
     await run('graph factory'); await run(...Object.keys(ADV).map(name => `graph add ${name} before drc`), 'graph apply');            // new blocks
-    for (const [name, n] of Object.entries(ADV)) {
-        const list = (await run(`help ${name}`)).map(l => l.match(/^(\S+\.adv\.\S+) {3}(-?[\d.]+)\.\.(-?[\d.]+)( .+)? {3}\(factory (.+)\)$/)).filter(Boolean);
+    for (const [name, [usual, constant]] of Object.entries(ADV)) {
+        const n = usual + constant, END = '( .+)? {3}\\(factory (.+)\\)( {3}constant)?$';
+        const list = (await run(`help ${name}`)).map(l => l.match(new RegExp('^(\\S+\\.adv\\.\\S+) {3}(-?[\\d.]+)\\.\\.(-?[\\d.]+)' + END)) ?? l.match(new RegExp('^(\\S+\\.adv\\.\\S+) {3}(\\w+)\\|(\\w+)' + END))).filter(Boolean);
+        if (list.filter(l => l[6]).length !== constant) wrong.push(`${name}: constants`);
         o = await run(`get ${name}.adv`);
         if (list.length !== n || o.length !== n || !list.every(([, path, , , , usual]) => o.includes(`${path} = ${usual}`))) wrong.push(name, ...o);
-        for (const [, path, min, max] of list) for (const v of [min, max]) { o = await run(`set ${path} ${v}`); if (o.length !== 1 || !o[0].startsWith(`ok  ${path} = ${v}`)) wrong.push(...o); }
+        for (const [, path, min, max] of list) for (const v of [min, max]) { o = await run(`set ${path} ${v}`); if (has(o, 'warning: ')) o = await run('yes'); if (o.length !== 1 || !o[0].startsWith(`ok  ${path} = ${v}`)) wrong.push(...o); }
         o = await run(`set ${name}.adv factory`, `get ${name}`); if (o.filter(l => l.startsWith(`ok  ${name}.adv.`)).length !== n || o.filter(l => l.includes('.adv.')).length !== n) wrong.push(...o);
     }
     check(!wrong.length, 'hidden: every one has the range and the factory value that the device has, and goes back to it', wrong);
@@ -156,11 +159,34 @@ o = await run('set bassenh1.adv gate=-100 ceiling=-6', 'set dyneq2.adv.rms 100',
 check(has(o, 'ok  bassenh1.adv.gate = -100 dBFS', 'ok  dyneq2.adv.rms = 100 ms', 'ok  sub.dynbass.adv.punch = 50 %', 'dyneq2.adv.rms = 100 ms   (factory 20 ms)') && o.includes('bassenh1.adv.gate = -100 dBFS   (factory -90 dBFS)')
       && o.filter(l => l.startsWith('bassenh1.adv.')).length === 3, 'hidden: set and shown; with the block only those that are not the factory value', o);
 o = await run('set bassenh1.adv.gate factory', 'set bassenh1.adv.ceiling=factory', 'set dyneq2.adv factory', 'set sub.dynbass.adv factory', 'get bassenh1.adv.gate'); check(has(o, 'ok  bassenh1.adv.gate = -90 dBFS', 'ok  bassenh1.adv.ceiling = 0 dBFS', 'ok  dyneq2.adv.rms = 20 ms') && o.at(-1) === 'bassenh1.adv.gate = -90 dBFS', 'hidden: one alone goes back, too', o);
-o = await run('set dynbass.adv.foo 1', 'set dynbass.adv 5', 'set eq2.adv factory', 'set drc.adv.rms 3', 'get drc.adv', 'get isf1.adv.rms', 'get eq2.adv', 'set comp.adv.max_cut 97', 'get dynbass.adv.constructor', 'set dynbass.adv.rms.x 3', 'get dynbass.adv.rms.x', 'set dynbass.adv.rms 0', 'set dynbass.rms 3', 'set mix1.adv factory', 'set comp.threshold factory', 'set dynbass.adv on');
-check(o.length === 16 && o.every(l => /unknown (parameter|group)|is outside|is not a number|^eq2\.adv: band must be/.test(l)), 'hidden: wrong lines are refused', o);
+o = await run('set dynbass.adv.foo 1', 'set dynbass.adv 5', 'set eq2.adv factory', 'set drc.adv.rms 3', 'get lreq.adv.rms', 'get isf1.adv.rms', 'get eq2.adv', 'set comp.adv.max_cut 97', 'get dynbass.adv.constructor', 'set dynbass.adv.rms.x 3', 'get dynbass.adv.rms.x', 'set dynbass.adv.rms 0', 'set dynbass.rms 3', 'set mix1.adv factory', 'set comp.threshold factory', 'set dynbass.adv on');
+check(o.length === 16 && o.every(l => /unknown (parameter|group)|is outside|is not a number|^eq2\.adv: band must be|^lreq\.adv\.rms: use lreq\.left/.test(l)), 'hidden: wrong lines are refused', o);
 o = await run('help bassenh1', 'help eq2', 'help'); check(has(o, 'bassenh1.adv.gate   -120..-40 dBFS   (factory -90 dBFS)', 'set bassenh1.adv') && !has(o, 'eq2.adv'), 'hidden: help', o);
 check(cli.complete('set bassenh1.adv.g').join() === 'bassenh1.adv.gate,bassenh1.adv.guard_release' && cli.complete('get dyneq.adv').join() === 'dyneq.adv,dyneq.adv.rms', 'hidden: completion', [cli.complete('set bassenh1.adv.g').join(), cli.complete('get dyneq.adv').join()]);
 o = await run('set dynbass.adv rms=55 slope=0.5', 'save 4', 'graph factory', 'set dynbass.adv factory', 'load 4', 'get dynbass'); check(has(o, 'dynbass.adv.rms = 55 ms   (factory', 'dynbass.adv.slope = 0.5   (factory 1)'), 'hidden: come back with the preset', o);
+
+o = await run('set drc.adv.measure exact', 'set comp.adv.measure exact', 'set drc.adv.measure 2', 'get drc.adv', 'get comp'); check(has(o, 'ok  drc.adv.measure = exact', 'ok  comp.adv.measure = exact', 'drc.adv.measure = exact   (factory classic)', 'comp.adv.measure = exact   (factory classic)') && o.some(l => /drc\.adv\.measure: /.test(l)), 'the exact level measurement is set by name', o);
+o = await run('set drc.adv factory', 'set comp.adv factory', 'get drc'); check(!has(o, 'exact'), 'and goes back to the classic one', o);
+
+// Constants of the algorithms: first a warning, and nothing is sent until somebody has said yes to it
+{
+    const c = connect(), knee = 'bassenh1.adv.knee';
+    await c.run('graph add bassenh before drc', 'graph apply');
+    o = await c.run(`set ${knee} 500`); check(o.length === 2 && o[0].startsWith(`warning: ${knee} is a constant of the algorithm (now 1930, factory 1930): `) && /\byes\b/.test(o[1]), 'constant: a warning comes first', o);
+    o = await c.run(`get ${knee}`, 'yes', `get ${knee}`); check(o[0] === `${knee} = 1930` && /nothing/.test(o[1]) && o[2] === `${knee} = 1930`, 'constant: any other line drops it, and nothing was changed', o);
+    o = await c.run('set bassenh1.adv knee=500 gate=-80 floor=0.2', 'yes', 'yes'); check(o.filter(l => l.startsWith('warning: ')).length === 2 && has(o, `ok  ${knee} = 500`, 'ok  bassenh1.adv.gate = -80 dBFS', 'ok  bassenh1.adv.floor = 0.2') && /nothing/.test(o.at(-1)), 'constant: yes sends the whole line, once', o);
+    o = await c.run(`set ${knee} 600`); check(o.join() === `ok  ${knee} = 600`, 'constant: warned once for each', o);
+    o = await c.run('set bassenh1.adv.raise_time 5'); check(o[0]?.startsWith('warning: bassenh1.adv.raise_time ') && !has(o, 'ok  '), 'constant: another one has its own warning', o);
+    o = await c.run('set bassenh1.adv factory', 'set bassenh1.adv.change 10', 'set bassenh1.adv.gate -95'); check(!has(o, 'warning') && o.filter(l => l.startsWith('ok  ')).length === 15, 'constant: no warning on the way back, nor for the other hidden parameters', o);
+    o = await c.run('set bassenh1.adv.change 5000', 'set bassenh1.adv.change x', 'set bassenh1.adv change=5 foo=1', 'yes'); check(o.length === 4 && !has(o, 'warning') && has(o, 'is outside', 'is not a number', 'unknown parameter'), 'constant: a wrong value is refused before the warning', o);
+    o = await c.run('set xover.adv.lr4_q 1', 'graph add xover before drc', 'graph apply', 'set xover1.adv.lr4_q 1', 'YES', 'get xover1'); check(has(o, 'warning: xover1.adv.lr4_q', 'ok  xover1.adv.lr4_q = 1', 'xover1.adv.lr4_q = 1   (factory 0.707)'), 'constant: Q of a crossover', o);
+    o = await c.run('help'); check(has(o, 'yes  '), 'constant: help', o);
+    c.close();
+    const old = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] >= 0x58) });     // firmware 2.0
+    o = await old.run('get dynbass.adv', 'set dynbass.adv factory'); check(o.length === 16 && has(o, 'dynbass.adv.rms = 20 ms', 'ok  dynbass.adv.ceiling'), 'constant: older firmware goes on with those that it has', o);
+    o = await old.run('get dynbass.adv.zone_gap', 'set dynbass.adv.zone_gap 2'); check(o.length === 2 && o.every(l => l.startsWith('this firmware has no dynbass.adv.zone_gap')), 'constant: older firmware has none', o);
+    old.close();
+}
 
 // Names
 await run('graph factory');
@@ -258,6 +284,7 @@ o = await batt.run('sys'); check(has(o, 'sys.batt_cells = 5', 'sys.batt_mah = 30
 o = await batt.run('set sys.batt_cells 3', 'set sys batt_mah=2600 batt_shunt=10', 'sys');
 check(has(o, 'ok  sys.batt_cells = 3', 'ok  sys.batt_mah = 2600 mAh', 'ok  sys.batt_shunt = 10 mOhm') && !has(o, 'refused'), 'battery monitor: set and read back', o);
 o = await batt.run('set sys.batt_cells 7', 'get sys.batt_cells'); check(has(o, 'sys.batt_cells = 3') && !has(o, 'ok  '), 'battery monitor: 7 cells are refused', o);
+o = await batt.run('set sys.batt_limit_v 3.75', 'set sys.batt_limit_v 4.3', 'sys'); check(has(o, 'ok  sys.batt_limit_v = 3.75 V', 'sys.batt_limit_v = 3.75 V', 'sys.batt_limit = 0 %') && o.some(l => /4\.3 is outside/.test(l)), 'battery monitor: where the limiters begin to spare it', o);
 batt.close();
 const noBatt = connect({ args: ['system'] });
 o = await noBatt.run('sys'); check(has(o, 'sys.last_reset = brownout', 'sys.last_off = power button', 'sys.first_clock = 1800 ms after the start'), 'why it started, what switched it off, first clock', o);
@@ -307,6 +334,15 @@ chosen = { name: 'bye.mp3', channels: 1, pcm: pcm(24000, 0.02), cut: true };
 o = await snd.run('sound shutdown load'); check(has(o, 'only the first 5 s', 'ok  shutdown: 0.5 s, mono'), 'sound: the other one', o);
 o = await snd.run('sound shutdown play', 'sound startup play'); check(o.filter(l => l.includes('playing')).length === 2, 'sound: play', o);
 o = await snd.run('set sys.startup_db -20', 'set sys shutdown_db=3', 'sound'); check(has(o, 'ok  sys.startup_db = -20 dB', 'startup: 0.75 s, stereo, -20 dB', 'shutdown: 0.5 s, mono, -45 dB'), 'sound: level', o);
+o = await snd.run('test'); check(has(o, 'no test signal', 'test stop'), 'test: none at first', o);
+o = await snd.run('test sine', 'test'); check(has(o, 'playing: sine 1000 Hz, -20 dB, out=both, at=input, 30 s left') && o.filter(l => l.startsWith('sine 1000 Hz')).length === 1, 'test: a sine through the effects', o);
+o = await snd.run('test sine out=sub', 'test'); check(has(o, 'playing: sine 50 Hz, -40 dB, out=sub, at=output, 30 s left', 'has to be on') || has(o, 'the sub output has to be on'), 'test: straight to the sub', o);
+o = await snd.run('enable sub', 'test sine out=sub', 'test sine freq=1.5k level=-30 out=left at=output sec=5', 'test pink', 'test sweep from=100 to=5k sec=2.5 out=right', 'test');
+check(has(o, 'playing: sine 50 Hz, -40 dB, out=sub, at=output, 30 s left', 'playing: sine 1500 Hz, -30 dB, out=left, at=output, 5 s left', 'playing: pink, -20 dB, out=both, at=input, 60 s left', 'playing: sweep 100 to 5000 Hz, -20 dB, out=right, at=input, 2.5 s left') && o.filter(l => l.startsWith('sweep')).length === 1, 'test: all signals and outputs', o);
+o = await snd.run('test stop', 'test'); check(has(o, 'the test signal is off', 'no test signal'), 'test: stop', o);
+o = await snd.run('test bla', 'test pink freq=100', 'test sine from=100', 'test sine freq=5', 'test sine out=sub at=input', 'test pink level=-6', 'test sine level=3', 'test stop now', 'test');
+check(o.filter(l => l.includes('usage: test')).length === 4 && has(o, 'freq: 5 is outside', 'only with at=output', 'up to -12 dB', 'level: 3 is outside', 'no test signal') && !has(o, 'playing'), 'test: what is wrong is refused', o);
+check(snd.cli.complete('test s').join() === 'sine,sweep,stop' && snd.cli.complete('test sweep f').join() === 'from=' && snd.cli.complete('test sine out=').join() === 'out=both,out=left,out=right,out=sub', 'test: completion', [snd.cli.complete('test s').join(), snd.cli.complete('test sweep f').join()]);
 chosen = null; o = await snd.run('sound startup load', 'sound'); check(has(o, 'nothing was chosen', 'startup: 0.75 s'), 'sound: no file chosen', o);
 chosen = new Error('no sound'); o = await snd.run('sound startup load'); check(has(o, 'no sound') && !has(o, 'internal'), 'sound: a file that is none', o);
 o = await snd.run('sound startup remove', 'sound', 'sound startup play'); check(has(o, 'ok  startup: none', 'startup: none', 'there is no startup sound', 'shutdown: 0.5 s'), 'sound: remove', o);

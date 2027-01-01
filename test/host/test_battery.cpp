@@ -73,6 +73,35 @@ int main() {
         Monitor m(7.7f);
         check(m.getConfig().cellS == 2 && m.getConfig().cellMah == 2000 && m.getConfig().shuntMOhm == 10, "kept over a restart", m.getConfig().cellS);
     }
+    {   // How weak it is for the limiters: from sys.batt_limit_v down to 3.6 V per cell. Down in seconds, up again in minutes
+        Monitor m(8.0f);
+        static float told; told = -1;
+        m.onLimit([](float part) { told = part; });
+        pc.setBatteryMonitor(&m);
+        check(reported(CMD_SYS_GET, SYS_KEY_BATT_LIMIT_V) == 3.8f && reported(CMD_SYS_GET, SYS_KEY_BATT_LIMIT) == 0, "limiters: from 3.8 V on, the factory value", reported(CMD_SYS_GET, SYS_KEY_BATT_LIMIT_V));
+        m.run(30);
+        check(told == 0, "limiters: full, nothing happens", told);
+        m.measure(7.4f); m.run(14); const float soon = told; m.run(60);
+        check(soon > 0.0f && soon < 0.4f && fabsf(told - 0.5f) < 0.02f, "limiters: half of the way at 3.7 V", told);
+        check(fabsf(reported(CMD_SYS_GET, SYS_KEY_BATT_LIMIT) - 100 * told) < 0.6f, "limiters: reported in percent", reported(CMD_SYS_GET, SYS_KEY_BATT_LIMIT));
+        m.measure(7.44f); m.run(120);
+        check(fabsf(told - 0.5f) < 0.02f, "limiters: a little more voltage does not bring it back at once", told);
+        m.measure(8.0f); m.run(10); const float still = told; m.run(120);
+        check(still > 0.3f && told == 0, "limiters: back slowly when it has been charged", still);
+        m.measure(7.2f); m.run(1); const float sag = told; m.measure(8.0f); m.run(30);
+        check(sag < 0.15f && told < 0.15f, "limiters: one loud note does next to nothing", sag);
+        check(set(SYS_KEY_BATT_LIMIT_V, 4.0f) && !set(SYS_KEY_BATT_LIMIT_V, 3.5f) && !set(SYS_KEY_BATT_LIMIT_V, 4.3f) && !set(SYS_KEY_BATT_LIMIT_V, NAN), "limiters: where it begins, by command");
+        m.measure(7.8f); m.run(90);
+        check(fabsf(told - 0.25f) < 0.02f && fabsf(reported(CMD_SYS_GET, SYS_KEY_BATT_LIMIT_V) - 4.0f) < 1e-6f, "limiters: used at once", told);
+        set(SYS_KEY_BATT_LIMIT_V, 3.6f); m.measure(7.3f); m.run(200);
+        check(told == 0, "limiters: 3.6 V switches it off", told);
+        set(SYS_KEY_BATT_LIMIT_V, 3.9f); m.run(2);
+    }
+    {
+        Monitor m(7.5f);
+        static float told; told = -1; m.onLimit([](float part) { told = part; }); m.run(2);
+        check(fabsf(m.config().limitV() - 3.9f) < 1e-6f && fabsf(told - 0.5f) < 0.02f, "limiters: kept over a restart, and there from the first reading on", told);
+    }
     INA226::present = false;
     {
         Monitor m(0.0f);

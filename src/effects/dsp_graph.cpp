@@ -39,7 +39,7 @@ static bool blockExists(uint8_t id, uint8_t type, bool sub) {
 static bool canBeLate(uint8_t type) {
     switch (type) {
         case BLOCK_VOLUME: case BLOCK_EQ: case BLOCK_LEFTRIGHT_EQ: case BLOCK_DC_BLOCKER: case BLOCK_DELAY:
-        case BLOCK_CROSSOVER: case BLOCK_LOUDNESS: return false;
+        case BLOCK_CROSSOVER: case BLOCK_LOUDNESS: case BLOCK_LEVELER: case BLOCK_STEREO_WIDTH: return false;
         default: return isModule(type);
     }
 }
@@ -612,6 +612,21 @@ uint8_t graphInputs(const DspGraph& g) {
     for (size_t i = 0; i < g.nNodes; i++)
         if (heard[g.node[i].id]) inputs |= g.node[i].kind == GRAPH_KIND_IN ? GRAPH_INPUT_MAIN : (g.node[i].kind == GRAPH_KIND_IN_AUX ? GRAPH_INPUT_AUX : 0);
     return inputs;
+}
+
+bool graphFeeds(const DspGraph& g, uint8_t from, uint8_t to) {
+    bool fed[256] = {false}, mixer[256] = {false};
+    for (size_t i = 0; i < g.nNodes; i++) mixer[g.node[i].id] = g.node[i].kind == GRAPH_KIND_MIXER;
+    fed[from] = true;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = 0; i < g.nWires; i++) {
+            const GraphWire& w = g.wire[i];
+            if (!fed[w.src] || fed[w.dst] || (mixer[w.dst] && (w.flags & GRAPH_WIRE_OFF))) continue;
+            fed[w.dst] = changed = true;
+        }
+    }
+    return fed[to];
 }
 
 static uint16_t graphCrc(const uint8_t* b, size_t len) { return blobCrc(b + 8, len - 8, blobCrc(b, 6)); }   // [6..7] = the CRC itself

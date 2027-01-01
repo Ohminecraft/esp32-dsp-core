@@ -45,14 +45,16 @@ The project is experimental.
 ### What it does
 
 - **Effect graph**: add as many blocks of each type as memory and CPU allow (at most 40 effects on the ESP32-S3, 22 on the ESP32), in any order. Mixers join parallel branches and keep them in time (ESP32-S3). The output fades out and in when a new graph is applied.
-- **Effects**: 10-band parametric EQ, separate left/right EQ, Dynamic EQ, ISF (an EQ that follows the level), DRC with 1 to 3 bands, Compander (limiter, compressor and expander on one curve), Exciter, Dynamic Bass, Bass Enhancer, DC Blocker, true-peak Limiter, Crossover (LR4, LR8), Delay, Loudness (ISO 226, with a LUFS meter), Gain.
+- **Effects**: 10-band parametric EQ, separate left/right EQ, Dynamic EQ, ISF (an EQ that follows the level), DRC with 1 to 3 bands, Compander (limiter, compressor and expander on one curve), Exciter, Dynamic Bass, Bass Enhancer, DC Blocker, true-peak Limiter, Crossover (LR4, LR8), Delay, Loudness (ISO 226, with a LUFS meter), Leveler (the same loudness for every song), Stereo Width with mono bass, Gain.
 - **Subwoofer output**: a second DAC with its own chain, taken from any place in the main path, mono or stereo.
 - **Both cores**: on the ESP32-S3 the chain is split over both cores, which costs one more block of latency. It can be switched off while running.
 - **Follows the source**: the ESP32 is an I2S slave by default. It measures the clock of the source and restarts at 44.1, 48 or 96 kHz, muted meanwhile.
 - **Control over USB or WiFi**: the same app runs in Electron and in the browser, where the device serves it itself. A System tab holds the settings of the device, a CLI tab reaches every parameter.
 - **5 presets** in the device, each with its own graph. A graph with all its settings can also be exported to a file and imported again.
+- **Comparing two settings**: A and B change places with one click and sound equally loud, so that the louder one does not win by being louder.
+- **Test signals**: sine, pink noise and sweep through the effects or straight to one output, for checking wires and speakers.
 - **Sounds for switching on and off, for Bluetooth and for changing the source** (ESP32-S3): your own audio files, stored in the device. Those for a phone that connects, disconnects or is waited for need a module with AT commands.
-- **Optional hardware**: INA226 battery monitor, a soft power button, a mute output and AT commands to the Bluetooth module. On the ESP32-S3 also an [ST7789 display](docs/usage-guide.md#display) with rotary encoder or touch panel.
+- **Optional hardware**: INA226 battery monitor (the Limiter can hold the level back while the battery is low), a soft power button, a mute output and AT commands to the Bluetooth module. On the ESP32-S3 also an [ST7789 display](docs/usage-guide.md#display) with rotary encoder or touch panel.
 
 ### Specifications
 
@@ -122,14 +124,16 @@ Dự án đang ở giai đoạn thử nghiệm.
 ### Tính năng
 
 - **Sơ đồ hiệu ứng**: thêm bao nhiêu khối mỗi loại cũng được, miễn còn RAM và CPU (tối đa 40 hiệu ứng trên ESP32-S3, 22 trên ESP32), thứ tự tuỳ ý. Mixer trộn các nhánh chạy song song và giữ chúng khớp thời gian (ESP32-S3). Khi áp dụng sơ đồ mới, âm thanh nhỏ dần rồi to lại.
-- **Hiệu ứng**: EQ tham số 10 band, EQ riêng trái/phải, Dynamic EQ, ISF (EQ đổi theo mức âm lượng), DRC 1 đến 3 dải, Compander (limiter, compressor và expander trên một đường cong), Exciter, Dynamic Bass, Bass Enhancer, DC Blocker, true-peak Limiter, Crossover (LR4, LR8), Delay, Loudness (theo ISO 226, kèm đồng hồ LUFS), Gain.
+- **Hiệu ứng**: EQ tham số 10 band, EQ riêng trái/phải, Dynamic EQ, ISF (EQ đổi theo mức âm lượng), DRC 1 đến 3 dải, Compander (limiter, compressor và expander trên một đường cong), Exciter, Dynamic Bass, Bass Enhancer, DC Blocker, true-peak Limiter, Crossover (LR4, LR8), Delay, Loudness (theo ISO 226, kèm đồng hồ LUFS), Leveler (giữ các bài to bằng nhau), Stereo Width kèm mono hoá bass, Gain.
 - **Ngõ ra subwoofer**: DAC thứ hai với chuỗi xử lý riêng, lấy tín hiệu từ bất kỳ chỗ nào trên đường chính, mono hoặc stereo.
 - **Dùng cả hai nhân**: trên ESP32-S3 chuỗi xử lý được chia cho hai nhân, đổi lại trễ thêm một block. Tắt được khi đang chạy.
 - **Chạy theo nguồn phát**: mặc định ESP32 là I2S slave. Nó đo clock của nguồn, tự khởi động lại ở 44.1, 48 hoặc 96 kHz và mute trong lúc đó.
 - **Điều khiển qua USB hoặc WiFi**: cùng một app chạy trong Electron và trong trình duyệt (do chính thiết bị phục vụ). Tab System chứa cài đặt của thiết bị, tab CLI chỉnh được mọi tham số.
 - **5 preset** lưu trong thiết bị, mỗi preset có sơ đồ riêng. Sơ đồ kèm mọi thông số cũng có thể xuất ra file rồi nạp lại.
+- **So sánh hai bộ thông số**: bấm một cái là đổi giữa A và B, hai bên được đưa về to bằng nhau để không chọn nhầm bên chỉ vì nó to hơn.
+- **Tín hiệu test**: sine, pink noise và sweep, đi qua các hiệu ứng hoặc ra thẳng một ngõ, để kiểm tra dây và loa.
 - **Âm bật, âm tắt, âm Bluetooth và âm đổi nguồn** (ESP32-S3): dùng file âm thanh của bạn, lưu trong thiết bị. Âm khi điện thoại kết nối, ngắt kết nối hoặc trong lúc chờ kết nối cần module có lệnh AT.
-- **Phần cứng tuỳ chọn**: đo pin INA226, nút nguồn mềm, chân mute, gửi lệnh AT cho module Bluetooth. Trên ESP32-S3 có thêm [màn hình ST7789](docs/usage-guide.md#man-hinh) với núm xoay hoặc cảm ứng.
+- **Phần cứng tuỳ chọn**: đo pin INA226 (Limiter có thể giảm mức tối đa khi pin yếu), nút nguồn mềm, chân mute, gửi lệnh AT cho module Bluetooth. Trên ESP32-S3 có thêm [màn hình ST7789](docs/usage-guide.md#man-hinh) với núm xoay hoặc cảm ứng.
 
 ### Thông số
 

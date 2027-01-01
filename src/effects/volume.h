@@ -53,6 +53,8 @@ public:
     void setMuteGain(float gain) { _muteGain = gain; updateTargetGain(); }
 
     int16_t getGainDb() const { return _gainDb; }
+    /** What the level is multiplied by, or is about to be. */
+    float   gain() const { return _enabled ? fabsf(_targetGain) : 1.0f; }
     bool isMuted() const { return _muted; }
     bool isMono() const { return _mono; }
 

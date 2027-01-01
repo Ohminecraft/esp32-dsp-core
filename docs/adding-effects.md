@@ -10,23 +10,23 @@
 
 A new effect is a new **block type**. The user adds blocks of it to the drawing, as many as fit. It needs no module ID, no place in a chain and no bit in the enable masks.
 
-The example on this page is a stereo width block with one parameter. All code shown is complete.
+The example on this page is a block with one parameter that makes one side quieter than the other. The firmware does not have it. All code shown is complete.
 
 Before you start, think about the budget: at 96 kHz one block of 256 frames has 2.67 ms per core, for all effects together. How the parts work together: [Architecture](./architecture.md).
 
 ### 1. The effect
 
-`src/effects/stereo_width.h`
+`src/effects/balance.h`
 
 ```cpp
-#ifndef STEREO_WIDTH_H
-#define STEREO_WIDTH_H
+#ifndef BALANCE_H
+#define BALANCE_H
 
 #include "dsp_module.h"
 #include <math.h>
 
-/** Level of the side signal (L-R)/2: 0 % = mono, 100 % = unchanged, 200 % = twice as wide. */
-class StereoWidth : public DspModule {
+/** Makes one side quieter: -100 % = only left, 0 = unchanged, 100 % = only right. */
+class Balance : public DspModule {
     friend struct BlockParams;
 public:
     void init(int32_t sampleRate, int32_t numChannels) override {
@@ -34,45 +34,48 @@ public:
         reset();
     }
     void process(float* __restrict samples, size_t numSamples) override;
-    void reset() override { _now = _target; }
+    void reset() override { _nowL = _targetL; _nowR = _targetR; }
 
-    const char* getName() const override { return "StereoWidth"; }
+    const char* getName() const override { return "Balance"; }
     uint8_t     getModuleId() const override { return _moduleId; }
     void        setModuleId(uint8_t id) { _moduleId = id; }
-    static constexpr uint8_t BLOCK_TYPE = BLOCK_STEREO_WIDTH;
+    static constexpr uint8_t BLOCK_TYPE = BLOCK_BALANCE;
     uint8_t     getBlockType() const override { return BLOCK_TYPE; }
 
-    void  setWidth(float percent) {
-        _percent = fminf(fmaxf(percent, 0.0f), 200.0f);     // also stops NaN
-        _target  = _percent * 0.01f;
+    void  setBalance(float percent) {
+        _percent = fminf(fmaxf(percent, -100.0f), 100.0f);  // also stops NaN
+        _targetL = fminf(1.0f, 1.0f - _percent * 0.01f);
+        _targetR = fminf(1.0f, 1.0f + _percent * 0.01f);
     }
-    float getWidth() const { return _percent; }
+    float getBalance() const { return _percent; }
 
 private:
     uint8_t _moduleId = 0;
-    float   _percent = 100.0f;
-    float   _target = 1.0f, _now = 1.0f;                    // _now follows _target within one block: no click
+    float   _percent = 0.0f;
+    float   _targetL = 1.0f, _targetR = 1.0f;
+    float   _nowL = 1.0f, _nowR = 1.0f;                     // follow the targets within one block: no click
 };
 
-#endif // STEREO_WIDTH_H
+#endif // BALANCE_H
 ```
 
-`src/effects/stereo_width.cpp`
+`src/effects/balance.cpp`
 
 ```cpp
-#include "stereo_width.h"
+#include "balance.h"
 
-void IRAM_ATTR StereoWidth::process(float* __restrict samples, size_t numSamples) {
+void IRAM_ATTR Balance::process(float* __restrict samples, size_t numSamples) {
     if (!_enabled || _numChannels != 2 || numSamples == 0) return;
-    const float step = (_target - _now) / (float)numSamples;
+    const float stepL = (_targetL - _nowL) / (float)numSamples;
+    const float stepR = (_targetR - _nowR) / (float)numSamples;
     for (size_t i = 0; i < numSamples; i++) {
-        _now += step;
-        const float mid  = 0.5f * (samples[2 * i] + samples[2 * i + 1]);
-        const float side = 0.5f * (samples[2 * i] - samples[2 * i + 1]) * _now;
-        samples[2 * i]     = mid + side;
-        samples[2 * i + 1] = mid - side;
+        _nowL += stepL;
+        _nowR += stepR;
+        samples[2 * i]     *= _nowL;
+        samples[2 * i + 1] *= _nowR;
     }
-    _now = _target;
+    _nowL = _targetL;
+    _nowR = _targetR;
 }
 ```
 
@@ -89,13 +92,13 @@ void IRAM_ATTR StereoWidth::process(float* __restrict samples, size_t numSamples
 `src/effects/dsp_graph.h`, in `enum BlockType`: a new line at the end, before `BLOCK_TYPES`. The numbers are stored in presets, so never change or remove one.
 
 ```cpp
-    BLOCK_STEREO_WIDTH,
+    BLOCK_BALANCE,
 ```
 
 `src/effects/dsp_pipeline.h`, next to the other effects:
 
 ```cpp
-#include "stereo_width.h"
+#include "balance.h"
 ```
 
 ### 3. Creating and storing
@@ -103,22 +106,22 @@ void IRAM_ATTR StereoWidth::process(float* __restrict samples, size_t numSamples
 `src/effects/dsp_blocks.cpp`, in `struct BlockParams`. This one list is used to save a preset, to load it and to reset the block. Each entry has the value now, the value of a new block and the setter.
 
 ```cpp
-    // ── Stereo Width ──
-    template <class F> static void head(F& f, StereoWidth& w) {
-        f.f32(w.getWidth(), 100.0f, [&](float v) { w.setWidth(v); });
+    // ── Balance ──
+    template <class F> static void head(F& f, Balance& b) {
+        f.f32(b.getBalance(), 0.0f, [&](float v) { b.setBalance(v); });
     }
 ```
 
 In `withType()`:
 
 ```cpp
-        case BLOCK_STEREO_WIDTH: f(static_cast<StereoWidth&>(m));           return true;
+        case BLOCK_BALANCE:      f(static_cast<Balance&>(m));               return true;
 ```
 
 In `createBlock()`:
 
 ```cpp
-        case BLOCK_STEREO_WIDTH: m = make<StereoWidth>(id, sampleRate);           break;
+        case BLOCK_BALANCE:      m = make<Balance>(id, sampleRate);               break;
 ```
 
 If the effect has several of something, such as bands, look at `item()`, `count()` and `room()` of the EQ or the DRC.
@@ -128,16 +131,16 @@ If the effect has several of something, such as bands, look at `item()`, `count(
 `src/control/param/param_controller.cpp`. In `sendBlock()`, which reports the values to the app:
 
 ```cpp
-        case BLOCK_STEREO_WIDTH:
-            sendParam(id, 0, static_cast<const StereoWidth&>(*m).getWidth());
+        case BLOCK_BALANCE:
+            sendParam(id, 0, static_cast<const Balance&>(*m).getBalance());
             break;
 ```
 
 In `handleSetParam()`:
 
 ```cpp
-        case BLOCK_STEREO_WIDTH:
-            if (paramId == 0) static_cast<StereoWidth&>(*m).setWidth(fValue);
+        case BLOCK_BALANCE:
+            if (paramId == 0) static_cast<Balance&>(*m).setBalance(fValue);
             break;
 ```
 
@@ -145,17 +148,17 @@ Use real units (dB, ms, Hz, %) in both directions. For a meter, add the block to
 
 ### 5. The app
 
-All in `dsp-control-app/js/`. The name of the block (`width`) may only have small letters, because the app adds a number to it: `width1`.
+All in `dsp-control-app/js/`. The name of the block (`balance`) may only have small letters, because the app adds a number to it: `balance1`.
 
 | File | Add |
 |---|---|
-| `graph-core.js`, `TYPE` | `STEREO_WIDTH: 17`, the number from the firmware |
-| `graph-core.js`, `TYPES` | `width: [TYPE.STEREO_WIDTH, 1]`, name, type and number of the first one |
-| `cli-core.js`, `TYPE_GROUPS` | `[TYPE.STEREO_WIDTH]: { kind: 'flat', params: { width: { ...num(0, 200, '%'), id: 0 } }, title: 'Stereo Width' }` |
-| `block-panels.js`, `PLAIN` | `[TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%']]` |
-| `block-panels.js`, `panelOf()` | `case TYPE.STEREO_WIDTH:` in front of `case TYPE.EXCITER:` |
-| `schematic.js`, `PALETTE` | `['width', 'Stereo Width']` |
-| `schem-core.js`, `TITLES` | `width: 'Stereo Width'` |
+| `graph-core.js`, `TYPE` | `BALANCE: 19`, the number from the firmware |
+| `graph-core.js`, `TYPES` | `balance: [TYPE.BALANCE, 1]`, name, type and number of the first one |
+| `cli-core.js`, `TYPE_GROUPS` | `[TYPE.BALANCE]: { kind: 'flat', params: { balance: { ...num(-100, 100, '%'), id: 0 } }, title: 'Balance' }` |
+| `block-panels.js`, `PLAIN` | `[TYPE.BALANCE]: [[0, 'Balance', -100, 100, 1, '%']]` |
+| `block-panels.js`, `panelOf()` | `case TYPE.BALANCE:` in front of `case TYPE.EXCITER:` |
+| `schematic.js`, `PALETTE` | `['balance', 'Balance']` |
+| `schem-core.js`, `TITLES` | `balance: 'Balance'` |
 
 Every parameter needs an entry in `cli-core.js`, so that it can be set with a command. The same table says what goes into a file made with **Export**. If the firmware keeps a value in steps, for example as dB × 256, add the steps per unit to its entry: `grid: 256`. Without it, a file may not match what the device reports, and applying it ends with an error.
 
@@ -163,11 +166,11 @@ An effect with bands or modes of its own also needs an entry in `TREES`, `of()` 
 
 Raise the number after `?v=` in `index.html`.
 
-**The menu of the TFT**, `src/control/display/menu_params.cpp`: the values in the struct `MenuTable`, `case BLOCK_STEREO_WIDTH: return width();` beside the other types there, and `case BLOCK_STEREO_WIDTH: return "Stereo Width";` in `typeName()`. Without them the display lists the effect without a name and with nothing but its switch.
+**The menu of the TFT**, `src/control/display/menu_params.cpp`: the values in the struct `MenuTable`, `case BLOCK_BALANCE: return balance();` beside the other types there, and `case BLOCK_BALANCE: return "Balance";` in `typeName()`. Without them the display lists the effect without a name and with nothing but its switch.
 
 ```cpp
-    static List width() {           // name, unit, smallest, largest, step, digits, how the step grows, names, read, write, when it is shown
-        static const MenuParam P[] = { { "Width", "%", 0, 200, 1, 0, EVEN, nullptr, GET(StereoWidth, x.getWidth()), SET(StereoWidth, x.setWidth(v)), nullptr } };
+    static List balance() {         // name, unit, smallest, largest, step, digits, how the step grows, names, read, write, when it is shown
+        static const MenuParam P[] = { { "Balance", "%", -100, 100, 1, 0, EVEN, nullptr, GET(Balance, x.getBalance()), SET(Balance, x.setBalance(v)), nullptr } };
         return LIST(P);
     }
 ```
@@ -177,14 +180,14 @@ Raise the number after `?v=` in `index.html`.
 - `test/host/test_blocks.cpp`: a line in `edits()` with one call of every setter, and one in `builtin()`. An effect with filters also goes into the list in `filters()`:
 
 ```cpp
-        case BLOCK_STEREO_WIDTH: e = { EDIT(StereoWidth, b.setWidth(150.0f)) }; break;
+        case BLOCK_BALANCE: e = { EDIT(Balance, b.setBalance(-50.0f)) }; break;
 ```
 
 ```cpp
-        case BLOCK_STEREO_WIDTH: return builtin<StereoWidth>(id);
+        case BLOCK_BALANCE: return builtin<Balance>(id);
 ```
 
-- `test/host/test_cli_graph.mjs`: `width: 'width1'` in `TYPES`.
+- `test/host/test_cli_graph.mjs`: `balance: 'balance1'` in `TYPES`.
 
 ```bash
 ONLY="blocks cli schematic schem_file menu_params display" bash test/host/run.sh
@@ -201,7 +204,7 @@ These tests check that the block can be created and deleted, that every paramete
 - `cli-core.js`, with `grid` if the firmware keeps the value in steps, `block-panels.js` and `menu_params.cpp`, as above.
 - `test_blocks.cpp`: a line in `edits()`.
 
-A hidden parameter, which only the CLI has as `<block>.adv.<name>`, needs less: a `float` member with its usual value, a line `f.hidden(w._limit, 0, 24, 6);` (value, smallest, largest, usual) at the end of `head()`, and `static void changed(StereoWidth& w)` beside it if something has to be calculated again. Preset, command and report follow from that line. In the app add it at the end of the `hidden({ ... })` list of the effect in `cli-core.js`, in the same order. For its first one, write `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` into its entry in `TYPE_GROUPS`. In `test_blocks.cpp` add a line to `HIDDEN`.
+A hidden parameter, which only the CLI has as `<block>.adv.<name>`, needs less: a `float` member with its usual value, a line `f.hidden(b._limit, 0, 24, 6);` (value, smallest, largest, usual) at the end of `head()`, and `static void changed(Balance& b)` beside it if something has to be calculated again. Preset, command and report follow from that line. In the app add it at the end of the `hidden({ ... })` list of the effect in `cli-core.js`, in the same order. For its first one, write `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` into its entry in `TYPE_GROUPS`. If another value can make the effect wrong, add a sentence that says what happens: `limit: [num(0, 24, 'dB'), 6, 'loud notes distort']`. The CLI then shows it as a warning and waits for `yes`. In `test_blocks.cpp` add a line to `HIDDEN`.
 
 ---
 
@@ -211,7 +214,7 @@ A hidden parameter, which only the CLI has as `<block>.adv.<name>`, needs less: 
 
 Một hiệu ứng mới là một **loại khối** mới. Người dùng tự thêm bao nhiêu khối loại đó vào sơ đồ cũng được. Không cần module ID, không cần vị trí trong chain, không cần bit trong enable mask.
 
-Ví dụ là khối chỉnh độ rộng stereo với một tham số. Toàn bộ code nằm ở phần tiếng Anh, dưới đây là việc cần làm và lý do.
+Ví dụ là một khối có một tham số, làm một bên nhỏ hơn bên kia. Firmware không có sẵn khối này. Toàn bộ code nằm ở phần tiếng Anh, dưới đây là việc cần làm và lý do.
 
 Trước khi viết hãy nghĩ đến thời gian: ở 96 kHz, một block 256 frame có 2.67 ms trên mỗi nhân, dùng chung cho tất cả hiệu ứng.
 
@@ -240,7 +243,7 @@ Trong `param_controller.cpp`: `sendBlock()` báo giá trị cho app, `handleSetP
 
 ### 5. [App](#5-the-app)
 
-Bảng ở phần tiếng Anh liệt kê từng file. Tên khối chỉ gồm chữ thường vì app sẽ thêm số vào sau: `width1`. Tham số nào cũng phải có trong `cli-core.js`, bảng đó cũng quyết định những gì được ghi vào file khi **Export**. Nếu firmware lưu giá trị theo bậc, ví dụ dB × 256, thì thêm số bậc của một đơn vị: `grid: 256`. Thiếu nó thì file có thể không khớp với giá trị thiết bị báo về, và khi Apply sẽ báo lỗi.
+Bảng ở phần tiếng Anh liệt kê từng file. Tên khối chỉ gồm chữ thường vì app sẽ thêm số vào sau: `balance1`. Tham số nào cũng phải có trong `cli-core.js`, bảng đó cũng quyết định những gì được ghi vào file khi **Export**. Nếu firmware lưu giá trị theo bậc, ví dụ dB × 256, thì thêm số bậc của một đơn vị: `grid: 256`. Thiếu nó thì file có thể không khớp với giá trị thiết bị báo về, và khi Apply sẽ báo lỗi.
 
 Hiệu ứng có band hoặc mode riêng thì cần thêm mục trong `TREES`, `of()` và `items()` của `block-settings.js`. Tham số thường thì không cần.
 
@@ -258,4 +261,4 @@ Thêm hai dòng vào `test_blocks.cpp` (effect có filter thì thêm cả vào d
 - `param_controller.cpp`: số tiếp theo chưa dùng trong `handleSetParam()` và `sendBlock()`.
 - `cli-core.js` (kèm `grid` nếu firmware lưu theo bậc), `block-panels.js`, `menu_params.cpp` và một dòng trong `edits()` của `test_blocks.cpp`.
 
-Thông số ẩn (chỉ có trong CLI, `<khối>.adv.<tên>`) thì gọn hơn: một biến `float` với giá trị thường dùng, một dòng `f.hidden(w._limit, 0, 24, 6);` (giá trị, nhỏ nhất, lớn nhất, thường dùng) ở cuối `head()`, và `static void changed(StereoWidth& w)` bên cạnh nếu có gì phải tính lại. Preset, lệnh và báo cáo tự có từ dòng đó. Trong app thêm vào cuối danh sách `hidden({ ... })` của hiệu ứng trong `cli-core.js`, đúng thứ tự. Nếu là thông số ẩn đầu tiên thì ghi `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` vào mục của nó trong `TYPE_GROUPS`. Thêm một dòng vào `HIDDEN` trong `test_blocks.cpp`.
+Thông số ẩn (chỉ có trong CLI, `<khối>.adv.<tên>`) thì gọn hơn: một biến `float` với giá trị thường dùng, một dòng `f.hidden(b._limit, 0, 24, 6);` (giá trị, nhỏ nhất, lớn nhất, thường dùng) ở cuối `head()`, và `static void changed(Balance& b)` bên cạnh nếu có gì phải tính lại. Preset, lệnh và báo cáo tự có từ dòng đó. Trong app thêm vào cuối danh sách `hidden({ ... })` của hiệu ứng trong `cli-core.js`, đúng thứ tự. Nếu là thông số ẩn đầu tiên thì ghi `adv: hidden({ limit: [num(0, 24, 'dB'), 6] })` vào mục của nó trong `TYPE_GROUPS`. Nếu giá trị khác có thể làm hiệu ứng chạy sai thì thêm một câu nói rõ hậu quả: `limit: [num(0, 24, 'dB'), 6, 'loud notes distort']`, CLI sẽ hiện câu đó làm cảnh báo rồi chờ `yes`. Thêm một dòng vào `HIDDEN` trong `test_blocks.cpp`.

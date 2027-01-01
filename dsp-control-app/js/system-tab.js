@@ -26,6 +26,7 @@ let api, root, device = blockModel.createDevice();
 let built = '', painters = [], drawing = 0;
 let job = null;                 // a line of the CLI is running, or a backup: { name, says }
 let notes = [];                 // what could not be restored from the last backup
+let form = sysCore.testForm();  // the test signal that Start gives; what runs is in the model
 const sent = new Map();         // key, or 't' + key of a text -> { value, label, timer, out }: the device has not reported it yet
 
 function el(parent, tag, cls, text) {
@@ -254,6 +255,46 @@ const ROWS = {
             volume();
         };
     },
+    test(parent, row) {
+        const plays = () => !!device.model.test?.kind;
+        const start = () => run(row.name, sysCore.testLine(form), 'Test signal on');
+        const change = (next) => { form = next; draw(); if (plays()) start(); };             // one that plays follows at once
+        const choice = (key, label, options) => {
+            const r = line(parent, { kind: row.kind, name: `test_${key}`, label }), s = el(r, 'select', 'drc-select');
+            for (const [value, text] of options) el(s, 'option', '', text).value = value;
+            s.addEventListener('change', () => change({ ...form, [key]: s.value }));
+            return s;
+        };
+        const number = (r, key, unit, label) => {
+            const box = el(r, 'span', 'sy-number'), i = el(box, 'input', 'num-input');
+            Object.assign(i, { type: 'number', step: key === 'level' ? 1 : 10 });
+            i.setAttribute('aria-label', label);
+            el(box, 'span', 'sy-unit', unit);
+            i.addEventListener('change', () => change(sysCore.testNumber(form, key, i.value)));
+            i.addEventListener('blur', draw);
+            return i;
+        };
+        const signal = choice('kind', row.label, [['sine', 'Sine'], ['pink', 'Pink noise'], ['sweep', 'Sweep']]);
+        const one = line(parent, { kind: row.kind, name: 'test_freq', label: 'Frequency' }), freq = number(one, 'freq', 'Hz', 'Frequency');
+        const two = line(parent, { kind: row.kind, name: 'test_sweep', label: 'Frequency' }, 'div'), from = number(two, 'from', '', 'From');
+        el(two, 'span', 'sy-to', 'to');
+        const to = number(two, 'to', 'Hz', 'To');
+        const out = choice('out', 'Output', row.outs), at = choice('at', 'Way', [['input', 'Through the effects'], ['output', 'Straight to the output']]);
+        const level = number(line(parent, { kind: row.kind, name: 'test_level', label: 'Level' }), 'level', 'dB', 'Level');
+        const go = el(actions(parent), 'button', 'btn btn-outline btn-sm');
+        go.type = 'button';
+        go.addEventListener('click', () => plays() ? run(row.name, 'test stop', 'Test signal off') : start());
+        return () => {
+            signal.value = form.kind;
+            out.value = form.out;
+            at.value = sysCore.testPlace(form);
+            at.disabled = form.out === 'sub';
+            one.hidden = form.kind !== 'sine';
+            two.hidden = form.kind !== 'sweep';
+            for (const [i, v] of [[freq, form.freq], [from, form.from], [to, form.to], [level, Math.min(form[sysCore.testPlace(form)], sysCore.testMax(form))]]) if (i !== document.activeElement) i.value = v;
+            go.textContent = plays() ? 'Stop' : 'Start';
+        };
+    },
     backup(parent, row) { return wholeButton(parent, row, saveBackup); },
     restore(parent, row) {
         const paint = wholeButton(parent, row, loadBackup), list = el(parent, 'ul', 'sy-notes');
@@ -321,7 +362,7 @@ function onFrame(frame) {
         if (frame.data[0] === SYS.MUTE_SOURCE) setOutTabPresent(TAB, true);
         arrived(frame.data[0], device.model.sys[frame.data[0]]);
     } else if (frame.cmd === CMD.SYS_TEXT_REPORT) arrived('t' + frame.data[0], device.model.sysText[frame.data[0]]);
-    else if (frame.cmd !== CMD.SOUND_REPORT && !state) return;
+    else if (frame.cmd !== CMD.SOUND_REPORT && frame.cmd !== CMD.TEST_REPORT && !state) return;
     draw();
 }
 

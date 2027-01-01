@@ -46,6 +46,14 @@ void Limiter::setCeiling(float db) {
     _ceiling   = powf(10.0f, _ceilingDb / 20.0f);
 }
 
+volatile float Limiter::s_battery = 0.0f;
+void Limiter::setBattery(float part) { s_battery = within(part, 0.0f, 1.0f); }
+
+void Limiter::setBatteryCut(float db) {
+    _batteryDb   = within(db, 0.0f, 24.0f);
+    _batteryPart = 1.0f - powf(10.0f, -_batteryDb / 20.0f);
+}
+
 void Limiter::setRelease(float ms) {
     _releaseMs = within(ms, 10.0f, 2000.0f);
     _back      = 1.0f - expf(-1000.0f * GROUP / (_releaseMs * (float)_sampleRate));
@@ -138,7 +146,10 @@ void IRAM_ATTR Limiter::process(float* __restrict samples, size_t numSamples) {
         }
     }
 
-    const float ceiling = _ceiling;
+    const float cut = 1.0f - s_battery * _batteryPart;
+    _cut += (cut - _cut) * 0.01f;                   // within a second or two
+    if (fabsf(cut - _cut) < 1e-4f) _cut = cut;
+    const float ceiling = _ceiling * _cut;
     float  most = 0.0f, lowest = 1.0f, gain = _gain;
     int    write = _write, read = (_write - _delay) & (RING - 1);
     float* io = samples;

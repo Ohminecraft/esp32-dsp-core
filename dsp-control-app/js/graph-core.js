@@ -19,7 +19,7 @@ import { CMD, MODULE, buildFrame } from './protocol.js';
 
 export const graphCore = (() => {
 const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84, IN_AUX: 0x85 };
-const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, CROSSOVER: 15, LOUDNESS: 16 };      // 6 was Virtual Bass
+const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, CROSSOVER: 15, LOUDNESS: 16, LEVELER: 17, STEREO_WIDTH: 18 };      // 6 was Virtual Bass
 const PLAIN = 2, WITH_LABELS = 3, WITH_COURSES = 4, FRAME_DATA = 60;       // versions of the transfer format
 const STEREO_SUB = 1;                                   // its flag: a sub path without a Mono block is meant to be stereo
 const KEEPS_COURSES = 2;                                // another one, set by the device: see canLay
@@ -44,6 +44,7 @@ const TYPES = {
     __proto__: null, gain: [TYPE.VOLUME, 1], eq: [TYPE.EQ, 3], comp: [TYPE.COMPANDER, 2], exciter: [TYPE.EXCITER, 2], dynbass: [TYPE.DYNAMIC_BASS, 2],
     dyneq: [TYPE.DYNAMIC_EQ, 2], isf: [TYPE.ISF, 3], lreq: [TYPE.LEFTRIGHT_EQ, 2], drc: [TYPE.DRC, 2],
     bassenh: [TYPE.BASS_ENHANCER, 1], dcblock: [TYPE.DC_BLOCKER, 1], limiter: [TYPE.LIMITER, 1], delay: [TYPE.DELAY, 1], xover: [TYPE.CROSSOVER, 1], loudness: [TYPE.LOUDNESS, 1],
+    leveler: [TYPE.LEVELER, 1], width: [TYPE.STEREO_WIDTH, 1],
     mix: [KIND.MIXER, 1], mono: [KIND.MONO, 2], aux: [KIND.IN_AUX, MAX_NUM + 1]        // there is only one aux: never a number
 };
 const PORTS = { __proto__: null, in: KIND.IN, out: KIND.OUT, out_sub: KIND.OUT_SUB };

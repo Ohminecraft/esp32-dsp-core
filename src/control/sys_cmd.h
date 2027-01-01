@@ -84,6 +84,7 @@ enum SysKey : uint8_t {
     SYS_KEY_STEP_VOLUME  = 36,      // dB of one step of the knob, 0.1..6: volume. Only with a knob, 37 only if it changes the tone
     SYS_KEY_STEP_TONE    = 37,
     SYS_KEY_STEP_SUB     = 38,
+    SYS_KEY_BATT_LIMIT_V = 39,      // like 8 to 10: volts per cell from which on the limiters spare the battery, 3.6..4.2, 3.6 = never
     // actions (value ignored)
     SYS_KEY_REBOOT       = 0x70,
     SYS_KEY_DEFAULTS     = 0x71,    // drop the stored mute/dual core/guard/power/source settings (WiFi and battery are left as they are)
@@ -99,6 +100,7 @@ enum SysKey : uint8_t {
     SYS_KEY_FIRST_CLOCK  = 0x88,    // ms after the start when the first I2S clock was reported, -1 = none yet
     SYS_KEY_BT_DEVICE    = 0x89,    // BtLink::Shown: 0 not asked, 1 no device, 2 connected, 3 the module does not answer
     SYS_KEY_AUX_DB       = 0x8A,    // peak of the second input, as SYS_KEY_LEVEL_DB; only reported with USING_AUX_IN
+    SYS_KEY_BATT_LIMIT   = 0x8B,    // how much they do so now, 0..100 % of what each of them may; only reported with an INA226
 };
 
 #endif

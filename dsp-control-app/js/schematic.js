@@ -25,6 +25,7 @@ import { blockModel } from './block-model.js';
 import { blockSettings } from './block-settings.js';
 import { schemFile } from './schem-file.js';
 import { graphTransfer } from './graph-transfer.js';
+import { compare } from './compare.js';
 import { blockPanels } from './block-panels.js';
 import { cliTables } from './cli-core.js';
 import { downloadText } from './download.js';
@@ -37,7 +38,7 @@ const { UNIT, WIDTH, HEIGHT } = schemCore;
 const ALWAYS_ON = new Set([MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.PRE_GAIN, MODULE.POST_GAIN]);      // no switch
 const PALETTE = [['eq', 'EQ'], ['lreq', 'Left/Right EQ'], ['dyneq', 'Dynamic EQ'], ['isf', 'ISF'], ['drc', 'DRC'], ['comp', 'Compander'],
                  ['exciter', 'Exciter'], ['dynbass', 'Dynamic Bass'], ['bassenh', 'Bass Enhancer'], ['dcblock', 'DC Blocker'], ['limiter', 'Limiter'],
-                 ['xover', 'Crossover'], ['delay', 'Delay'], ['loudness', 'Loudness'], ['gain', 'Gain'], ['mix', 'Mixer'], ['mono', 'Mono'], ['aux', 'AUX IN']];
+                 ['xover', 'Crossover'], ['delay', 'Delay'], ['loudness', 'Loudness'], ['leveler', 'Leveler'], ['width', 'Stereo Width'], ['gain', 'Gain'], ['mix', 'Mixer'], ['mono', 'Mono'], ['aux', 'AUX IN']];
 const MARGIN = 20, MIN_ZOOM = 0.4, MAX_ZOOM = 1.5, FIT_ZOOM = 0.6;     // FIT_ZOOM: not smaller by itself
 const DRAG_FROM = 5;                                    // pixels; less is a tap
 const HOLD_MS = 500;                                    // a pin that is held so long turns the block
@@ -53,6 +54,7 @@ const draft = schemCore.createDraft();
 const ui = {};                                          // open tabs of the panels, by block ID
 const overrides = {};                                   // ISF override by block ID, shared with the CLI
 const transfer = graphTransfer.create({ send: (frame) => api.sendFrame(frame), device, overrides });
+const ab = compare.create({ device, transfer });
 const debounce = {};
 
 let selected = null;                                    // { blocks: [ID] } | { wire: see keyOf() }
@@ -61,6 +63,7 @@ let drag = null;                                        // see onDown()
 let applying = null;                                    // { graph, settings }: on its way to the device; settings: those of a file
 let exporting = false;
 let working = false;                                    // see task()
+let changing = null;                                    // 0 or 1: A or B is on its way to the device, see inComparison()
 let refused = null;                                     // { text, block }
 let lit = null;                                         // { ids, at: time }: what the last Apply has changed
 let glide = 0;                                          // animation frame, 0: every block is at its place
@@ -126,23 +129,24 @@ function onFrame(frame) {
     const event = device.onFrame(frame);
     transfer.onFrame(frame, event);
     const ofBlock = frame.moduleId >= 0x01 && frame.moduleId < MODULE.SYSTEM && frame.cmd !== CMD.ERROR;
-    if (working) return ofBlock || OWN_FRAMES.has(frame.cmd);
+    if (working || changing !== null) return ofBlock || OWN_FRAMES.has(frame.cmd);
     if (event === 'state' || event === 'graph') onGraph(event === 'state');
     else if (event === 'blocks') onBlocks();
     else if (frame.cmd === CMD.REPORT_CORE_LOAD) showCores();
     else if (frame.cmd === CMD.SYS_REPORT) showSource();
+    else if (frame.cmd === CMD.COMPARE_REPORT) showCompare();
     else panel?.meter?.(frame);
     if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${labelOf(frame.moduleId)}`, 'error');
     return ofBlock || OWN_FRAMES.has(frame.cmd);
 }
-const OWN_FRAMES = new Set([CMD.REPORT_GRAPH, CMD.REPORT_BLOCKS, CMD.REPORT_CORE_LOAD, CMD.REPORT_CHAIN_ORDER, CMD.REPORT_ENABLE_MASK, CMD.REPORT_ISF]);
+const OWN_FRAMES = new Set([CMD.REPORT_GRAPH, CMD.REPORT_BLOCKS, CMD.REPORT_CORE_LOAD, CMD.REPORT_CHAIN_ORDER, CMD.REPORT_ENABLE_MASK, CMD.REPORT_ISF, CMD.COMPARE_REPORT]);
 
 function onGraph(isDump) {
     const g = device.model.graph;
     if (isDump) {
         synced = true;
         api.synced?.();
-        if (!applying && !exporting && !working) api.status('State synchronized successfully!', 'ok');
+        if (!applying && !exporting && !working && changing === null) api.status('State synchronized successfully!', 'ok');
         for (const id of ALWAYS_ON) {                   // a preset of the display left it off
             const b = device.model.blocks[id];
             if (b && !b.on && id !== MODULE.MMPARAMGAIN) { b.on = 1; api.sendFrame(buildEnableModule(id)); }
@@ -172,6 +176,7 @@ function onBlocks() {
 /** Connected or not. The drawing stays: when the same graph comes back, a short interruption costs no edits. */
 function connection() {
     transfer.cancel('The connection was lost');
+    ab.lost();
     mode = null;
     synced = false;
     if (drag) stopDrag();
@@ -181,7 +186,7 @@ function connection() {
 // ─── Apply ───────────────────────────────────────────────────────────────────
 
 function apply() {
-    if (!draft.changed || applying) return;
+    if (!draft.changed || applying || changing !== null) return;
     const settings = draft.file?.settings;
     applying = { graph: graph(), settings: settings && Object.keys(settings).length ? settings : undefined };
     applying.changed = [...schemCore.changed(graph(), draft.base), ...Object.keys(applying.settings ?? {}).map(Number)];
@@ -204,6 +209,45 @@ function finish(error, block) {
     showPanel();
 }
 
+// ─── Two settings side by side ───────────────────────────────────────────────
+
+const canCompare = () => api.connected() && synced && !!device.model.compare && !!graph() && !applying && !exporting && !working && changing === null;
+
+/** to: 0 or 1 if A or B is to run then, undefined: nothing else changes. */
+async function inComparison(job, to) {
+    if (!canCompare()) return;
+    changing = to ?? -1;
+    if (drag) stopDrag();
+    dom.main.inert = to !== undefined;
+    showBar();
+    try { await job(); }
+    catch (e) { if (api.connected()) api.status(`${to === undefined ? 'No comparison' : `${'AB'[to]} is not complete`}. ${e.message}`, 'error'); }
+    if (to !== undefined) {
+        for (const id in switched) delete switched[id];
+        if (api.connected()) onGraph(true);
+    }
+    changing = null;
+    dom.main.inert = false;
+    showBar();
+}
+
+function pick(i) { if (i !== ab.slot && !draft.changed) inComparison(() => ab.pick(i), i); }
+
+function showCompare() {
+    const slot = changing >= 0 && changing !== null ? changing : ab.slot, trims = ab.trims(), able = canCompare();
+    dom.compare.style.display = device.model.compare ? '' : 'none';
+    dom.compare.classList.toggle('sc-comparing', ab.on);
+    dom.compareOn.setAttribute('aria-pressed', ab.on);
+    dom.compareOn.disabled = !able;
+    dom.picks.forEach((b, i) => {
+        b.setAttribute('aria-pressed', slot === i);
+        b.setAttribute('aria-disabled', !able || draft.changed);
+        b.lastChild.textContent = trims ? `${(Math.round(trims[i] * 10) / 10 || 0).toFixed(1)} dB` : '–';
+    });
+    dom.copy.textContent = slot === 1 ? 'Copy B to A' : 'Copy A to B';
+    dom.copy.disabled = !able || ab.slot === null;
+}
+
 // ─── Files ───────────────────────────────────────────────────────────────────
 
 /**
@@ -211,7 +255,7 @@ function finish(error, block) {
  * edits that are not applied are still there if the graph is the same then.
  */
 async function task(job) {
-    if (applying || exporting || working) throw new Error('Wait until the file is applied');
+    if (applying || exporting || working || changing !== null) throw new Error('Wait until the file is applied');
     working = true;
     draw();
     try { return await job(transfer, device); }
@@ -585,7 +629,7 @@ function showSelection() {
 
 function showBar() {
     const g = graph();
-    dom.apply.disabled = !draft.changed || !!applying || working;
+    dom.apply.disabled = !draft.changed || !!applying || working || changing !== null;
     dom.apply.textContent = applying ? 'Applying…' : 'Apply';
     dom.pending.style.visibility = draft.changed ? '' : 'hidden';
     dom.undo.disabled = !draft.canUndo;
@@ -594,7 +638,8 @@ function showBar() {
     dom.auto.style.display = g && !g.canLay ? 'none' : '';
     dom.auto.disabled = !wireAt(selected?.wire)?.course;
     dom.arrange.disabled = dom.factory.disabled = !g;
-    dom.exp.disabled = dom.imp.disabled = !g || !!applying || exporting;
+    dom.exp.disabled = dom.imp.disabled = !g || !!applying || exporting || changing !== null;
+    showCompare();
     showSource();
     const sub = !!g?.nodes.some(n => n.kind === KIND.OUT_SUB);
     const aux = !!g?.nodes.some(n => n.kind === KIND.IN_AUX), there = { mono: !g || sub, aux: aux || blockModel.hasAux(device.model) };
@@ -978,6 +1023,11 @@ function init(io) {
     dom.file.accept = '.json,application/json';
     dom.file.hidden = true;
     dom.file.addEventListener('change', () => { const f = dom.file.files[0]; dom.file.value = ''; if (f && draft.base && !applying) importFile(f); });
+    dom.compare = el(bar, 'span', 'sc-compare');
+    dom.compareOn = button(dom.compare, 'btn btn-outline btn-sm', 'Compare', () => inComparison(() => ab.on ? ab.stop() : ab.start()));
+    const picks = el(dom.compare, 'span', 'sc-picks');
+    dom.picks = ['A', 'B'].map((name, i) => { const b = button(picks, '', name, () => pick(i)); el(b, 'span', '', ''); return b; });
+    dom.copy = button(dom.compare, 'btn btn-outline btn-sm', '', () => { ab.copy(); api.status(dom.copy.textContent.replace(/^Copy (.) to (.)$/, '$2 is the same as $1 now'), 'ok'); });
     const z = el(bar, 'span', 'sc-zoom');
     dom.listen = el(bar, 'label', 'sc-listen');
     el(dom.listen, 'span', '', 'Source');
@@ -1023,14 +1073,15 @@ function init(io) {
     registerOutTab('schem', 'Schematic', root, () => { if (graph() && !drag) placeAll(); });
     draw();
 
-    setInterval(() => { if (panel?.poll && !applying && !working && shown() && api.connected() && device.model.blocks[panel.id]?.runs) api.sendFrame(panel.poll); }, 100);
+    setInterval(() => { const f = api.connected() && !working && changing === null && ab.beat(); if (f) api.sendFrame(f); }, 1000);
+    setInterval(() => { if (panel?.poll && !applying && !working && changing === null && shown() && api.connected() && device.model.blocks[panel.id]?.runs) api.sendFrame(panel.poll); }, 100);
     setInterval(() => {
-        if (!shown() || !api.connected() || !device.model.graph || applying || working) return;
+        if (!shown() || !api.connected() || !device.model.graph || applying || working || changing !== null) return;
         api.sendFrame(buildFrame(CMD.GET_BLOCKS, MODULE.SYSTEM));
         api.sendFrame(buildFrame(CMD.GET_CORE_LOAD, MODULE.SYSTEM));
     }, 1000);
 }
 
-/** busy(): a file goes to the device, a preset that is saved now would have half of it. */
-return { init, onFrame, connection, overrides, task, model: () => device.model, pending: () => draft.changed, busy: () => working || !!applying?.settings };
+/** busy(): a file or the other one of two settings goes to the device, a preset that is saved now would have half of it. */
+return { init, onFrame, connection, overrides, task, model: () => device.model, pending: () => draft.changed, busy: () => working || changing !== null || !!applying?.settings };
 })();

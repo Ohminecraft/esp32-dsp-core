@@ -7,6 +7,7 @@
  *
  * Another type or slope, or a frequency far away, would click or make the bass swell. Those are designed into a second EQ. The
  * block fades out, changes over and fades in again, one block of samples each. Small steps of the frequency go on as they are.
+ * The Q of the filters are hidden parameters: with others the two sides do not add up any more.
  */
 
 #ifndef CROSSOVER_H
@@ -43,6 +44,7 @@ protected:
 private:
     uint8_t _moduleId = 0;
     int32_t _type = 0, _slope = 0, _freq = 80;
+    float   _q4 = 0.70711f, _q8a = 0.54120f, _q8b = 1.30656f;       // hidden (dsp_blocks.h): Q of the bands, LR4 and LR8
     ParametricEQ _eq[2];
     int     _used   = 0;                        // the EQ that plays
     int32_t _usedHz = 80;                       // and its frequency
@@ -51,6 +53,9 @@ private:
 
     void set(int32_t& value, int32_t to);
     void design(ParametricEQ& eq);
+    void changeQ();                             // after one of them was changed
+    float bandQ(int i) const { return _slope ? (i & 1 ? _q8b : _q8a) : i < 2 ? _q4 : 0.0f; }        // 0: not used
+    static int16_t wire(float q) { return (int16_t)(q * 1024.0f + 0.5f); }
 };
 
 #endif // CROSSOVER_H

@@ -204,7 +204,34 @@ static void changes() {
     drop(m);
 }
 
+// The battery gets weak: every Limiter lowers its ceiling by as much of its own cut as setBattery() says
+static void battery() {
+    const auto loud = [](long i, int) { return 0.9 * sin(2 * M_PI * 1000 * i / 48000); };
+    const auto top = [&](float cut, float part) {
+        Limiter* m = make(48000); m->setBatteryCut(cut); Limiter::setBattery(part);
+        const Sound y = play(*m, record(6, 48000, loud)); drop(m); Limiter::setBattery(0);
+        return dB(loudest(y, y.size() - 48000));
+    };
+    check(fabs(top(12, 1) + 13) < 0.1, "empty battery: the ceiling is lower by the cut", top(12, 1));
+    check(top(12, 0.5f) < -3.5 && top(12, 0.5f) > -8.5, "half of the way", top(12, 0.5f));
+    check(fabs(top(12, 0) - dB(0.9)) < 0.1, "full battery: as set", top(12, 0));
+    Limiter *a = make(48000), *b = make(48000); b->setBatteryCut(6); Limiter::setBattery(1);
+    const Sound x = music(0.5, 48000, 12000, 8, 5), y = play(*a, x);
+    Limiter::setBattery(0); const Sound z = play(*b, x);
+    check(memcmp(y.data(), z.data(), y.size() * sizeof(float)) == 0, "without a cut, or with a full battery: bit by bit the same", 0);
+    drop(a); drop(b);
+    // It comes and goes without a click
+    Limiter* m = make(48000, -6); m->setBatteryCut(12); double most = 0;
+    const Sound q = play(*m, record(4, 48000, [](long i, int) { return 1.2 * sin(2 * M_PI * 100 * i / 48000); }), [](int k) { Limiter::setBattery(k / 100 & 1 ? 1 : 0); });
+    for (size_t i = 48000; i + 4 < q.size(); i += 2) most = std::max(most, (double)fabsf(q[i + 2] - 2 * q[i] + q[i - 2]));
+    check(most < 3e-3, "to and fro while it plays: largest bend", most);
+    Limiter::setBattery(NAN); m->setBatteryCut(99); const float high = m->getBatteryCut(); m->setBatteryCut(NAN);
+    check(high == 24 && m->getBatteryCut() == 0 && fabs(top(6, NAN) - dB(0.9)) < 0.1, "battery: values outside are limited, NaN is none", high);
+    Limiter::setBattery(0); drop(m);
+}
+
 int main() {
+    battery();
     ceiling();
     between();
     quiet();

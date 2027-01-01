@@ -18,7 +18,7 @@
 #define LOUDNESS_H
 
 #include "dsp_module.h"
-#include "helper/biquad.h"
+#include "helper/k_meter.h"
 
 class Loudness : public DspModule {
     friend struct BlockParams;
@@ -42,10 +42,10 @@ public:
     float   getReference() const { return _reference; }
     float   getMaxBoost()  const { return _maxBoost; }
 
-    float getMomentary()  const { return lufs(_momentary); }       // LUFS, -96 = nothing
-    float getShortTerm()  const { return lufs(_shortTerm); }
+    float getMomentary()  const { return lufs(_meter.momentary); }       // LUFS, -96 = nothing
+    float getShortTerm()  const { return lufs(_meter.shortTerm); }
     float getIntegrated() const { return lufs(_integrated); }
-    float getBoostDb()    const { return _quieter * DB_PER_PHON; }  // at 20 Hz
+    float getBoostDb()    const { return _quieter * _perPhon; }  // at 20 Hz
 
     bool hasFilters() const override { return true; }
 
@@ -53,21 +53,26 @@ protected:
     void useFilterForm() override;
 
 private:
-    static constexpr float DB_PER_PHON = 0.524f;        // of the curve at 20 Hz
-    static constexpr float OFFSET      = -0.648f;       // -0.691 of BS.1770, and 0.043 that its high-pass has above 1
-    static constexpr int   LAST = 30, BINS = 80;        // steps of 100 ms for the short-term value, classes from -70 LUFS
+    static constexpr int   BINS = 80;                   // classes of 1 dB from -70 LUFS
 
-    static float lufs(float power);
+    float lufs(float power) const;
     void design();
     void tick();
 
     uint8_t _moduleId  = 0;
     int32_t _strength  = 100;
     float   _fullScale = 100.0f, _reference = 80.0f, _maxBoost = 12.0f;
-    float   _averageMs = 2000.0f, _gateDb = -70.0f;     // hidden (dsp_blocks.h)
+    // Hidden (dsp_blocks.h)
+    float   _averageMs = 2000.0f, _gateDb = -70.0f;
+    float   _lowHz = 27.5f, _midHz = 133.5f, _trebleHz = 8988.0f, _trebleQ = 0.745f;        // the filters that were fitted to ISO 226
+    float   _perPhon = 0.524f;                          // dB of the curve at 20 Hz
+    float   _offset  = KMeter::OFFSET;
+    float   _percent[3] = { 100.0f, 100.0f, 100.0f };   // of the gains of the three filters
 
-    Biquad _shelf, _rumble, _treble;                    // K-weighting: the first two
+    KMeter _meter;
+    Biquad _treble;
     float  _lowCoef = 0.0f, _midCoef = 0.0f, _guardCoef = 0.0f;
+    float  _part[3] = { 1.0f, 1.0f, 1.0f };
     float  _low[2] = {}, _mid[2] = {};
     float  _gain[3] = {};
     float  _guard = 1.0f;
@@ -75,14 +80,10 @@ private:
     float  _power   = 0.0f;                             // average, for the compensation
     float  _quieter = 0.0f;                             // phon
 
-    // Meter
-    int    _step = 4800, _filled = 0;                   // frames in 100 ms
-    float  _sum  = 0.0f;
-    float  _last[LAST] = {};
-    int    _at = 0, _have = 0;
+    // Integrated loudness
     float  _binPower[BINS] = {};
     uint32_t _binCount[BINS] = {};
-    float  _momentary = 0.0f, _shortTerm = 0.0f, _integrated = 0.0f;
+    float  _integrated = 0.0f;
 };
 
 #endif // LOUDNESS_H

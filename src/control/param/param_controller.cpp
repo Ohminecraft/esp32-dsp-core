@@ -119,7 +119,19 @@ void ParamController::flushResults() {
 // handleCommand — main dispatch
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Does it change how the effects sound? The volume does not count. */
+static bool changesSound(const UartCommand& cmd) {
+    switch (cmd.cmd) {
+        case CMD_SET_PARAM: case CMD_ENABLE_MODULE: case CMD_DISABLE_MODULE:
+        case CMD_SET_EQ_BAND: case CMD_SET_DYNEQ_LOW_BAND: case CMD_SET_DYNEQ_HIGH_BAND: case CMD_SET_DYNEQ_THRESH:
+        case CMD_SET_ISF_PRESET: case CMD_SET_ISF_BAND_PARAMS: case CMD_SET_ISF_CONFIG:
+        case CMD_SET_CHAIN_ORDER: case CMD_SET_GRAPH: case CMD_LOAD_PRESET: return cmd.moduleId != MODULE_ID_MMPARAM_GAIN;
+        default: return false;
+    }
+}
+
 void ParamController::handleCommand(const UartCommand& cmd) {
+    if (changesSound(cmd)) g_compare.touched();
     switch (cmd.cmd) {
         case CMD_ENABLE_MODULE:
             dispatchQueued(cmd);
@@ -220,7 +232,7 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_SYS_SET: {
             const uint8_t key = cmd.data[0];
             const float   v   = cmd.dataLen >= 5 ? extractFloat(&cmd.data[1]) : NAN;
-            const bool battery = key >= SYS_KEY_BATT_CELLS && key <= SYS_KEY_BATT_SHUNT;
+            const bool battery = (key >= SYS_KEY_BATT_CELLS && key <= SYS_KEY_BATT_SHUNT) || key == SYS_KEY_BATT_LIMIT_V;
 #ifdef HAS_PANEL
             if (key >= SYS_KEY_ENC_TURN && key <= SYS_KEY_TONE_DB) {
                 _uart->sendAck(MODULE_ID_SYSTEM, cmd.dataLen >= 5 && g_panel.set(key, v) ? 0 : 1);
@@ -269,6 +281,17 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_SOUND_DATA:
             if (_sounds) _sounds->command(cmd, *_uart);
             else if (cmd.cmd == CMD_SOUND) _uart->sendAck(MODULE_ID_SYSTEM, 1);
+            break;
+
+        case CMD_TEST:                              // `test` in the CLI of the app
+#ifdef USING_SUB_OUT
+            g_test.command(cmd, *_uart, _aq, _pipeline->getSubGain().isEnabled());
+#else
+            g_test.command(cmd, *_uart, _aq, false);
+#endif
+            break;
+        case CMD_COMPARE:                           // A and B in the Schematic tab of the app
+            g_compare.command(cmd, *_uart, _aq, _pipeline->getSampleRate());
             break;
 
         // ── Bluetooth AT passthrough (`atcmd` in the CLI of the app) ────────────
@@ -660,6 +683,7 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 0, l.getCeiling());
             sendParam(id, 1, l.getRelease());
             sendParam(id, 2, l.getLookahead());
+            sendParam(id, 3, l.getBatteryCut());
             break;
         }
         case BLOCK_DELAY:
@@ -678,6 +702,20 @@ void ParamController::sendBlock(uint8_t id) {
             sendParam(id, 1, l.getFullScale());
             sendParam(id, 2, l.getReference());
             sendParam(id, 3, l.getMaxBoost());
+            break;
+        }
+        case BLOCK_LEVELER: {
+            const Leveler& l = static_cast<const Leveler&>(*m);
+            sendParam(id, 0, l.getTarget());
+            sendParam(id, 1, l.getMaxBoost());
+            sendParam(id, 2, l.getMaxCut());
+            sendParam(id, 3, l.getTime());
+            break;
+        }
+        case BLOCK_STEREO_WIDTH: {
+            const StereoWidth& w = static_cast<const StereoWidth&>(*m);
+            sendParam(id, 0, (float)w.getWidth());
+            sendParam(id, 1, (float)w.getMonoBass());
             break;
         }
         case BLOCK_DRC: {
@@ -783,6 +821,13 @@ void ParamController::sendMeter(uint8_t id) {
                 put(l.getBoostDb());
                 break;
             }
+            case BLOCK_LEVELER: {
+                const Leveler& l = static_cast<const Leveler&>(*m);
+                cmd = CMD_REPORT_LEVELER;
+                put(l.getLevel());
+                put(l.getGainDb());
+                break;
+            }
             case BLOCK_DRC:             // bands 0 (low), 1 (mid), 2 (high), 3
                 cmd = CMD_REPORT_DRC;
                 for (uint8_t b = 0; b < 4; b++) put(static_cast<const DRC&>(*m).getBandGainDb(b));
@@ -853,6 +898,8 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     logStreamReportCapability(*_uart);      // the app shows the "CLI" tab only when it sees this
     reportSystem();
     if (_sounds) _sounds->report(*_uart);
+    g_test.report(*_uart);
+    g_compare.report(*_uart);
     if (CrashRecord::text()[0]) CrashRecord::report(*_uart);
     FirmwareInfo::report(*_uart);
 
@@ -1123,6 +1170,7 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
                 case 0: l.setCeiling(fValue);   break; // dBTP
                 case 1: l.setRelease(fValue);   break; // ms
                 case 2: l.setLookahead(fValue); break; // ms
+                case 3: l.setBatteryCut(fValue); break; // dB
             }
             break;
         }
@@ -1145,6 +1193,24 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
                 case 1: l.setFullScale(fValue); break; // dB SPL at 0 LUFS
                 case 2: l.setReference(fValue); break; // phon
                 case 3: l.setMaxBoost(fValue);  break; // dB
+            }
+            break;
+        }
+        case BLOCK_LEVELER: {
+            Leveler& l = static_cast<Leveler&>(*m);
+            switch (paramId) {
+                case 0: l.setTarget(fValue);   break; // LUFS
+                case 1: l.setMaxBoost(fValue); break; // dB
+                case 2: l.setMaxCut(fValue);   break; // dB
+                case 3: l.setTime(fValue);     break; // s
+            }
+            break;
+        }
+        case BLOCK_STEREO_WIDTH: {
+            StereoWidth& w = static_cast<StereoWidth&>(*m);
+            switch (paramId) {
+                case 0: w.setWidth(iValue);    break; // %
+                case 1: w.setMonoBass(iValue); break; // Hz, 0 = off
             }
             break;
         }
@@ -1445,6 +1511,7 @@ bool ParamController::setBattery(uint8_t key, float v) {
     if      (key == SYS_KEY_BATT_CELLS && in(1.0f, 6.0f))       cfg.cellS     = (uint8_t)v;
     else if (key == SYS_KEY_BATT_MAH   && in(100.0f, 20000.0f)) cfg.cellMah   = (uint32_t)v;
     else if (key == SYS_KEY_BATT_SHUNT && in(1.0f, 1000.0f))    cfg.shuntMOhm = (uint32_t)v;
+    else if (key == SYS_KEY_BATT_LIMIT_V && in(3.599f, 4.201f)) cfg.limitMv   = (uint16_t)lroundf(v * 1000.0f);
     else return false;
     _batteryMgr->setConfig(cfg);
     return true;
@@ -1467,10 +1534,11 @@ void ParamController::reportSystem() {
 #endif
     if (!_batteryMgr || !_batteryMgr->isPresent()) return;
     const BatteryConfig cfg = _batteryMgr->config();
-    const float values[] = { (float)cfg.cellS, (float)cfg.cellMah, (float)cfg.shuntMOhm };      // in the order of the keys
-    for (uint8_t i = 0; i < 3; i++) {
-        uint8_t pkt[5] = { (uint8_t)(SYS_KEY_BATT_CELLS + i) };
-        packFloat(&pkt[1], values[i]);
+    const struct { uint8_t key; float value; } values[] = { { SYS_KEY_BATT_CELLS, (float)cfg.cellS }, { SYS_KEY_BATT_MAH, (float)cfg.cellMah }, { SYS_KEY_BATT_SHUNT, (float)cfg.shuntMOhm },
+        { SYS_KEY_BATT_LIMIT_V, cfg.limitV() }, { SYS_KEY_BATT_LIMIT, roundf(100.0f * _batteryMgr->limitPart()) } };
+    for (const auto& v : values) {
+        uint8_t pkt[5] = { v.key };
+        packFloat(&pkt[1], v.value);
         _uart->sendFrame(CMD_SYS_REPORT, MODULE_ID_SYSTEM, pkt, sizeof(pkt));
     }
 }

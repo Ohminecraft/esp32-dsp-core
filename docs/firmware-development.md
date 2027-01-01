@@ -122,10 +122,13 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 |---|---|
 | `graph`, `blocks`, `swap` | compiler of the effect graph, every block type, switching without clicks, mixers and their delays, second input, mono and stereo sub |
 | `filter`, `compander`, `bassenh`, `dcblock` | curves and noise of both kinds of filters, the Compander, the Bass Enhancer and the DC Blocker against their formulas |
+| `detector` | how far the level that Compander and DRC measure is from the true one, with `measure` at `classic` and at `exact` |
 | `isf` | the level the ISF reads, and that it does not go to and fro near a threshold |
 | `limiter` | no sample above the ceiling, the true peak measured by a longer interpolation, its delay, release and distortion |
 | `xover`, `delay` | response and sum of the two sides of a crossover, delay to the sample, no clicks when they are changed |
 | `loudness` | the meter against ITU-R BS.1770 and the cases of EBU Tech 3341, the curve against ISO 226 |
+| `leveler`, `width` | songs of different loudness come out alike, a quiet passage is hardly raised, and no peak goes above full scale; width and mono bass against their formulas, and the sum of both channels does not change |
+| `signal`, `compare` | level, frequency and spectrum of the test signals, where they come out and that they end; A and B come out equally loud, whatever the volume |
 | `exciter` | what folds back with and without oversampling, its delay, switching it while it plays |
 | `preset`, `slots` | presets, and those of older firmware |
 | `graph_cmd`, `control`, `protocol` | commands, also from several tasks at once |
@@ -139,6 +142,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `audio_io`, `system`, `prof` | I2S setup and fades, mute, CPU profile |
 | `panel` | encoder and potentiometers without a display: gestures, actions, what is stored and what the app is told |
 | `latch`, `sound`, `bt` | power latch, storing and playing the sounds, and asking a simulated Bluetooth module for its device |
+| `battery` | the battery monitor: how long the voltage has to be low, and what the Limiters get from it |
 | `wifi`, `ws_out` | the radio is started once, and its driver stores nothing by itself; an app that confirms slowly or not at all does not use up the RAM |
 | `usb`, `crash` | the USB port over a restart; the record of a crash without a core dump |
 

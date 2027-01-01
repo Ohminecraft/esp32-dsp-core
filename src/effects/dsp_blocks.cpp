@@ -115,6 +115,8 @@ struct BlockParams {
         f.hidden(c._maxGainDb, 0, 36, 36);
         f.hidden(c._maxCutDb,  0, 96, 96);
         f.hidden(c._glideMs,   1, 1000, 20);
+        f.hidden(c._measure,   0, 1, 0);
+        f.hidden(c._holdMs,    1, 200, 25);
     }
     static void changed(Compander& c) { c.recalcCoeffs(); }
     // An item is a point of the curve. The level of the first one is in the head, too: that of older records.
@@ -168,8 +170,9 @@ struct BlockParams {
         f.hidden(b._rmsMs,        1, 500, 20);
         f.hidden(b._guardMs,      1, 2000, 40);
         f.hidden(b._ceilingDb,    -24, 0, 0);
+        f.hidden(b._zoneGapDb,    0.1f, 12, 0.5f);
     }
-    static void changed(DynamicBass& b) { b.recalcFilters(); }
+    static void changed(DynamicBass& b) { b.recalcFilters(); b.updateThresholds(); }
 
     // ── Bass Enhancer ──
     template <class F> static void head(F& f, BassEnhancer& b) {
@@ -188,6 +191,11 @@ struct BlockParams {
         f.hidden(b._guardMs,     1, 2000, 40);
         f.hidden(b._ceilingDb,   -24, 0, 0);
         f.f32(b.getLookahead(), 0.0f, [&](float v) { b.setLookahead(v); });
+        f.hidden(b._averageMs,   10, 10000, 500);
+        f.hidden(b._raiseMs,     1, 1000, 21);
+        f.hidden(b._changeMs,    1, 1000, 10);
+        f.hidden(b._knee,        100, 20000, 1930);
+        f.hidden(b._floor,       0, 0.5f, 0.125f);
     }
     static void changed(BassEnhancer& b) { b.design(); b.targets(); }
 
@@ -201,6 +209,7 @@ struct BlockParams {
         f.f32(l.getCeiling(),   -1.0f,  [&](float v) { l.setCeiling(v); });
         f.f32(l.getRelease(),   100.0f, [&](float v) { l.setRelease(v); });
         f.f32(l.getLookahead(), 2.0f,   [&](float v) { l.setLookahead(v); });
+        f.f32(l.getBatteryCut(), 0.0f,  [&](float v) { l.setBatteryCut(v); });
     }
 
     // ── Delay ──
@@ -214,7 +223,11 @@ struct BlockParams {
         f.u8 ((uint8_t)c.getType(),  0, [&](uint8_t v) { c.setType(v); });
         f.u8 ((uint8_t)c.getSlope(), 0, [&](uint8_t v) { c.setSlope(v); });
         f.i32(c.getFreq(),          80, [&](int32_t v) { c.setFreq(v); });
+        f.hidden(c._q4,  0.3f, 4, 0.70711f);
+        f.hidden(c._q8a, 0.3f, 4, 0.54120f);
+        f.hidden(c._q8b, 0.3f, 4, 1.30656f);
     }
+    static void changed(Crossover& c) { c.changeQ(); }
 
     // ── Loudness ──
     template <class F> static void head(F& f, Loudness& l) {
@@ -224,7 +237,37 @@ struct BlockParams {
         f.f32(l.getMaxBoost(),  12.0f,  [&](float v) { l.setMaxBoost(v); });
         f.hidden(l._averageMs,  200.0f, 20000.0f, 2000.0f);
         f.hidden(l._gateDb,     -90.0f, -40.0f,   -70.0f);
+        f.hidden(l._lowHz,      10.0f, 100.0f, 27.5f);
+        f.hidden(l._midHz,      50.0f, 1000.0f, 133.5f);
+        f.hidden(l._trebleHz,   2000.0f, 16000.0f, 8988.0f);
+        f.hidden(l._trebleQ,    0.3f, 4.0f, 0.745f);
+        f.hidden(l._perPhon,    0.1f, 2.0f, 0.524f);
+        f.hidden(l._offset,     -12.0f, 12.0f, -0.648f);
+        for (float& p : l._percent) f.hidden(p, 0.0f, 200.0f, 100.0f);
     }
+    static void changed(Loudness& l) { l.design(); }
+
+    // ── Leveler ──
+    template <class F> static void head(F& f, Leveler& l) {
+        f.f32(l.getTarget(),   -16.0f, [&](float v) { l.setTarget(v); });
+        f.f32(l.getMaxBoost(), 6.0f,   [&](float v) { l.setMaxBoost(v); });
+        f.f32(l.getMaxCut(),   12.0f,  [&](float v) { l.setMaxCut(v); });
+        f.f32(l.getTime(),     15.0f,  [&](float v) { l.setTime(v); });
+        f.hidden(l._gateDb,   -80.0f, -20.0f,  -50.0f);
+        f.hidden(l._jump,     0.0f,   20.0f,   4.0f);
+        f.hidden(l._gap,      0.5f,   20.0f,   2.0f);
+        f.hidden(l._rise,     0.1f,   60.0f,   3.0f);
+        f.hidden(l._fall,     0.1f,   100.0f,  12.0f);
+        f.hidden(l._peakFall, 0.1f,   60.0f,   0.5f);
+    }
+
+    // ── Stereo Width ──
+    template <class F> static void head(F& f, StereoWidth& w) {
+        f.i32(w.getWidth(),    100, [&](int32_t v) { w.setWidth(v); });
+        f.i32(w.getMonoBass(), 0,   [&](int32_t v) { w.setMonoBass(v); });
+        f.hidden(w._q, 0.3f, 2.0f, 0.70711f);
+    }
+    static void changed(StereoWidth& w) { w.design(); }
 
     // ── Dynamic EQ: an item is band i of the low EQ and of the high EQ ──
     template <class F> static void head(F& f, DynamicEQ& d) {
@@ -257,7 +300,10 @@ struct BlockParams {
         f.i32(d._fc[1],  6000,                 [&](int32_t v) { d.setCrossoverFreq(1, v); });
         f.i32(d._qLp,    724,                  [&](int32_t v) { d.setCrossoverQ(0, v); });
         f.i32(d._qHp,    724,                  [&](int32_t v) { d.setCrossoverQ(1, v); });
+        f.hidden(d._measure, 0, 1, 0);
+        f.hidden(d._holdMs,  1, 200, 25);
     }
+    static void changed(DRC& d) { finish(d); }
     template <class F> static void item(F& f, DRC& d, int i) {
         // Not through the setters: in fullband mode they send every band to band 0. finish() does the rest of their work.
         DRCBand& b = d._bands[i];
@@ -327,6 +373,8 @@ template <class F> static bool withType(DspModule& m, F f) {
         case BLOCK_DELAY:        f(static_cast<Delay&>(m));                 return true;
         case BLOCK_CROSSOVER:    f(static_cast<Crossover&>(m));             return true;
         case BLOCK_LOUDNESS:     f(static_cast<Loudness&>(m));              return true;
+        case BLOCK_LEVELER:      f(static_cast<Leveler&>(m));               return true;
+        case BLOCK_STEREO_WIDTH: f(static_cast<StereoWidth&>(m));           return true;
         default:                 return false;
     }
 }
@@ -478,6 +526,8 @@ DspModule* createBlock(uint8_t type, uint8_t id, int32_t sampleRate) {
         case BLOCK_DELAY:        m = make<Delay>(id, sampleRate);                 break;
         case BLOCK_CROSSOVER:    m = make<Crossover>(id, sampleRate);             break;
         case BLOCK_LOUDNESS:     m = make<Loudness>(id, sampleRate);              break;
+        case BLOCK_LEVELER:      m = make<Leveler>(id, sampleRate);               break;
+        case BLOCK_STEREO_WIDTH: m = make<StereoWidth>(id, sampleRate);           break;
     }
     if (!m) return nullptr;
     if (type == BLOCK_ISF && !static_cast<IndexSelectableFilter*>(m)->ready()) { destroyBlock(m); return nullptr; }

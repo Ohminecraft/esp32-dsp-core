@@ -3,6 +3,9 @@
  * @brief True-peak limiter with lookahead: nothing leaves it above the ceiling
  *
  * The only effect that may sit behind Post Gain or Sub Gain (see dsp_graph.h).
+ *
+ * With a battery monitor it also spares a weak battery: setBattery() says how weak it is, and each Limiter lowers its ceiling by
+ * that part of its own setBatteryCut().
  */
 
 #ifndef LIMITER_H
@@ -36,6 +39,11 @@ public:
     /** Time the gain has to come down before a peak, 0.5 to 5 ms. Starts the delay line again. */
     void  setLookahead(float ms);
     float getLookahead() const { return _lookaheadMs; }
+    /** How much lower the ceiling is with an empty battery, 0 to 24 dB. */
+    void  setBatteryCut(float db);
+    float getBatteryCut() const { return _batteryDb; }
+    /** For all of them, from any task: 0 = the battery is good, 1 = empty (BatteryMonitor::onLimit()). */
+    static void setBattery(float part);
 
     /** For the meter: true peak that came in with the last block, and the lowest gain in it. dB */
     float getLevelDb() const;
@@ -53,6 +61,9 @@ private:
     float    _lookaheadMs = 2.0f;
 
     float    _ceiling = 1.0f;                   // linear
+    float    _batteryDb = 0.0f, _batteryPart = 0.0f;    // in dB, and what it takes off the ceiling as a part of it
+    float    _cut     = 1.0f;                   // factor for the ceiling now: glides
+    static volatile float s_battery;
     float    _back    = 0.0f;                   // part of the way back to go in one group
     int      _boxA = 1, _boxB = 1;              // groups the two averages go over
     int      _delay = 0;                        // samples

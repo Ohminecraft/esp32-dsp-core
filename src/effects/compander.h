@@ -12,6 +12,10 @@
  * "RMS" is the average magnitude of both channels over the average time, as such a level is often made: a sine reads 3.9 dB
  * below its peak, 0.9 dB less than its true RMS value. The gain is calculated every 8 samples; with RMS or with an attack and
  * release of its own it goes in straight lines in between.
+ *
+ * All of this is the classic way to measure the level. The other one (hidden parameter `measure`) takes the peak itself (see
+ * PeakHold) or the true RMS value, the mean power of both channels, calculates in dB without the usual 0.05 dB of error, and
+ * the gain always goes in straight lines.
  */
 
 #ifndef COMPANDER_H
@@ -104,6 +108,8 @@ private:
     CompanderKnee _knees[COMP_KNEES];
     float   _maxGainDb = 36.0f, _maxCutDb = 96.0f;      // hidden (dsp_blocks.h): limits of the curve
     float   _glideMs   = 20.0f;
+    float   _measure   = 0.0f;                          // 0 = classic, 1 = exact
+    float   _holdMs    = 25.0f;                         // exact: PeakHold
 
     // ── Cached computed values (recalculated by recalcCoeffs) ──
     // The curve: points from low to high, section i is below point i and the last one above all of them
@@ -118,9 +124,12 @@ private:
     float _releaseCoeff;    // envelope release coefficient, both are the average time with RMS
     float _gainAttackCoeff, _gainReleaseCoeff;
     float _glideCoeff;
+    float _fall, _averageCoeff;     // exact: what is left of the peak after a sample, and the average time in steps of 8 samples
+    int   _hold;
 
     // ── Run-time state ──
     EnvelopeState _state;
+    float _sum = 0.0f;              // exact RMS: power of the samples since the last step
     float _smoothDb = 0.0f;         // gain after its attack and release
     float _glideDb  = 0.0f;         // what is left of a change, see glideFrom()
     float _applied  = 1.0f;         // gain that the signal gets, and its change from sample to sample while it glides
@@ -140,6 +149,7 @@ private:
     float _blk[BLK];
 
     void recalcCoeffs();
+    bool exact() const { return _measure >= 0.5f; }
     __attribute__((always_inline)) inline float curve(float levelDb) const {
         int j = 0;                                              // section
         while (j < _points && levelDb > _level[j]) j++;
@@ -158,7 +168,8 @@ private:
         return g;
     }
     __attribute__((always_inline)) inline float levelDb(float envelope) const {
-        return fast_linear_to_db((envelope < 1.58e-5f) ? 1.58e-5f : envelope);
+        if (envelope < 1.58e-5f) envelope = 1.58e-5f;
+        return exact() ? exact_linear_to_db(envelope) : fast_linear_to_db(envelope);
     }
 };
 

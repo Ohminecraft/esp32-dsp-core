@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Host tests of the firmware: filters, compander, bass enhancer, DC blocker, loudness, level of the ISF, effect graph (compiler, blocks, switching), presets, commands, CLI, Schematic tab and its files,
+# Host tests of the firmware: filters, compander, bass enhancer, DC blocker, loudness, leveler, stereo width, level of the ISF, how levels are measured,
+# effect graph (compiler, blocks, switching), test signals, A/B comparison, presets, commands, CLI, Schematic tab and its files,
 # pipeline, mute logic, I2S clock setup, output fades, the TFT menu and its pages, and the WebSocket connection of the app. Needs g++ with
 # C++20, node for the CLI, the tab and the connection, the packages of the app (npm install) for the last one, and python with pyserial for
 # the script that runs before an upload; run from anywhere.
@@ -44,7 +45,7 @@ objects() {   # <dir>
     rm -rf "${B:?}/$d" && mkdir -p "$B/$d/inc" && cp -r "$t"/include/*.h "$t/include/assets" "$B/$d/inc/"
     sed -i -E 's/^#define USING_(ENCODER|TONE_POTS)\b/\/\/&/' "$B/$d/inc/config.h"
     if [ "${d#*_}" = nosub ]; then sed -i -E 's/^#define USING_SUB_OUT\b/\/\/&/' "$B/$d/inc/config.h"; fi
-    for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp "$t"/src/control/bt_link.cpp "$t"/src/utils/crash_record.cpp "$t"/src/utils/firmware_info.cpp; do
+    for f in "$t"/src/effects/*.cpp "$t"/src/effects/helper/*.cpp "$t"/src/control/param/p*.cpp "$t"/src/control/graph_control.cpp "$t"/src/control/bt_link.cpp "$t"/src/utils/crash_record.cpp "$t"/src/utils/firmware_info.cpp "$t"/src/audio/test_signal.cpp "$t"/src/audio/compare.cpp; do
         [ -f "$f" ] && job compile "$d" "$f"
     done
     stamps+=("$B/$d/stamp")
@@ -65,13 +66,14 @@ link() {      # <dir> <exe> <sources, objects and flags>
     # shellcheck disable=SC2086
     g++ $FLAGS -I"$B/$d/inc" -I"$(tree "$d")/src" -o "$B/$exe.exe" "$@" $LIBS || touch "$B/failed"
 }
-effects() { ls "$B/$1"/*.o | grep -v -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record -e firmware_info; }
-control() { ls "$B/$1"/*.o | grep -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record -e firmware_info; }
+effects() { ls "$B/$1"/*.o | grep -v -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record -e firmware_info -e test_signal -e compare; }
+control() { ls "$B/$1"/*.o | grep -e param_controller -e preset_ -e graph_control -e bt_link -e crash_record -e firmware_info -e test_signal -e compare; }
 fw="$ROOT/src"
 fake="-DHOST_FAKE_TIME"
 wanted graph    && job link new_sub graph test_graph.cpp "$fw/effects/dsp_graph.cpp"
 wanted filter   && job link new_sub filter test_filter.cpp "$fw/effects/helper/biquad.cpp"
 wanted compander && job link new_sub compander test_compander.cpp "$fw/effects/compander.cpp"
+wanted detector && job link new_sub detector test_detector.cpp $(effects new_sub)
 wanted bassenh  && job link new_sub bassenh test_bassenh.cpp "$fw/effects/bass_enhancer.cpp" "$fw/effects/helper/biquad.cpp"
 wanted isf      && job link new_sub isf test_isf.cpp $(effects new_sub)
 wanted dcblock  && job link new_sub dcblock test_dcblock.cpp "$fw/effects/dc_blocker.cpp"
@@ -80,6 +82,8 @@ wanted delay    && job link new_sub delay test_delay.cpp "$fw/effects/delay.cpp"
 wanted xover    && job link new_sub xover test_xover.cpp $(effects new_sub)
 wanted exciter  && job link new_sub exciter test_exciter.cpp "$fw/effects/exciter.cpp" "$fw/effects/helper/biquad.cpp"
 wanted loudness && job link new_sub loudness test_loudness.cpp "$fw/effects/loudness.cpp" "$fw/effects/helper/biquad.cpp"
+wanted leveler  && job link new_sub leveler test_leveler.cpp "$fw/effects/leveler.cpp" "$fw/effects/volume.cpp" "$fw/effects/helper/biquad.cpp"
+wanted width    && job link new_sub width test_width.cpp "$fw/effects/stereo_width.cpp" "$fw/effects/helper/biquad.cpp"
 wanted audio_io && job link new_sub audio_io $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted audio_io && job link new_sub audio_io_mono -DSUB_OUT_CHANNELS=1 $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
 wanted audio_io && job link new_nosub audio_io_nosub $fake test_audio_io.cpp "$fw/audio/audio_io.cpp"
@@ -88,7 +92,7 @@ wanted system   && job link new_sub system -DRELEASE_BUILD $fake test_system.cpp
 # shellcheck disable=SC2046
 wanted menu_params && job link new_sub menu_params -DUSING_DISPLAY $fake test_menu_params.cpp "$fw"/control/display/menu_*.cpp $(control new_sub) $(effects new_sub)
 # shellcheck disable=SC2046
-wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" $(effects new_sub)
+wanted battery  && job link new_sub battery $fake test_battery.cpp "$fw/control/display/battery_monitor.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" "$fw/audio/test_signal.cpp" "$fw/audio/compare.cpp" $(effects new_sub)
 wanted tft      && job link new_sub tft -DUSING_DISPLAY $fake test_tft.cpp "$fw/control/display/st7789.cpp" "$fw"/control/display/touch*.cpp
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
 wanted wifi     && job link new_sub wifi $fake -DREAL_WIFI test_wifi.cpp "$fw/control/wifi/wifi_manager.cpp"
@@ -96,8 +100,11 @@ wanted ws_out   && job link new_sub ws_out $fake -DRELEASE_BUILD -DUSE_BUILTIN_S
 wanted crash    && job link new_sub crash $fake test_crash.cpp "$fw/control/uart_protocol.cpp"
 wanted usb      && job link new_sub usb $fake -DARDUINO_USB_MODE=1 test_usb.cpp "$fw/control/uart_protocol.cpp"
 # shellcheck disable=SC2046
+wanted signal   && job link new_sub signal test_signal.cpp $(control new_sub) $(effects new_sub)
+wanted compare  && job link new_sub compare $fake test_compare.cpp "$fw/audio/compare.cpp" $(control new_sub | grep -v compare) $(effects new_sub)
+# shellcheck disable=SC2046
 wanted sound    && job link new_sub sound $fake -DREAL_SOUNDS test_sound.cpp "$fw/audio/sound_player.cpp" $(control new_sub) $(effects new_sub)
-panel_src="$fw/control/panel.cpp $fw/control/display/encoder.cpp $(echo "$fw"/control/param/p*.cpp) $fw/control/graph_control.cpp $fw/control/bt_link.cpp $fw/utils/crash_record.cpp $fw/utils/firmware_info.cpp"
+panel_src="$fw/control/panel.cpp $fw/control/display/encoder.cpp $(echo "$fw"/control/param/p*.cpp) $fw/control/graph_control.cpp $fw/control/bt_link.cpp $fw/utils/crash_record.cpp $fw/utils/firmware_info.cpp $fw/audio/test_signal.cpp $fw/audio/compare.cpp"
 # shellcheck disable=SC2046,SC2086
 { wanted panel  && job link new_sub panel $fake -DUSING_ENCODER -DUSING_AT_COMMAND_FOR_BT test_panel.cpp "$fw/control/system_control.cpp" $panel_src $(effects new_sub)
   wanted panel  && job link new_nosub panel_pots $fake -DUSING_ENCODER -DUSING_TONE_POTS test_panel.cpp "$fw/control/system_control.cpp" $panel_src $(effects new_nosub); }
@@ -113,7 +120,7 @@ screens() {
     done
     # shellcheck disable=SC2046
     link new_sub screens -I"$LVGL" -I"$conf" -DLV_CONF_INCLUDE_SIMPLE -DRELEASE_BUILD -DUSING_DISPLAY -DUSING_BATTERY_MON $fake test_screens.cpp "$fw"/control/display/menu*.cpp "$fw/control/display/touch_setup.cpp" "$fw"/control/display/ui*.cpp \
-        "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" $(effects new_sub) "$B"/lvgl/*.c.o "$B/lvgl/liblvgl.a"
+        "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" "$fw/audio/test_signal.cpp" "$fw/audio/compare.cpp" $(effects new_sub) "$B"/lvgl/*.c.o "$B/lvgl/liblvgl.a"
 }
 if wanted screens && [ -n "$LVGL" ]; then job screens; fi
 for v in sub nosub; do
@@ -172,7 +179,7 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander bassenh dcblock limiter delay xover exciter isf system audio_io menu_params tft panel battery latch usb wifi ws_out crash sound bt; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander detector bassenh dcblock limiter delay xover exciter isf leveler width system audio_io menu_params tft panel battery latch usb wifi ws_out crash sound signal compare bt; do wanted $t && start $t "$B/$t.exe"; done
 if wanted screens; then
     if [ -n "$LVGL" ]; then rm -rf "$B/pages" && mkdir -p "$B/pages" && start screens "$B/screens.exe" "$B/pages"; else echo "SKIP  screens: no LVGL"; fi
 fi

@@ -12,12 +12,14 @@ import { cliTables } from '../../dsp-control-app/js/cli-core.js';
 import { blockSettings } from '../../dsp-control-app/js/block-settings.js';
 import { schemFile } from '../../dsp-control-app/js/schem-file.js';
 import { graphTransfer } from '../../dsp-control-app/js/graph-transfer.js';
+import { compare } from '../../dsp-control-app/js/compare.js';
 
 let fails = 0;
 const check = (ok, name, more) => { console.log(`${ok ? 'PASS' : 'FAIL'}  file: ${name}`); if (!ok) { fails++; if (more !== undefined) console.log('      ' + (typeof more === 'string' ? more : JSON.stringify(more)).slice(0, 1500)); } };
 const throws = (fn) => { try { fn(); } catch (e) { return e.message; } return ''; };
 const { TYPE, nameOf } = graphCore;
 const edited = (g, fn) => { const c = graphCore.clone(g); fn(c); return c; };
+const isSetting = (f) => ![CMD.COMPARE, CMD.GET_ALL_STATE, CMD.SET_GRAPH].includes(f[2]);
 const pause = (ms) => new Promise(r => setTimeout(r, ms));
 
 // ── The device ──
@@ -52,7 +54,7 @@ function connect() {
     return c;
 }
 /** Every value of the last state dump; without the ones that are measured. */
-const values = (c) => c.dump.filter(b => ![CMD.SYS_REPORT, CMD.LOG_DATA, CMD.REPORT_ISF].includes(b[0])).map(b => {
+const values = (c) => c.dump.filter(b => ![CMD.SYS_REPORT, CMD.LOG_DATA, CMD.REPORT_ISF, CMD.COMPARE_REPORT].includes(b[0])).map(b => {
     b = Buffer.from(b);
     if (b[0] === CMD.REPORT_BLOCKS) for (let o = 4; o + 5 <= b.length; o += 5) b.fill(0, o + 2 + 1, o + 5);
     return b.toString('hex');
@@ -122,7 +124,7 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
 {
     const id = MODULE.DYNAMIC_BASS, set = (i, v) => c.send(buildSetParam(id, PARAM_HIDDEN + i, v)), read = (text) => schemFile.read(text, c.graph()).settings[id].adv;
     set(5, 55.5); const text = await c.write(), adv = JSON.parse(text).blocks.dynbass.settings.adv;
-    check(adv?.rms === 55.5 && adv.punch === 35 && Object.keys(adv).length === 8 && !('adv' in JSON.parse(text).blocks.dyneq.settings) && read(text).rms === 55.5, 'hidden parameters', adv);
+    check(adv?.rms === 55.5 && adv.punch === 35 && Object.keys(adv).length === 9 && !('adv' in JSON.parse(text).blocks.dyneq.settings) && read(text).rms === 55.5, 'hidden parameters', adv);
     const without = (keep) => { const f = JSON.parse(text); if (keep) f.blocks.dynbass.settings.adv = keep; else delete f.blocks.dynbass.settings.adv; return JSON.stringify(f); };
     check(read(without()).rms === 20 && read(without({ punch: 50 })).rms === 20 && read(without({ punch: 50 })).punch === 50, 'hidden parameters that are not in a file have their factory values', read(without()));
     const wide = schemFile.read(without({ rms: 9999, foo: 1 }), c.graph()); check(wide.settings[id].adv.rms === 500 && wide.notes.length === 2 && wide.notes.every(n => n.startsWith('dynbass.adv')), 'hidden parameters: limited, unknown ones left out', wide.notes);
@@ -484,6 +486,68 @@ text = await c.write();
     r = await c.apply(g1, s1);
     c.up = () => true;
     check(r === 'No answer from the device' && Date.now() - t0 < 1500, `no answer: gives up (${Date.now() - t0} ms)`, r);
+}
+
+// ── Two settings side by side (compare.js) ──
+{
+    const fresh = async () => { c.up = c.down = () => true; await c.request(buildLoadPreset(0)); c.sent.length = 0; };
+    const reason = (job) => job.then(() => '', (e) => e.message);
+    const state = async () => { await c.request(); return values(c); };
+    const change = async () => { for (const n of c.graph().nodes) scramble(n).forEach(c.send); return state(); };
+    const marks = () => c.sent.filter(f => f[2] === CMD.COMPARE).map(f => [...f.slice(6, -1)].join(':')).join(' ');
+    c.wait(400, 150);
+
+    await fresh();
+    const ab = compare.create({ device: c.device, transfer: c.transfer });
+    check(!ab.on && ab.beat() === null && c.device.model.compare?.slot === 0, 'compare: the device can do it, and does not', c.device.model.compare);
+    let r = await reason(ab.start());
+    check(!r && ab.on && ab.slot === 0 && marks() === '1:2' && c.sent.length === 1 && c.device.model.compare.slot === 1, 'compare: begins with A, which is what runs', [r, marks(), c.device.model.compare]);
+    const before = await state(), changed = await change();
+    check(before !== changed, 'compare: A is edited');
+    c.sent.length = 0; r = await reason(ab.pick(1));
+    const order = c.sent.map(f => f[2]), sets = c.sent.filter(f => ![CMD.COMPARE, CMD.GET_ALL_STATE].includes(f[2]));
+    check(!r && ab.slot === 1 && await state() === before, 'compare: B is what A was at the beginning', r);
+    check(marks() === '2:3 2:2' && order[0] === CMD.COMPARE && order.indexOf(CMD.COMPARE, 1) === sets.length + 1 && sets.length > 50, 'compare: silent from before the first setting until after the last one, before anything is read', [marks(), order.length, sets.length]);
+    check(!c.sent.some(f => f[2] === CMD.SET_PARAM && f[3] === MODULE.POST_GAIN && f[6] === 1), 'compare: nothing is muted');
+    c.sent.length = 0; r = await reason(ab.pick(0)); check(!r && ab.slot === 0 && await state() === changed, 'compare: A with its edits again', r);
+    c.sent.length = 0; r = await reason(ab.pick(0)); check(!r && !c.sent.length, 'compare: A while A runs: nothing is sent', c.sent.length);
+
+    // the other one gets a graph of its own
+    await reason(ab.pick(1));
+    await c.use(g => { graphCore.add(g, 'limiter', 'out'); graphCore.add(g, 'eq', 'drc'); });
+    const mine = await change(), drawing = graphCore.clone(c.graph());
+    c.sent.length = 0; r = await reason(ab.pick(0)); check(!r && await state() === changed && !graphCore.same(c.graph(), drawing), 'compare: another graph', r);
+    check(order.length && c.sent[0][2] === CMD.COMPARE && c.sent.findIndex(f => f[2] === CMD.SET_GRAPH) > 0, 'compare: silent before the graph changes', marks());
+    r = await reason(ab.pick(1)); check(!r && await state() === mine && graphCore.same(c.graph(), drawing), 'compare: and back, its added blocks with their settings', r);
+
+    // copy
+    ab.copy(); c.sent.length = 0; r = await reason(ab.pick(0));
+    check(!r && marks() === '1:2' && c.sent.length === 1 && await state() === mine, 'compare: A is made the same as B: no silence, its loudness is measured anew', [r, marks()]);
+    c.sent.length = 0; await reason(ab.pick(1)); check(marks() === '2:0', 'compare: only once', marks());
+
+    // a line that loses something
+    await reason(ab.pick(0)); const a = await change(); let n = 0; const failed = [];
+    for (let i = 0; i < 6; i++) { c.up = (f) => !(isSetting(f) && rand() < 0.15); r = await reason(ab.pick(1 - ab.slot)); c.up = () => true; if (r || await state() !== (ab.slot ? mine : a)) failed.push([i, r]); }
+    check(!failed.length, 'compare: frames get lost: all of it arrives', failed);
+    c.up = (f) => !(f[2] === CMD.SET_PARAM && f[3] === MODULE.EXCITER);
+    if (ab.slot) await reason(ab.pick(0)); c.up = () => true; await reason(ab.pick(0)); await reason(ab.pick(1));
+    c.up = (f) => !(f[2] === CMD.SET_PARAM && f[3] === MODULE.EXCITER); c.sent.length = 0; r = await reason(ab.pick(0)); c.up = () => true;
+    check(/not take all settings/.test(r) && ab.on && ab.slot === null && marks().endsWith(':0'), 'compare: a block does not take something: neither of the two runs, but it is heard', [r, ab.slot, marks()]);
+    r = await reason(ab.pick(1)); check(!r && await state() === mine, 'compare: B is still there', r);
+    r = await reason(ab.pick(0)); check(!r && await state() === a, 'compare: and A, not what half of it was', r);
+
+    // its loudness
+    const report = (slot, known, x, y, t) => c.device.onFrame({ cmd: CMD.COMPARE_REPORT, moduleId: MODULE.SYSTEM, data: Uint8Array.from([slot, known, 0, 0, ...[x, y, t].flatMap(v => [...new Uint8Array(new Float32Array([v]).buffer)])]) });
+    report(1, 1, 3, 0, 0); check(ab.trims() === null, 'compare: only one is known: no numbers');
+    report(1, 3, 3, -1.5, -4.5); check(ab.trims().join() === '-4.5,0', 'compare: what each of them is lowered by', ab.trims());
+    report(2, 3, 40, 3, 0); check(ab.trims().join() === '-24,0', 'compare: at most 24 dB', ab.trims());
+    const beat = () => { const f = ab.beat(); return f && [f[2], ...f.slice(6, -1)].join(); };
+    check(beat() === `${CMD.COMPARE}`, 'compare: a sign of life', beat());
+    report(0, 0, 0, 0, 0); check(beat() === `${CMD.COMPARE},1,0`, 'compare: the device has given up: begins again with what runs', beat());
+
+    c.sent.length = 0; r = await reason(ab.stop()); check(!r && !ab.on && marks() === '0:0' && ab.beat() === null && await state() === a, 'compare: ended: what runs stays', [r, marks()]);
+    await reason(ab.start()); ab.lost(); check(!ab.on && ab.beat() === null, 'compare: the connection is lost');
+    c.up = () => false; r = await reason(ab.start()); c.up = () => true; check(r === 'No answer from the device' && !ab.on, 'compare: no answer', r);
 }
 
 // ── Drawings from before the sub output had two channels ──

@@ -60,10 +60,35 @@ void IRAM_ATTR Compander::process(float* __restrict samples, size_t numSamples) 
     const float attackCoeff  = _attackCoeff;
     const float releaseCoeff = _releaseCoeff;
     const bool  smooth       = _gainAttackMs > 0.0f || _gainReleaseMs > 0.0f;
-    const bool  even         = smooth || _rms;              // in straight lines between two values, not in steps
+    const bool  exact        = this->exact();
+    const bool  even         = smooth || _rms || exact;     // in straight lines between two values, not in steps
     float       applied      = _applied;
     float       appliedStep  = _appliedStep;
     const int   numCh        = _numChannels;
+
+    // The gain for a level, every COMP_DECIM samples
+    const auto newGain = [&](float level) __attribute__((always_inline)) {
+        float gainDb = curve(level);
+        if (smooth) gainDb = smoothDb + (gainDb < smoothDb ? _gainAttackCoeff : _gainReleaseCoeff) * (gainDb - smoothDb);
+        smoothDb = gainDb;
+        gainDb += _makeupDb;
+        if (gainDb > 36.0f) gainDb = 36.0f;
+        gainLinear = exact ? exact_db_to_gain(gainDb) : fast_db_to_gain(gainDb);
+        if (glideDb == 0.0f && !even) {
+            applied     = gainLinear;
+            appliedStep = 0.0f;
+        } else {                                    // in a straight line to where it is at the next step
+            if (glideDb != 0.0f) {
+                glideDb -= _glideCoeff * glideDb;
+                if (fast_abs(glideDb) < 0.01f) glideDb = 0.0f;
+            }
+            appliedStep = (gainLinear * fast_db_to_gain(glideDb) - applied) * (1.0f / COMP_DECIM);
+        }
+    };
+    float     power = envelope * envelope;                  // exact RMS works with the power, so that no root is needed
+    float     sum   = _sum;
+    PeakHold  top   = _state.top;
+    if (top.peak < envelope) top.peak = envelope;           // it was measured in another way until now
 
     // The block is handled in three passes: peak of the CURRENT input, envelope + gain, then apply.
     // With lookahead the gain goes on the DELAYED signal from the circular buffer.
@@ -78,7 +103,14 @@ void IRAM_ATTR Compander::process(float* __restrict samples, size_t numSamples) 
         float* io = samples + off * (size_t)numCh;
 
         // 1. Pregain + peak detection, or the mean magnitude of both channels (stereo written out: no inner channel loop)
-        if (_rms) {
+        if (_rms && exact) {
+            const float k = pregain * pregain / (float)numCh;
+            for (int i = 0; i < n; i++) {
+                float p = 0.0f;
+                for (int ch = 0; ch < numCh; ch++) p += io[i * numCh + ch] * io[i * numCh + ch];
+                _blk[i] = p * k;
+            }
+        } else if (_rms) {
             const float k = pregain / (float)numCh;
             for (int i = 0; i < n; i++) {
                 float sum = 0.0f;
@@ -106,30 +138,34 @@ void IRAM_ATTR Compander::process(float* __restrict samples, size_t numSamples) 
         }
 
         // 2. Envelope follower + decimated gain computation
-        for (int i = 0; i < n; i++) {
-            const float peak  = _blk[i];
-            const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
-            envelope = envelope_follow(envelope, peak, coeff);
-
-            if (++decimCount >= COMP_DECIM) {
-                decimCount = 0;
-                float gainDb = curve(levelDb(envelope));
-                if (smooth) gainDb = smoothDb + (gainDb < smoothDb ? _gainAttackCoeff : _gainReleaseCoeff) * (gainDb - smoothDb);
-                smoothDb = gainDb;
-                gainDb += _makeupDb;
-                if (gainDb > 36.0f) gainDb = 36.0f;
-                gainLinear = fast_db_to_gain(gainDb);
-                if (glideDb == 0.0f && !even) {
-                    applied     = gainLinear;
-                    appliedStep = 0.0f;
-                } else {                                    // in a straight line to where it is at the next step
-                    glideDb -= _glideCoeff * glideDb;
-                    if (fast_abs(glideDb) < 0.01f) glideDb = 0.0f;
-                    appliedStep = (gainLinear * fast_db_to_gain(glideDb) - applied) * (1.0f / COMP_DECIM);
-                }
+        if (!exact) {
+            for (int i = 0; i < n; i++) {
+                const float peak  = _blk[i];
+                const float coeff = (peak > envelope) ? attackCoeff : releaseCoeff;
+                envelope = envelope_follow(envelope, peak, coeff);
+                if (++decimCount >= COMP_DECIM) { decimCount = 0; newGain(levelDb(envelope)); }
+                _blk[i] = pregain * applied;
+                applied += appliedStep;
             }
-            _blk[i] = pregain * applied;
-            applied += appliedStep;
+        } else if (_rms) {
+            for (int i = 0; i < n; i++) {
+                sum += _blk[i];
+                if (++decimCount >= COMP_DECIM) {
+                    decimCount = 0;
+                    power += _averageCoeff * (sum * (1.0f / COMP_DECIM) - power);
+                    sum = 0.0f;
+                    newGain(0.5f * exact_linear_to_db(power < 2.5e-10f ? 2.5e-10f : power));
+                }
+                _blk[i] = pregain * applied;
+                applied += appliedStep;
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                envelope = top.step(_blk[i], envelope, _hold, attackCoeff, _fall);
+                if (++decimCount >= COMP_DECIM) { decimCount = 0; newGain(levelDb(envelope)); }
+                _blk[i] = pregain * applied;
+                applied += appliedStep;
+            }
         }
 
         // 3. Apply gain
@@ -161,6 +197,10 @@ void IRAM_ATTR Compander::process(float* __restrict samples, size_t numSamples) 
     _laWriteIdx = writeIdx;
 
     // ── Persist state ──
+    if (exact) {
+        if (_rms) { envelope = sqrtf(power); _sum = sum; }
+        else      _state.top = top;
+    }
     _state.envelope   = envelope;
     _state.gainLinear = gainLinear;
     _state.decimCount = decimCount;
@@ -174,6 +214,7 @@ void Compander::reset() {
     _state.reset();
     _smoothDb = 0.0f;
     _glideDb  = 0.0f;
+    _sum      = 0.0f;
     _applied  = 1.0f;
     _appliedStep = 0.0f;
     // Flush lookahead buffer và reset write pointer
@@ -213,6 +254,11 @@ void Compander::recalcCoeffs() {
     _gainAttackCoeff  = calc_envelope_coeff_f(rate / COMP_DECIM, _gainAttackMs);
     _gainReleaseCoeff = calc_envelope_coeff_f(rate / COMP_DECIM, _gainReleaseMs);
     _glideCoeff       = calc_envelope_coeff_f(rate / COMP_DECIM, _glideMs);
+    _averageCoeff     = calc_envelope_coeff_f(rate / COMP_DECIM, _averageMs);
+    _fall = 1.0f - _releaseCoeff;
+    _hold = PeakHold::samples(_sampleRate, _releaseMs, _holdMs);
+    if (!exact() || _rms) _state.top.reset();
+    if (!exact() || !_rms) _sum = 0.0f;
 
     // Lookahead: ms → samples, clamp vào [0, COMP_LOOKAHEAD_MAX]
     if (_lookaheadMs <= 0.0f) {

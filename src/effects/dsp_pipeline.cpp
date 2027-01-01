@@ -219,6 +219,8 @@ void DspPipeline::noteInputs() {
     for (size_t i = 0; i < _graph->nNodes; i++) aux |= _graph->node[i].kind == GRAPH_KIND_IN_AUX;
     _hasAux = aux;
     _heard  = graphInputs(*_graph);
+    for (DspModule* m = _added; m; m = m->nextBlock)
+        if (m->getBlockType() == BLOCK_LEVELER) static_cast<Leveler*>(m)->followVolume(graphFeeds(*_graph, MODULE_ID_MMPARAM_GAIN, m->getModuleId()) ? &_mmparamGain : nullptr);
 }
 
 void DspPipeline::useGraph(GraphUpdate& u) {

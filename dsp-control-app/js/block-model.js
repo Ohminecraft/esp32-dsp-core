@@ -38,7 +38,8 @@ function empty() {
         sys: {}, sysText: {},       // system settings by key
         crash: '', crashRx: '',     // what the chip recorded when the firmware crashed, see utils/crash_record.h
         firmware: null,     // { dataFormat, build, version, variant }, null = firmware that does not say it
-        sounds: undefined   // sounds[slot] = { channels, frames }: what is stored; undefined = the device cannot store sounds
+        sounds: undefined,  // sounds[slot] = { channels, frames }: what is stored; undefined = the device cannot store sounds
+        test: undefined     // { kind, out, behind, level, from, to, ms = what is left }: the test signal, kind 0 = none; undefined = older firmware
     };
 }
 
@@ -56,7 +57,7 @@ function update(model, frame) {
         case CMD.SET_PARAM: {
             if (d.length < 5) return;
             const p = d[0], v = f(1);
-            if (p !== PARAM_FILTER_FORM && isDrc(model, mod)) {
+            if (p < PARAM_FILTER_FORM && isDrc(model, mod)) {
                 // report layout: 0 mode, 1 xover, 2 fc1, 3 Q(LP) Q6.10, 4 fc2, 5 Q(HP) Q6.10, 0x20.. bands
                 if (p >= 0x20 && p <= 0x3F) {
                     const bands = (model.drcB[mod] ||= []);
@@ -140,6 +141,12 @@ function update(model, frame) {
         }
         case CMD.SOUND_REPORT:
             if (d[0] === 0) (model.sounds ||= [])[d[1]] = { channels: d[2], frames: leToInt32(d, 3) >>> 0 };
+            return;
+        case CMD.TEST_REPORT:
+            if (d.length >= 20) model.test = { kind: d[0], out: d[1], behind: d[2], level: f(4), from: f(8), to: f(12), ms: leToInt32(d, 16) >>> 0 };
+            return;
+        case CMD.COMPARE_REPORT:
+            if (d.length >= 16) model.compare = { slot: d[0], known: d[1], adds: [f(4), f(8)], trim: f(12) };
             return;
         default:
             return;

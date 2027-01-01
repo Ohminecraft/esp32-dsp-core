@@ -84,6 +84,30 @@ __attribute__((always_inline)) static inline float IRAM_ATTR fast_db_to_gain(flo
 }
 
 /**
+ * The same two again where an error of 0.05 dB is too much: below 0.0005 dB from -139 to 40 dB, for about 10 instructions more.
+ * log2(1 + m) = m + m(1 - m) q(m) and 2^f = 1 + f - f(1 - f) r(f) are right at both ends of an octave, so there is no step.
+ */
+__attribute__((always_inline)) static inline float IRAM_ATTR exact_linear_to_db(float linear) {
+    if (!(linear > 1e-7f)) return -140.0f;
+    union { float f; int32_t i; } u = { linear };
+    const float e = (float)((u.i >> 23) - 127);
+    u.i = (u.i & 0x007FFFFF) | 0x3F800000;
+    const float m = u.f - 1.0f;
+    const float q = 0.441917032f + m * (-0.267179400f + m * (0.148426607f - 0.045149013f * m));
+    return 6.02059991f * (e + (m + m * (1.0f - m) * q));
+}
+__attribute__((always_inline)) static inline float IRAM_ATTR exact_db_to_gain(float db) {
+    if (!(db > -140.0f)) return 0.0f;
+    if (db >= 40.0f) return 100.0f;
+    const float x = db * 0.166096405f;
+    const int32_t e = (int32_t)x - (x < 0.0f);
+    const float f = x - (float)e;
+    union { float f; int32_t i; } u = { 1.0f + (f - f * (1.0f - f) * (0.306996077f + f * (0.065446258f + 0.013701999f * f))) };
+    u.i += e * (1 << 23);
+    return u.f;
+}
+
+/**
  * Convert Q8.8 dB value to linear float gain
  */
 static inline float db_q88_to_linear_gain(int16_t db_q88) {

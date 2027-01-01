@@ -49,6 +49,7 @@ The drawing is what the device runs: every block is one effect, the wires are th
 | tidy up | **Arrange** |
 | start again | **Factory** draws the factory path. Blocks that stay in the drawing keep their settings |
 | save the drawing as a file, open one | **Export**, **Import**, see [Files](#files) |
+| hear two settings in turn | **Compare**, see [A and B](#a-and-b) |
 
 New blocks start switched off, so that you can set them up first. Only the gain block starts switched on.
 
@@ -90,6 +91,22 @@ The numbers beside the zoom buttons are the load of the two cores. The load of a
 | a main output that is mono | its signal comes from a Mono block |
 | a Mixer | it adds a signal with filters to one without, and parts of the range can cancel out |
 | a core with almost no time left | its load is above 90 %, the sound can drop out |
+
+<a name="a-and-b"></a>
+
+#### A and B
+
+**Compare** above the drawing keeps two settings side by side, each with its own drawing. At the beginning A and B are both what runs then.
+
+1. Press **Compare**, then change what you want to try. That is A now, B is still as it was.
+2. Press **B**, then **A**, as often as you like. The sound stops for a moment while the settings are sent.
+3. Press the one that you like better, then **Compare** again. What runs stays, the other one is gone. **Save** keeps it in a preset.
+
+- Of two sounds the louder one nearly always seems better. So the device measures the loudness of both and lowers the louder one. The numbers say by how much; they appear when both have been heard for a second. After **Compare** is off, nothing is lowered any more.
+- What you load or change belongs to the one that runs: load a preset in B to compare it with A.
+- **Copy A to B** makes the other one the same as the one that runs, for the next step.
+- A and B wait while the drawing has changes that are not applied.
+- The volume of the device and the system settings are not part of it. If the connection is lost, the comparison ends and what runs stays.
 
 ### 3. EQ graph
 
@@ -156,11 +173,12 @@ What belongs to the device and not to a preset. The tab shows only what your dev
 |---|---|
 | Input | the [source](#aux-in), the level of each input, and **Quiet below** on the same scale: what is left of the knob counts as silence, for the mute, for switching off by itself and for the [Bluetooth sounds](#bluetooth-sounds) |
 | Mute | when the mute output is used, and for how long. **Output** shows what it does now |
-| Power button, Battery | how long to hold the button, when to switch off without music; cells, capacity and shunt |
+| Power button, Battery | how long to hold the button, when to switch off without music; cells, capacity and shunt, and from which voltage on the [Limiters](./parameter-tuning.md#limiter) spare the battery |
 | Sounds | **Load** asks for an audio file and stores its first 5 seconds, then **Play** and **Remove** work too. See [Sounds](#sounds) |
 | Bluetooth | how the module is asked for the connected device, and what it answered |
 | Encoder | what each [gesture](#encoder) does, the steps in dB, the AT commands it can send |
 | Tone controls | how far bass, mid and treble go with a knob of the device or its display |
+| Test signal | a sine, pink noise or a sweep in place of the music, see [Test signals](#test-signals) |
 | Device | WiFi, both cores, output guard; which firmware runs, why the device started and what switched it off before; [backup](#backup). **Restart** and **Reset settings** want a second click. Reset leaves WiFi, battery and the stored sounds as they are |
 
 The table in the next chapter says what each setting does. The [hidden parameters](./parameter-tuning.md#hidden-parameters) of the effects are only in the CLI.
@@ -222,6 +240,8 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `set comp.k2 level=-50 gain=6 width=6` | second point of the curve of the Compander. `set comp.k2 off` removes it |
 | `set eq1.filter svf` | how the filters of a block are calculated: `biquad` or `svf` |
 | `get bassenh1.adv`, `set bassenh1.adv.gate -100` | [hidden parameters](./parameter-tuning.md#hidden-parameters) of an effect, which no panel shows. `set bassenh1.adv factory` puts them back |
+| `yes` | after a warning: change the constant of an effect all the same. Any other line drops it |
+| `test sine freq=1000`, `test stop` | a [test signal](#test-signals) in place of the music |
 | `sys` | show the system settings |
 | `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off, for Bluetooth and for the source |
 | `crash` | what the device recorded when its firmware crashed: the task, the reason, the free internal RAM and the addresses. Look at it before the power is switched off: the core dump that stays after that is not always written. `crash forget` erases it |
@@ -249,8 +269,29 @@ System settings are applied and stored at once:
 | `sys.bass_min`, `sys.bass_max`, `sys.mid_min`, `sys.mid_max`, `sys.treble_min`, `sys.treble_max` | how far bass, mid and treble go with a knob of the device or its display: lowest -24 to 0, highest 0 to 24 dB, at first ±16 |
 | `sys.step_volume`, `sys.step_tone`, `sys.step_sub` | one step of the encoder in dB, 0.1 to 6. At first 2, 1 and 1 |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | battery: cells in series, capacity, shunt of the INA226. Only there when the device has one |
+| `sys.batt_limit_v` | battery: below this voltage per cell each [Limiter](./parameter-tuning.md#limiter) with a **Low battery cut** lowers its ceiling, 3.6 to 4.2 V, at first 3.8. 3.6 = never. `sys.batt_limit` shows how far it is now |
 
 `sys defaults` sets them back, except WiFi and battery. `reboot` restarts the device.
+
+<a name="test-signals"></a>
+
+#### Test signals
+
+To check the wires and the speakers, or to measure. They take the place of the music until they end, in the System tab with **Start** and **Stop**, or here:
+
+| Command | Plays |
+|---|---|
+| `test sine freq=50 level=-30` | a tone |
+| `test pink out=left` | pink noise, on the left only |
+| `test sweep from=20 to=20000 sec=10` | a tone that goes up, once |
+| `test stop` | the music again |
+
+- `out` is `both`, `left`, `right` or `sub`. The sub output has to be switched on.
+- `at=input` sends it through the volume and all effects like music, `at=output` straight to the output, as it is for `out=sub`. There the volume of the device has no effect: **start low**. Without `level` it is -20 dB at the input and -40 dB at the output.
+- `level` is the peak of the tone. Pink noise has as much power as a tone of the same level, but higher peaks, so it goes up to -12 dB. Without `sec` a tone lasts 30 s, pink noise 60 s and a sweep 10 s; the longest is 600.
+- To hear whether the channels are the right way round: `test pink out=left`. To find rattling parts: a slow sweep from 20 to 200 Hz.
+- High tones at a high level can destroy a tweeter.
+- It ends when the clock stops, the sample rate changes or the device is switched off.
 
 ### 7. WiFi
 
@@ -466,6 +507,7 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 | sắp xếp gọn | **Arrange** |
 | làm lại từ đầu | **Factory** vẽ sơ đồ xuất xưởng. Khối nào còn trong hình thì giữ nguyên thông số |
 | lưu hình vẽ thành file, mở file | **Export**, **Import**, xem [File](#file) |
+| nghe lần lượt hai bộ thiết lập | **Compare**, xem [A và B](#a-va-b) |
 
 Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng khối Gain bật sẵn.
 
@@ -507,6 +549,22 @@ Hai con số cạnh nút zoom là tải của hai nhân. Tải của từng kh�
 | ngõ ra chính là mono | tín hiệu của nó lấy từ một khối Mono |
 | Mixer | cộng tín hiệu đã qua filter với tín hiệu chưa qua, một phần dải tần có thể triệt nhau |
 | một nhân gần hết thời gian xử lý | tải trên 90 %, tiếng có thể bị ngắt |
+
+<a name="a-va-b"></a>
+
+#### A và B
+
+Nút **Compare** phía trên hình vẽ giữ hai bộ thiết lập cạnh nhau, mỗi bộ có hình vẽ riêng. Lúc bắt đầu, A và B đều là những gì đang chạy.
+
+1. Bấm **Compare**, rồi chỉnh những gì muốn thử. Đó là A, còn B vẫn như lúc đầu.
+2. Bấm **B**, rồi **A**, bao nhiêu lần cũng được. Tiếng ngắt một chút trong lúc gửi thiết lập.
+3. Bấm bên nào bạn thích hơn, rồi bấm **Compare** lần nữa. Bên đang chạy được giữ lại, bên kia mất. **Save** để lưu vào preset.
+
+- Trong hai tiếng, tiếng nào to hơn thì hầu như lúc nào cũng có vẻ hay hơn. Vì vậy thiết bị đo độ to của cả hai rồi hạ bên to hơn xuống. Con số cho biết hạ bao nhiêu dB, và chỉ hiện khi đã nghe mỗi bên khoảng một giây. Tắt **Compare** thì không hạ gì nữa.
+- Những gì bạn nạp hoặc chỉnh thuộc về bên đang chạy: nạp một preset trong lúc nghe B để so nó với A.
+- **Copy A to B** làm cho bên kia giống hệt bên đang chạy, để thử bước tiếp theo.
+- Khi hình vẽ còn thay đổi chưa Apply thì chưa chuyển A, B được.
+- Âm lượng của thiết bị và cài đặt hệ thống không nằm trong A và B. Mất kết nối thì việc so sánh kết thúc, những gì đang chạy vẫn giữ nguyên.
 
 ### 3. Đồ thị EQ
 
@@ -573,11 +631,12 @@ Tab này chứa những cài đặt của thiết bị, không thuộc preset n�
 |---|---|
 | Input | chọn [nguồn](#khoi-aux-in), mức tín hiệu của từng ngõ vào, và ngưỡng **Quiet below** trên cùng thang đo: phần bên trái nút trượt được coi là im lặng, dùng cho mute, tự tắt nguồn và [âm Bluetooth](#am-bluetooth) |
 | Mute | khi nào dùng ngõ mute và giữ bao lâu. **Output** cho biết lúc này đang mute hay không |
-| Power button, Battery | giữ nút bao lâu, bao lâu không có nhạc thì tự tắt; số cell, dung lượng và điện trở shunt |
+| Power button, Battery | giữ nút bao lâu, bao lâu không có nhạc thì tự tắt; số cell, dung lượng, điện trở shunt, và từ điện áp nào thì [Limiter](./parameter-tuning.md#limiter-1) bắt đầu giữ sức cho pin |
 | Sounds | **Load** chọn file âm thanh và lưu 5 giây đầu, sau đó dùng được **Play** và **Remove**. Xem [Âm bật và âm tắt](#am-bat-tat) |
 | Bluetooth | cách hỏi module xem thiết bị nào đang kết nối, và module đã trả lời gì |
 | Encoder | mỗi [thao tác](#num-xoay) làm việc gì, mỗi nấc bao nhiêu dB, các lệnh AT gửi được |
 | Tone controls | giới hạn của bass, mid, treble khi chỉnh bằng núm trên thiết bị hoặc màn hình |
+| Test signal | phát sine, pink noise hoặc sweep thay cho nhạc, xem [Tín hiệu test](#tin-hieu-test) |
 | Device | WiFi, hai nhân, bảo vệ ngõ ra; đang chạy firmware nào, vì sao thiết bị khởi động và trước đó cái gì đã tắt nó; [sao lưu](#sao-luu). **Restart** và **Reset settings** phải bấm hai lần. Reset không động đến WiFi, pin và các âm đã lưu |
 
 Bảng ở mục sau cho biết từng cài đặt có tác dụng gì. [Thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng chỉ có trong CLI.
@@ -624,7 +683,8 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 - `graph add mix before menu_gain`, `graph add aux` rồi `graph connect aux mix1` để trộn [ngõ vào thứ hai](#khoi-aux-in) với ngõ thứ nhất, `set sys.source aux` để chỉ nghe ngõ thứ hai.
 - `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
-- `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng.
+- `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng. Với hằng số của thuật toán, CLI cảnh báo trước rồi chờ bạn gõ `yes`.
+- `test sine freq=1000` phát [tín hiệu test](#tin-hieu-test) thay cho nhạc, `test stop` để dừng.
 - `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat), `sound connect load` nạp [âm Bluetooth](#am-bluetooth), `sound source_aux load` nạp [âm đổi nguồn](#am-doi-nguon).
 - `crash` cho biết thiết bị đã ghi lại gì khi firmware bị crash: task, lý do, RAM nội còn trống và các địa chỉ. Hãy xem trước khi tắt nguồn: core dump còn lại sau đó không phải lúc nào cũng ghi được. `crash forget` xoá bản ghi đó.
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
@@ -651,8 +711,29 @@ Các cài đặt hệ thống có tác dụng và được lưu ngay:
 | `sys.bass_min`, `sys.bass_max`, `sys.mid_min`, `sys.mid_max`, `sys.treble_min`, `sys.treble_max` | giới hạn của bass, mid, treble khi chỉnh bằng núm trên thiết bị hoặc màn hình: thấp nhất -24 đến 0, cao nhất 0 đến 24 dB, ban đầu ±16 |
 | `sys.step_volume`, `sys.step_tone`, `sys.step_sub` | mỗi nấc của núm xoay là bao nhiêu dB, 0.1 đến 6. Ban đầu là 2, 1 và 1 |
 | `sys.batt_cells`, `sys.batt_mah`, `sys.batt_shunt` | pin: số cell nối tiếp, dung lượng, điện trở shunt của INA226. Chỉ có khi thiết bị gắn INA226 |
+| `sys.batt_limit_v` | pin: dưới điện áp này mỗi cell, [Limiter](./parameter-tuning.md#limiter-1) nào có đặt **Low battery cut** sẽ hạ Ceiling, 3.6 đến 4.2 V, ban đầu 3.8. 3.6 = không bao giờ. `sys.batt_limit` cho biết đang hạ đến đâu |
 
 `sys defaults` đưa về mặc định, trừ WiFi và pin. `reboot` khởi động lại thiết bị.
+
+<a name="tin-hieu-test"></a>
+
+#### Tín hiệu test
+
+Dùng để kiểm tra dây và loa, hoặc để đo. Tín hiệu thay chỗ cho nhạc đến khi kết thúc. Bấm **Start** và **Stop** trong tab System, hoặc gõ lệnh:
+
+| Lệnh | Phát |
+|---|---|
+| `test sine freq=50 level=-30` | một âm đều |
+| `test pink out=left` | pink noise, chỉ bên trái |
+| `test sweep from=20 to=20000 sec=10` | một âm chạy từ thấp lên cao, một lần |
+| `test stop` | trở lại nhạc |
+
+- `out` là `both`, `left`, `right` hoặc `sub`. Ngõ ra sub phải đang bật.
+- `at=input` cho tín hiệu đi qua âm lượng và mọi hiệu ứng như nhạc. `at=output` đưa thẳng ra ngõ ra, với `out=sub` thì luôn như vậy. Khi đó âm lượng của thiết bị không có tác dụng: **hãy bắt đầu ở mức nhỏ**. Không ghi `level` thì là -20 dB ở ngõ vào và -40 dB ở ngõ ra.
+- `level` là đỉnh của âm. Pink noise có cùng công suất với âm cùng level nhưng đỉnh cao hơn, nên chỉ đặt được tới -12 dB. Không ghi `sec` thì sine phát 30 giây, pink noise 60 giây, sweep 10 giây; dài nhất là 600 giây.
+- Kiểm tra trái phải có bị ngược không: `test pink out=left`. Tìm chỗ bị rung: cho sweep chậm từ 20 đến 200 Hz.
+- Âm cao ở mức lớn có thể làm cháy loa treble.
+- Tín hiệu dừng khi mất clock, khi đổi tần số lấy mẫu hoặc khi tắt thiết bị.
 
 ### 7. WiFi
 

@@ -143,8 +143,8 @@ void DynamicBass::updateThresholds() {
     const float b = (float)_boostFullDb * 0.01f;
     float       n = (float)_neutralDb   * 0.01f;
     float       c = (float)_clipFullDb  * 0.01f;
-    if (n < b + kMinThreshGapDb) n = b + kMinThreshGapDb;
-    if (c < n + kMinThreshGapDb) c = n + kMinThreshGapDb;
+    if (n < b + _zoneGapDb) n = b + _zoneGapDb;
+    if (c < n + _zoneGapDb) c = n + _zoneGapDb;
     _thrB = b;
     _thrN = n;
     _thrC = c;

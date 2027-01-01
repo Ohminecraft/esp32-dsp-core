@@ -1451,6 +1451,7 @@ body {
 .sy-group { break-inside: avoid; margin-bottom: 10px; padding: 10px 14px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .sy-title { margin-bottom: 4px; font-size: 14px; font-weight: 700; }
 .sy-row { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 12px; }
+.sy-row[hidden] { display: none; }
 .sy-label { flex: 0 0 150px; font-weight: 600; color: var(--text-secondary); }
 .sy-number { display: inline-flex; align-items: center; gap: 5px; }
 .sy-number .num-input { width: 62px; padding: 4px 6px; text-align: right; }
@@ -1533,6 +1534,16 @@ body {
 .sc-gap { width: 10px; flex: none; }
 .sc-pending { font-size: 11px; font-weight: 600; color: #b45309; white-space: nowrap; }
 .sc-pending::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent-orange); }
+.sc-compare { display: flex; align-items: center; gap: 6px; margin-left: 10px; }
+.sc-compare:not(.sc-comparing) > :not(:first-child) { display: none; }
+.sc-compare > [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.sc-picks { flex: none; display: flex; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.sc-picks button { display: flex; align-items: baseline; gap: 6px; border: 0; background: none; padding: 5px 10px; font: 600 12px var(--font-ui); color: var(--text-secondary); cursor: pointer; }
+.sc-picks button + button { border-left: 1px solid var(--border); }
+.sc-picks button span { min-width: 52px; text-align: right; font: 500 11px var(--font-mono); }
+.sc-picks button[aria-pressed="true"] { background: var(--accent); color: white; }
+.sc-picks button[aria-disabled="true"]:not([aria-pressed="true"]) { opacity: 0.5; cursor: default; }
+.sc-picks button:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: -2px; }
 .sc-listen { display: flex; align-items: center; gap: 6px; margin-left: 6px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 .sc-cores { margin-left: auto; display: flex; gap: 14px; font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
 .sc-cores b { font-family: var(--font-mono); color: var(--text-primary); }

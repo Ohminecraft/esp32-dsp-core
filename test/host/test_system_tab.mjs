@@ -42,7 +42,7 @@ check(new Set(shown.filter(k => k !== 'source_db')).size === shown.filter(k => k
 const plain = structuredClone({ ...m(), graphRx: undefined });
 const without = (...keys) => ({ ...plain, sys: Object.fromEntries(Object.entries(plain.sys).filter(([k]) => !keys.includes(Number(k)))) });
 check(sysCore.layout({ ...plain, sys: {}, sysText: {}, sounds: undefined }).length === 0, 'nothing reported: nothing shown', titles({ ...plain, sys: {} }));
-check(titles(plain).includes('Battery') && !titles(without(SYS.BATT_CELLS, SYS.BATT_MAH, SYS.BATT_SHUNT)).includes('Battery'), 'no battery monitor', titles(plain));
+check(titles(plain).includes('Battery') && !titles(without(SYS.BATT_CELLS, SYS.BATT_MAH, SYS.BATT_SHUNT, SYS.BATT_LIMIT_V, SYS.BATT_LIMIT)).includes('Battery'), 'no battery monitor', titles(plain));
 check(titles(plain).includes('Power button') && !titles(without(SYS.POWER_ON_MS, SYS.POWER_OFF_MS, SYS.AUTO_OFF_MIN)).includes('Power button'), 'no power latch');
 const noSounds = { ...plain, sounds: undefined };
 check(titles(plain).includes('Sounds') && !titles(noSounds).includes('Sounds'), 'no room for sounds');
@@ -50,7 +50,7 @@ const deaf = { ...without(SYS.AUX_LEVEL, SYS.SOURCE), sounds: plain.sounds.filte
 check(row(plain, 'source') && row(plain, 'aux_level') && !row(deaf, 'source') && !row(deaf, 'aux_level'), 'no second input');
 const oldSounds = structuredClone(plain); delete oldSounds.sounds[4]; delete oldSounds.sounds[5];
 check(rowsOf(plain).filter(r => r.kind === 'sound').length === 7 && rowsOf(oldSounds).filter(r => r.kind === 'sound').length === 5, 'sounds: only the slots that the device names', rowsOf(oldSounds).filter(r => r.kind === 'sound'));
-const older = { ...without(...Array.from({ length: 30 }, (_, i) => i + 9), SYS.RESET_REASON, SYS.LAST_OFF, SYS.FIRST_CLOCK, SYS.BT_DEVICE, SYS.AUX_LEVEL), sysText: {}, sounds: undefined };
+const older = { ...without(...Array.from({ length: 30 }, (_, i) => i + 9), SYS.RESET_REASON, SYS.LAST_OFF, SYS.FIRST_CLOCK, SYS.BT_DEVICE, SYS.AUX_LEVEL), sysText: {}, sounds: undefined, test: undefined };
 check(titles(older) === 'Input,Mute,Battery,Device' && !rowsOf(older).some(r => r.name === 'last_reset'), 'firmware of an older version', [titles(older), names(older)]);
 
 // ── What can be chosen ──
@@ -71,6 +71,17 @@ check(choices(row(plain, 'mute_source')) === '0,1,2' && choices(row(master, 'mut
 check(!row({ ...plain, sys: { ...plain.sys, [SYS.DUAL_AVAIL]: 0 } }, 'dualcore') && row(plain, 'dualcore'), 'one core: no switch for the second');
 check(!row(wifi(0), 'wifi') && row(wifi(1), 'wifi'), 'no WiFi in the firmware: no switch');
 check(!row(wifi(1), 'wifi_problem') && row(wifi(2), 'wifi') && sysCore.text(wifi(2), row(wifi(2), 'wifi_problem')) === 'not enough memory', 'WiFi is on but did not start: says why', row(wifi(2), 'wifi_problem'));
+
+// ── Test signal ──
+check(m().test?.kind === 0 && row(plain, 'test').outs.length === 4 && row({ ...plain, subMask: null }, 'test').outs.length === 3 && !row({ ...plain, test: undefined }, 'test'), 'test signal: only with firmware that has it, sub only with a sub output', row(plain, 'test'));
+{
+    const f = sysCore.testForm(), num = sysCore.testNumber;
+    check(sysCore.testLine(f) === 'test sine freq=1000 level=-20 out=both at=input', 'test signal: through the effects at first', sysCore.testLine(f));
+    check(sysCore.testLine({ ...f, out: 'sub' }) === 'test sine freq=1000 level=-40 out=sub at=output' && sysCore.testLine({ ...f, at: 'output' }).includes('level=-40'), 'test signal: straight to the output it is quieter', sysCore.testLine({ ...f, out: 'sub' }));
+    check(sysCore.testLine({ ...f, kind: 'pink', input: -3 }) === 'test pink level=-12 out=both at=input' && sysCore.testLine({ ...f, kind: 'sweep', out: 'left' }) === 'test sweep from=20 to=20000 level=-20 out=left at=input', 'test signal: pink noise, sweep');
+    check(num(f, 'freq', '5').freq === 10 && num(f, 'to', '1e6').to === 22000 && num(f, 'freq', '441,3').freq === 441.3 && num(f, 'freq', 'x') === f, 'test signal: numbers within the range');
+    check(num(f, 'level', '-33').input === -33 && num({ ...f, out: 'sub' }, 'level', '-50').output === -50 && num({ ...f, kind: 'pink' }, 'level', '0').input === -12, 'test signal: a level for each place');
+}
 
 // ── Values: what is shown, what is sent ──
 const quiet = row(plain, 'mute_ms');

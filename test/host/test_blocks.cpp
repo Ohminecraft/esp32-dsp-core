@@ -35,7 +35,7 @@ static void isfPreset(IndexSelectableFilter& f, int i, float threshold, float pr
 
 // The effects that have filters
 static bool filters(uint8_t type) {
-    for (uint8_t t : { BLOCK_EQ, BLOCK_EXCITER, BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER, BLOCK_DYNAMIC_EQ, BLOCK_ISF, BLOCK_LEFTRIGHT_EQ, BLOCK_DRC, BLOCK_CROSSOVER, BLOCK_LOUDNESS }) if (t == type) return true;
+    for (uint8_t t : { BLOCK_EQ, BLOCK_EXCITER, BLOCK_DYNAMIC_BASS, BLOCK_BASS_ENHANCER, BLOCK_DYNAMIC_EQ, BLOCK_ISF, BLOCK_LEFTRIGHT_EQ, BLOCK_DRC, BLOCK_CROSSOVER, BLOCK_LOUDNESS, BLOCK_LEVELER, BLOCK_STEREO_WIDTH }) if (t == type) return true;
     return false;
 }
 
@@ -61,7 +61,9 @@ static std::vector<Edit> edits(uint8_t type) {
         case BLOCK_DELAY: e = { EDIT(Delay, b.setDelay(0, 1.37f)), EDIT(Delay, b.setDelay(1, 7.5f)) }; break;
         case BLOCK_CROSSOVER: e = { EDIT(Crossover, b.setType(1)), EDIT(Crossover, b.setSlope(1)), EDIT(Crossover, b.setFreq(230)) }; break;
         case BLOCK_LOUDNESS: e = { EDIT(Loudness, b.setStrength(63)), EDIT(Loudness, b.setFullScale(87.5f)), EDIT(Loudness, b.setReference(77.5f)), EDIT(Loudness, b.setMaxBoost(9.5f)) }; break;
-        case BLOCK_LIMITER: e = { EDIT(Limiter, b.setCeiling(-7.5f)), EDIT(Limiter, b.setRelease(33.5f)), EDIT(Limiter, b.setLookahead(0.75f)) }; break;
+        case BLOCK_LEVELER: e = { EDIT(Leveler, b.setTarget(-22.5f)), EDIT(Leveler, b.setMaxBoost(17.5f)), EDIT(Leveler, b.setMaxCut(9.25f)), EDIT(Leveler, b.setTime(1.5f)) }; break;
+        case BLOCK_STEREO_WIDTH: e = { EDIT(StereoWidth, b.setWidth(163)), EDIT(StereoWidth, b.setMonoBass(140)) }; break;
+        case BLOCK_LIMITER: e = { EDIT(Limiter, b.setCeiling(-7.5f)), EDIT(Limiter, b.setRelease(33.5f)), EDIT(Limiter, b.setLookahead(0.75f)), EDIT(Limiter, b.setBatteryCut(4.5f)) }; break;
         case BLOCK_DYNAMIC_EQ: e = { EDIT(DynamicEQ, b.setLowEnergyThreshold(-4500)), EDIT(DynamicEQ, b.setNormalEnergyThreshold(-2500)), EDIT(DynamicEQ, b.setHighEnergyThreshold(-900)), EDIT(DynamicEQ, b.setAttackTime(21)),
                                      EDIT(DynamicEQ, b.setReleaseTime(310)), EDIT(DynamicEQ, b.setLookahead(1.25f)), EDIT(DynamicEQ, b.getEqLow().setPregain(300)), EDIT(DynamicEQ, b.getEqHigh().setPregain(-300)),
                                      EDIT(DynamicEQ, b.getEqLow().setBand(2, band(EQ_FILTER_TYPE_PEAKING, 500, 1, 6))), EDIT(DynamicEQ, b.getEqHigh().setBand(9, band(EQ_FILTER_TYPE_HIGH_SHELF, 5000, 0.7f, -6))) }; break;
@@ -85,7 +87,7 @@ static std::vector<Edit> edits(uint8_t type) {
     if (filters(type)) e.push_back([](DspModule& m) { m.setFilterForm(FILTER_SVF); });
     DspModule* fresh = createBlock(type, 0x20, RATE);
     float neutral;
-    for (int i = 0; getHidden(*fresh, i, neutral); i++) e.push_back([i, neutral](DspModule& m) { setHidden(m, i, 0.75f * neutral - 0.5f); });
+    for (int i = 0; getHidden(*fresh, i, neutral); i++) e.push_back([i, neutral](DspModule& m) { setHidden(m, i, 0.75f * neutral - 0.5f); float v; if (getHidden(m, i, v) && v == neutral) setHidden(m, i, 1); });
     destroyBlock(fresh);
     return e;
 }
@@ -102,8 +104,9 @@ static bool sameSound(DspModule& a, DspModule& b) {
     a.reset(); b.reset();
     uint32_t s = 1;
     double t = 0;
-    for (int f = 0; f < 60; f++) {
-        const float level = f < 20 ? 0.6f : f < 40 ? 0.01f : 0.3f;
+    const bool slow = a.getBlockType() == BLOCK_LEVELER;        // loud, a pause, quiet, 1.5 s each
+    for (int f = 0; f < (slow ? 840 : 60); f++) {
+        const float level = slow ? (f < 280 ? 0.6f : f < 560 ? 0.0002f : 0.05f) : f < 20 ? 0.6f : f < 40 ? 0.01f : 0.3f;
         for (int i = 0; i < 2 * N; i++) {
             s = s * 1664525u + 1013904223u;
             x[i] = y[i] = level * ((float)(s >> 16) / 65535.0f - 0.5f + 0.5f * (float)sin(2 * M_PI * 70 * t));
@@ -133,6 +136,8 @@ static DspModule* builtin(uint8_t type, uint8_t id) {
         case BLOCK_DELAY:        return builtin<Delay>(id);
         case BLOCK_CROSSOVER:    return builtin<Crossover>(id);
         case BLOCK_LOUDNESS:     return builtin<Loudness>(id);
+        case BLOCK_LEVELER:      return builtin<Leveler>(id);
+        case BLOCK_STEREO_WIDTH: return builtin<StereoWidth>(id);
         default:                 return builtin<DRC>(id);
     }
 }
@@ -309,7 +314,7 @@ static double gain(DspModule& m, double hz, double db, double out = 0, float* pe
 
 struct Hidden { uint8_t type; int number; float neutral, lo, hi; const char* name; };
 static const Hidden HIDDEN[] = {
-    { BLOCK_COMPANDER, 0, 36, 0, 36, "largest gain of the curve" }, { BLOCK_COMPANDER, 1, 96, 0, 96, "largest reduction of the curve" }, { BLOCK_COMPANDER, 2, 20, 1, 1000, "time of a glide" },
+    { BLOCK_COMPANDER, 0, 36, 0, 36, "largest gain of the curve" }, { BLOCK_COMPANDER, 1, 96, 0, 96, "largest reduction of the curve" }, { BLOCK_COMPANDER, 2, 20, 1, 1000, "time of a glide" }, { BLOCK_COMPANDER, 3, 0, 0, 1, "way to measure the level" }, { BLOCK_DRC, 0, 0, 0, 1, "way to measure the level" },
     { BLOCK_EXCITER, 0, 250, 50, 300, "corner of the bass" }, { BLOCK_EXCITER, 1, 90, 10, 400, "drive" },
     { BLOCK_DYNAMIC_BASS, 0, 90, 0, 200, "quiet zone, part of the boost" }, { BLOCK_DYNAMIC_BASS, 1, 9, 0, 24, "quiet zone, at most" }, { BLOCK_DYNAMIC_BASS, 2, 35, 0, 100, "punch" },
     { BLOCK_DYNAMIC_BASS, 3, 35, 20, 100, "frequency of the protection" }, { BLOCK_DYNAMIC_BASS, 4, 1, 0.3f, 1, "slope of the shelf" }, { BLOCK_DYNAMIC_BASS, 5, 20, 1, 500, "RMS time" },
@@ -319,6 +324,17 @@ static const Hidden HIDDEN[] = {
     { BLOCK_BASS_ENHANCER, 3, 0, -24, 12, "level of the harmonics" }, { BLOCK_BASS_ENHANCER, 4, 100, 10, 1000, "levelling, up" }, { BLOCK_BASS_ENHANCER, 5, 100, 10, 1000, "levelling, down" },
     { BLOCK_BASS_ENHANCER, 6, 40, 1, 2000, "release of the guard" }, { BLOCK_BASS_ENHANCER, 7, 0, -24, 0, "ceiling" },
     { BLOCK_LOUDNESS, 0, 2000, 200, 20000, "averaging time" }, { BLOCK_LOUDNESS, 1, -70, -90, -40, "gate" },
+    { BLOCK_LEVELER, 0, -50, -80, -20, "gate" }, { BLOCK_LEVELER, 1, 4, 0, 20, "louder at once" }, { BLOCK_LEVELER, 2, 2, 0.5f, 20, "pause before another piece" },
+    { BLOCK_LEVELER, 3, 3, 0.1f, 60, "speed up" }, { BLOCK_LEVELER, 4, 12, 0.1f, 100, "speed down" }, { BLOCK_LEVELER, 5, 0.5f, 0.1f, 60, "speed of the peak" },
+    // Constants of the algorithms: the CLI warns before it changes one
+    { BLOCK_COMPANDER, 4, 25, 1, 200, "time a peak is held" }, { BLOCK_DRC, 1, 25, 1, 200, "time a peak is held" }, { BLOCK_DYNAMIC_BASS, 8, 0.5f, 0.1f, 12, "distance of the thresholds" },
+    { BLOCK_BASS_ENHANCER, 8, 500, 10, 10000, "average for the gate" }, { BLOCK_BASS_ENHANCER, 9, 21, 1, 1000, "time of the raise" }, { BLOCK_BASS_ENHANCER, 10, 10, 1, 1000, "time of a change" },
+    { BLOCK_BASS_ENHANCER, 11, 1930, 100, 20000, "levelling, knee" }, { BLOCK_BASS_ENHANCER, 12, 0.125f, 0, 0.5f, "what stays below the corner" },
+    { BLOCK_CROSSOVER, 0, 0.70711f, 0.3f, 4, "Q of LR4" }, { BLOCK_CROSSOVER, 1, 0.54120f, 0.3f, 4, "first Q of LR8" }, { BLOCK_CROSSOVER, 2, 1.30656f, 0.3f, 4, "second Q of LR8" },
+    { BLOCK_STEREO_WIDTH, 0, 0.70711f, 0.3f, 2, "Q of the mono bass" },
+    { BLOCK_LOUDNESS, 2, 27.5f, 10, 100, "corner, low" }, { BLOCK_LOUDNESS, 3, 133.5f, 50, 1000, "corner, middle" }, { BLOCK_LOUDNESS, 4, 8988, 2000, 16000, "corner, treble" }, { BLOCK_LOUDNESS, 5, 0.745f, 0.3f, 4, "Q of the treble" },
+    { BLOCK_LOUDNESS, 6, 0.524f, 0.1f, 2, "dB for each phon" }, { BLOCK_LOUDNESS, 7, -0.648f, -12, 12, "offset of the meter" },
+    { BLOCK_LOUDNESS, 8, 100, 0, 200, "part of the low gain" }, { BLOCK_LOUDNESS, 9, 100, 0, 200, "part of the middle gain" }, { BLOCK_LOUDNESS, 10, 100, 0, 200, "part of the treble gain" },
 };
 static void hidden() {
     int listed = 0, limits = 0, refused = 0, heard = 0;
@@ -336,15 +352,35 @@ static void hidden() {
             if (h.type == BLOCK_ISF) { IndexSelectableFilter& f = static_cast<IndexSelectableFilter&>(*m); f.setRmsWindowMs(10); f.setSlewMs(10); f.setLookahead(0); }     // down past thresholds within the test
             for (const Hidden& o : HIDDEN) if (o.type == h.type) setHidden(*m, o.number, o.neutral);
             if (h.type == BLOCK_BASS_ENHANCER && h.number == 6) setHidden(*m, 7, -12);        // the guard has something to do
+            if ((h.type == BLOCK_COMPANDER && h.number == 4) || (h.type == BLOCK_DRC && h.number == 1)) setHidden(*m, h.number - 1, 1);        // only the exact level holds the peak
+            if (h.type == BLOCK_COMPANDER && h.number == 4) static_cast<Compander*>(m)->setRms(false);
+            if (h.type == BLOCK_DYNAMIC_BASS && h.number == 8) { DynamicBass& b = static_cast<DynamicBass&>(*m); b.setBoostFullThreshold(-3000); b.setNeutralThreshold(-2900); b.setClipFullThreshold(-2800); }
+            if (h.type == BLOCK_CROSSOVER && h.number == 0) static_cast<Crossover*>(m)->setSlope(0);
+            if (h.type == BLOCK_LOUDNESS && h.number > 1) { Loudness& l = static_cast<Loudness&>(*m); l.setStrength(100); l.setFullScale(70); if (h.number == 6) { l.setMaxBoost(1); setHidden(*m, 0, 200); } }       // the largest boost is reached
+            if (h.type == BLOCK_LEVELER) { Leveler& l = static_cast<Leveler&>(*m); l.setTime(1); l.setTarget(-20); if (h.number == 5) setHidden(*m, 3, 60); }        // the peaks are the limit, not the speed
             m->enable();
         }
         if (!sameSound(*a, *b)) continue;
-        setHidden(*b, h.number, h.neutral == h.hi || (h.type == BLOCK_BASS_ENHANCER && h.number == 2) || (h.type == BLOCK_DYNAMIC_BASS && h.number == 1) ? h.lo : h.hi);
+        setHidden(*b, h.number, h.neutral == h.hi || (h.type == BLOCK_BASS_ENHANCER && (h.number == 2 || h.number == 11)) || (h.type == BLOCK_DYNAMIC_BASS && h.number == 1) || (h.type == BLOCK_LEVELER && (h.number == 1 || h.number == 2)) ? h.lo : h.hi);
         bool other = !sameSound(*a, *b);
         if (h.type == BLOCK_COMPANDER && h.number == 2) {           // only after a change
             static float x[2 * N], y[2 * N];
             for (int i = 0; i < 2 * N; i++) x[i] = y[i] = 0.1f;
             static_cast<Compander*>(a)->glideFrom(-20); static_cast<Compander*>(b)->glideFrom(-20);
+            a->process(x, N); b->process(y, N); other = !other && memcmp(x, y, sizeof(x));
+        }
+        if (h.type == BLOCK_LEVELER && (h.number == 1 || h.number == 5)) {        // only for louder music after quiet one, and for a peak that is over
+            static float x[2 * N], y[2 * N];
+            for (DspModule* m : { a, b }) { static_cast<Leveler*>(m)->setTime(60); m->reset(); }
+            for (int f = 0; f < 2100; f++) {
+                for (int i = 0; i < 2 * N; i++) x[i] = y[i] = f ? (f < 1700 ? 0.03f : 0.3f) * (float)sin(0.04 * (f * N + i / 2)) : 0.9f;
+                a->process(x, N); b->process(y, N); other |= memcmp(x, y, sizeof(x)) != 0;
+            }
+        }
+        if (h.type == BLOCK_BASS_ENHANCER && h.number == 10) {      // only after a change
+            static float x[2 * N], y[2 * N];
+            for (int i = 0; i < 2 * N; i++) x[i] = y[i] = 0.1f * (float)sin(0.01 * (i / 2));
+            static_cast<BassEnhancer*>(a)->setBalance(20); static_cast<BassEnhancer*>(b)->setBalance(20);
             a->process(x, N); b->process(y, N); other = !other && memcmp(x, y, sizeof(x));
         }
         if (other) heard++; else printf("      type %d, %s: does nothing\n", h.type, h.name);
@@ -384,6 +420,34 @@ static void hidden() {
         float before = 0, after = 0; gain(*m, 70, -8, 0, &before); setHidden(*m, 7, -6); gain(*m, 70, -8, 0, &after);
         check(before > 0.9f && before <= 0.9951f && after > 0.45f && after <= 0.4988f, type == BLOCK_DYNAMIC_BASS ? "dynamic bass: nothing raised above a ceiling of -6 dB, 0.001" : "bass enhancer: nothing raised above a ceiling of -6 dB, 0.001", (int)lround(after * 1000));
     }
+    // Constants of the algorithms
+    const auto level = [](Compander& c) { return c.getGainDb(); };
+    const std::vector<Edit> RIPPLE = { EDIT(Compander, b.setThreshold(-40)), EDIT(Compander, b.setRatioAbove(100000)), EDIT(Compander, b.setAttackTime(0.01f)), EDIT(Compander, b.setReleaseTime(50)), EDIT(Compander, b.setMakeup(0)), [](DspModule& m) { setHidden(m, 3, 1); } };
+    const auto ripple = [&](DspModule& m) {         // of the gain while a sine of 30 Hz plays, dB
+        static float x[2 * N]; m.setScratchpad(&g_pad); m.enable(); m.reset();
+        float lo = 1e9f, hi = -1e9f;
+        for (int t = 0; t < RATE; t += N) { for (int i = 0; i < N; i++) x[2 * i] = x[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * 30 * (t + i) / RATE); m.process(x, N); if (t > RATE / 2) { const float g = level(static_cast<Compander&>(m)); lo = std::min(lo, g); hi = std::max(hi, g); } }
+        return (double)(hi - lo); };
+    { DspModule* m = make(BLOCK_COMPANDER); for (const Edit& e : RIPPLE) e(*m); const double usual = ripple(*m); setHidden(*m, 4, 1); const double early = ripple(*m); destroyBlock(m);
+      check(usual < 0.05 && early > 1, "compander: with a peak held for 1 ms the gain follows the wave, 0.01 dB", (int)lround(early * 100)); }
+    const std::vector<Edit> LR4 = { EDIT(Crossover, b.setFreq(200)) }, LR8 = { LR4[0], EDIT(Crossover, b.setSlope(1)) };
+    near(change(BLOCK_CROSSOVER, 0, 1, LR4, sine(200, -20)), 6.02, 0.05, "crossover: Q 1 in place of 0.707, twice, at the corner of LR4");
+    near(change(BLOCK_CROSSOVER, 2, 0.65328f, LR8, sine(200, -20)), -12.04, 0.05, "crossover: half of the second Q, twice, at the corner of LR8");
+    near(change(BLOCK_CROSSOVER, 1, 1, LR4, sine(200, -20)), 0, 0, "crossover: those of LR8 are not in LR4");
+    const std::vector<Edit> SOFT = { EDIT(Loudness, b.setFullScale(80)), EDIT(Loudness, b.setMaxBoost(20)), [](DspModule& m) { setHidden(m, 0, 200); } };       // at the level now within the three seconds
+    { DspModule* m = make(BLOCK_LOUDNESS); for (const Edit& e : SOFT) e(*m); Loudness& l = static_cast<Loudness&>(*m); gain(*m, 1000, -20); const float was = l.getMomentary(), boost = l.getBoostDb(); setHidden(*m, 7, 5.352f); gain(*m, 1000, -20);
+      check(fabsf(l.getMomentary() - was - 6) < 0.01f && fabsf(l.getBoostDb() - boost + 6 * 0.524f) < 0.1f, "loudness: another offset moves the meter and what is added", (int)lroundf((l.getMomentary() - was) * 100)); destroyBlock(m); }
+    { DspModule* m = make(BLOCK_LOUDNESS); for (const Edit& e : SOFT) e(*m); for (int i : { 8, 9, 10 }) setHidden(*m, i, 0); near(gain(*m, 30, -20), 0, 0.001, "loudness: nothing is left with all gains at 0 %"); setHidden(*m, 8, 100); const double low = gain(*m, 30, -20), high = gain(*m, 8000, -20); check(low > 2 && fabs(high) < 0.05, "loudness: only the low gain", (int)lround(low * 100)); destroyBlock(m); }
+    { const auto below = [&](float floor) { DspModule* m = make(BLOCK_BASS_ENHANCER); setHidden(*m, 12, floor); static_cast<BassEnhancer*>(m)->setStrength(0); static_cast<BassEnhancer*>(m)->setHighPass(200); const double is = gain(*m, 20, -20); destroyBlock(m); return is; };
+      check(below(0.5f) - below(0.125f) > 6, "bass enhancer: more is left far below the corner", (int)lround((below(0.5f) - below(0.125f)) * 100)); }
+
+    // A crossover that plays changes over like for another slope: no jump
+    { static float x[2 * N], y[2 * N]; DspModule *a = make(BLOCK_CROSSOVER), *b = make(BLOCK_CROSSOVER); float most = 0, last = 0; bool later = false;
+      for (DspModule* m : { a, b }) { m->setScratchpad(&g_pad); m->enable(); LR4[0](*m); }
+      for (int f = 0; f < 80; f++) { if (f == 40) setHidden(*b, 0, 3); for (int i = 0; i < N; i++) x[2 * i] = x[2 * i + 1] = y[2 * i] = y[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * 150 * (f * N + i) / RATE); a->process(x, N); b->process(y, N);
+          for (int i = 0; i < N; i++) { most = std::max(most, fabsf(y[2 * i] - last)); last = y[2 * i]; } if (f > 45) later |= memcmp(x, y, sizeof(x)) != 0; }
+      check(later && most < 0.03f, "crossover: another Q while it plays, largest step in 1e-3", (int)lroundf(most * 1000)); destroyBlock(a); destroyBlock(b); }
+
     // init() for another sample rate keeps them, as it keeps the lookahead
     DspModule* m = make(BLOCK_BASS_ENHANCER); setHidden(*m, 0, -70); m->init(48000, 2); getHidden(*m, 0, v); check(v == -70, "hidden parameters: kept at a new sample rate", (int)v);
 }
@@ -395,6 +459,7 @@ static void forms() {
         DspModule *a = make(type), *b = make(type), *c = make(type);
         for (DspModule* m : { a, b, c }) {
             for (const Edit& e : edits(type)) e(*m);
+            if (type == BLOCK_LEVELER) setHidden(*m, 4, 100);          // at the gain it wants within this time, which its filters decide
             m->setFilterForm(m == b ? FILTER_SVF : FILTER_BIQUAD);
             m->setScratchpad(&g_pad); m->enable(); m->reset();
         }

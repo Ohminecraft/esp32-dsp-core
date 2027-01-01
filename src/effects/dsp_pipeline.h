@@ -40,6 +40,8 @@
 #include "delay.h"
 #include "crossover.h"
 #include "loudness.h"
+#include "leveler.h"
+#include "stereo_width.h"
 #include "eq.h"
 #include "dynamic_eq.h"
 #include "isf.h"          // replaces auto_eq.h

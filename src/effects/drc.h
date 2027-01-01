@@ -7,6 +7,8 @@
  *   - 4 crossover filter types: Butterworth-1, LR2, LR4, Q-controlled-2
  *   - Per-band: threshold, ratio, attack, release, pregain, lookahead
  *   - Fast math: fast_linear_to_db + fast_db_to_gain
+ *   - Hidden parameter `measure`: another way to measure the level, by its peak (PeakHold), without the error of the fast math,
+ *     and with a gain that goes in straight lines from one value to the next
  */
 
 #ifndef DRC_H
@@ -43,9 +45,13 @@ struct DRCBand {
     float pregain;          // linear
     float attackCoeff; 
     float releaseCoeff;
+    int   hold;             // samples, see PeakHold
 
     // ── Run-time state ──────────────────────────────────────────────
     EnvelopeState state;
+    float applied     = 1.0f;       // exact: gain that the signal gets, and its change from sample to sample
+    float appliedStep = 0.0f;
+    void  clear() { state.reset(); applied = 1.0f; appliedStep = 0.0f; }
 
     // ── Per-band lookahead delay buffer ──────────────────────────────
     static constexpr int DRC_LOOKAHEAD_MAX = 960; // 10ms @ 96kHz
@@ -112,6 +118,8 @@ private:
     int32_t          _fc[2];         // crossover frequencies Hz
     int32_t          _qLp;           // Q LP (Q6.10) - only for QCTRL mode
     int32_t          _qHp;           // Q HP (Q6.10) - only for QCTRL mode
+    float            _measure = 0.0f;   // hidden: 0 = classic, 1 = exact
+    float            _holdMs  = 25.0f;  // hidden, exact: PeakHold
 
     DRCBand _bands[DRC_MAX_BANDS];
 
@@ -129,6 +137,8 @@ private:
     void flushDelay(DRCBand& b);
     void designCrossover(uint8_t idx);
     int  getNumBands() const;       // number of bands from mode (1, 2, or 3)
+    bool exact() const { return _measure >= 0.5f; }
+    void applyExact(DRCBand& b, float* L, float* R, int step, size_t numSamples);
     void applyBandDRC(DRCBand& b, float* buf, size_t numSamples);
     void applyBandDRCPlanar(DRCBand& b, float* L, float* R, size_t numSamples);
 };

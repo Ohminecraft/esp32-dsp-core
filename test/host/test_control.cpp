@@ -112,7 +112,7 @@ static void forms() {
 // ── Parameters that only the CLI shows: PARAM_HIDDEN and the ones after it ──
 static void hidden() {
     static const struct { uint8_t type; std::vector<float> usual; } HAVE[] = {
-        { BLOCK_COMPANDER, { 36, 96, 20 } }, { BLOCK_EXCITER, { 250, 90 } }, { BLOCK_DYNAMIC_BASS, { 90, 9, 35, 35, 1, 20, 40, 0 } }, { BLOCK_DYNAMIC_EQ, { 20 } }, { BLOCK_ISF, { 3 } } };
+        { BLOCK_COMPANDER, { 36, 96, 20, 0, 25 } }, { BLOCK_DRC, { 0, 25 } }, { BLOCK_EXCITER, { 250, 90 } }, { BLOCK_DYNAMIC_BASS, { 90, 9, 35, 35, 1, 20, 40, 0, 0.5f } }, { BLOCK_DYNAMIC_EQ, { 20 } }, { BLOCK_ISF, { 3 } } };
     int told = 0, set = 0, refused = 0;
     for (const Twin& t : TWINS) for (uint8_t id : { t.builtin, added(t) }) {
         std::vector<float> usual; for (const auto& h : HAVE) if (h.type == t.type) usual = h.usual;
@@ -121,7 +121,7 @@ static void hidden() {
         const auto to = [&](int i, float v) { return ackOf(send(CMD_SET_PARAM, id, Bytes{ (uint8_t)(PARAM_HIDDEN + i) } + f32({ v }))); };
         told += values() == usual;
         std::vector<float> want = usual; bool ok = true;
-        for (int i = 0; i < n; i++) { want[i] = usual[i] * 0.75f + (usual[i] ? 0 : -3); ok = ok && to(i, want[i]) == Bytes{ 0 }; }
+        for (int i = 0; i < n; i++) { want[i] = usual[i] * 0.75f + (usual[i] ? 0 : t.type == BLOCK_DYNAMIC_BASS ? -3 : 1); ok = ok && to(i, want[i]) == Bytes{ 0 }; }
         set += ok && values() == want;
         refused += to(n, 1) == Bytes{ 1 } && (!n || to(0, NAN) == Bytes{ 1 }) && ackOf(send(CMD_SET_PARAM, id, Bytes{ 0xFF } + f32({ 1 }))) == Bytes{ 1 } && values() == want;
         for (int i = 0; i < n; i++) to(i, usual[i]);
@@ -166,14 +166,14 @@ static void limiter() {
     const uint8_t out = [] { const DspGraph g = now(); for (int i = 0; i < g.nNodes; i++) if (g.node[i].kind == GRAPH_KIND_OUT) return g.node[i].id; return (uint8_t)0; }();
     const auto told = [] { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float x; memcpy(&x, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] == v.size()) v.push_back(x); else v.push_back(-1); } return v; };
     check(!accepted(edit([&](DspGraph& g) { insert(g, eq, BLOCK_EQ, out); })), "limiter: an EQ in its place is refused");
-    check(accepted(edit([&](DspGraph& g) { insert(g, id, BLOCK_LIMITER, out); })) && told() == std::vector<float>{ -1, 100, 2 }, "limiter: a new one behind Post Gain, as it is reported");
-    int taken = 0; const float to[] = { -3.5f, 45.5f, 1.25f };
-    for (uint8_t p = 0; p < 3; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
-    check(taken == 3 && told() == std::vector<float>{ -3.5f, 45.5f, 1.25f }, "limiter: every parameter", taken);
-    for (uint8_t p = 0; p < 3; p++) param(id, p, 9999);
-    const bool most = told() == std::vector<float>{ 0, 2000, 5 };
-    for (uint8_t p = 0; p < 3; p++) param(id, p, -9999);
-    check(most && told() == std::vector<float>{ -24, 10, 0.5f }, "limiter: the largest and the smallest values");
+    check(accepted(edit([&](DspGraph& g) { insert(g, id, BLOCK_LIMITER, out); })) && told() == std::vector<float>{ -1, 100, 2, 0 }, "limiter: a new one behind Post Gain, as it is reported");
+    int taken = 0; const float to[] = { -3.5f, 45.5f, 1.25f, 6.5f };
+    for (uint8_t p = 0; p < 4; p++) taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ to[p] }))) == Bytes{ 0 };
+    check(taken == 4 && told() == std::vector<float>{ -3.5f, 45.5f, 1.25f, 6.5f }, "limiter: every parameter", taken);
+    for (uint8_t p = 0; p < 4; p++) param(id, p, 9999);
+    const bool most = told() == std::vector<float>{ 0, 2000, 5, 24 };
+    for (uint8_t p = 0; p < 4; p++) param(id, p, -9999);
+    check(most && told() == std::vector<float>{ -24, 10, 0.5f, 0 }, "limiter: the largest and the smallest values");
     send(CMD_SET_GRAPH);
 }
 
@@ -181,7 +181,7 @@ static void limiter() {
 static void speakers() {
     const uint8_t d = 0x55, x = 0x56;
     edit([](DspGraph& g) { insert(g, d, BLOCK_DELAY, MODULE_ID_EQ_DSP_2); insert(g, x, BLOCK_CROSSOVER, MODULE_ID_EQ_DSP_2); });
-    const auto told = [](uint8_t id) { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float n; memcpy(&n, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM) v.push_back(n); } return v; };
+    const auto told = [](uint8_t id) { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float n; memcpy(&n, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] < PARAM_HIDDEN) v.push_back(n); } return v; };
     check(told(d) == std::vector<float>{ 0, 0 } && told(x) == std::vector<float>{ 0, 0, 80, 0 }, "delay and crossover: new ones, as they are reported");
     int taken = 0; const auto set = [&](uint8_t id, uint8_t p, float v) { taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ v }))) == Bytes{ 0 }; };
     set(d, 0, 1.25f); set(d, 1, 3.5f); set(x, 0, 1); set(x, 1, 1); set(x, 2, 2500); set(x, PARAM_FILTER_FORM, 1);
@@ -209,6 +209,34 @@ static void loudness() {
     send(CMD_SET_GRAPH);
 }
 
+// ── Leveler and Stereo Width ──
+static void leveler() {
+    const uint8_t l = 0x58, w = 0x59;
+    edit([](DspGraph& g) { insert(g, l, BLOCK_LEVELER, MODULE_ID_EQ_DSP_2); insert(g, w, BLOCK_STEREO_WIDTH, MODULE_ID_EQ_DSP_2); });
+    const auto told = [](uint8_t id) { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float n; memcpy(&n, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] < PARAM_HIDDEN) v.push_back(n); } return v; };
+    check(told(l) == std::vector<float>{ -16, 6, 12, 15, 0 } && told(w) == std::vector<float>{ 100, 0, 0 }, "leveler and stereo width: new ones, as they are reported");
+    int taken = 0; const auto set = [&](uint8_t id, uint8_t p, float v) { taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ v }))) == Bytes{ 0 }; };
+    set(l, 0, -22.5f); set(l, 1, 9.5f); set(l, 2, 3.5f); set(l, 3, 7.5f); set(w, 0, 130); set(w, 1, 90);
+    check(taken == 6 && told(l) == std::vector<float>{ -22.5f, 9.5f, 3.5f, 7.5f, 0 } && told(w) == std::vector<float>{ 130, 90, 0 }, "leveler and stereo width: every parameter", taken);
+    for (uint8_t p = 0; p < 4; p++) { param(l, p, 9999); if (p < 2) param(w, p, 9999); }
+    const bool most = told(l) == std::vector<float>{ -8, 20, 24, 60, 0 } && told(w) == std::vector<float>{ 200, 500, 0 };
+    for (uint8_t p = 0; p < 4; p++) { param(l, p, -9999); if (p < 2) param(w, p, -9999); }
+    check(most && told(l) == std::vector<float>{ -40, 0, 0, 1, 0 } && told(w) == std::vector<float>{ 0, 0, 0 }, "leveler and stereo width: the largest and the smallest values");
+
+    // Which volume is in front of it?
+    const auto follows = [](uint8_t id) { return static_cast<Leveler*>(pl->getModuleById(id))->followsVolume(); };
+    check(follows(l), "leveler: behind the volume of the device it takes that into account");
+#if defined(USING_AUX_IN) && defined(USING_SUB_OUT)
+    edit([](DspGraph& g) { insertMixer(g, 0x90, MODULE_ID_POST_GAIN, 0x91); g.node[g.nNodes++] = { 0x91, GRAPH_KIND_IN_AUX, 0, 0, 0 }; for (int i = 0; i < g.nWires; i++) if (g.wire[i].src == 0x91) g.wire[i].src = 0x5A;
+                             g.node[g.nNodes++] = { 0x5A, BLOCK_LEVELER, 0, 0, 2 }; g.wire[g.nWires++] = { 0x91, 0x5A, 0, 0, 0 }; insert(g, 0x5B, BLOCK_LEVELER, MODULE_ID_POST_GAIN); });
+    check(pl->getModuleById(0x5A) && follows(l) && !follows(0x5A) && follows(0x5B), "leveler: not on the way of the second input, but behind the mixer that brings both together");
+    param(0x90, 0x20, 0);
+    check(!follows(0x5B) && follows(l), "leveler: an input of the mixer that is off does not count");
+    param(0x90, 0x20, 1); check(follows(0x5B), "leveler: until it is on again");
+#endif
+    send(CMD_SET_GRAPH);
+}
+
 // ── The rest of the Compander: the times of the level and the gain, and the points of its curve ──
 static void curve() {
     struct Value { uint8_t id; float set, is; };
@@ -228,7 +256,7 @@ static void curve() {
         }
         const Frames before = about(send(CMD_GET_ALL_STATE), id);
         for (uint8_t p : { 0x20, 0x21 }) refused += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ 0 }))) == Bytes{ 1 };
-        refused += about(send(CMD_GET_ALL_STATE), id) == before && before.size() == 7 + 5 + 18 + 3;
+        refused += about(send(CMD_GET_ALL_STATE), id) == before && before.size() == 7 + 5 + 18 + 5;
         resetBlock(*pl->getModuleById(id));
     }
     check(right == n, "compander: every parameter is set and reported", right);
@@ -331,6 +359,7 @@ static Bytes valueOf(DspModule* m) {
         case BLOCK_BASS_ENHANCER: { auto& b = static_cast<BassEnhancer&>(*m); return f32({ b.getLevelDb(), b.getBoostDb() }); }
         case BLOCK_LIMITER:      { auto& b = static_cast<Limiter&>(*m); return f32({ b.getLevelDb(), b.getGainDb() }); }
         case BLOCK_LOUDNESS:     { auto& b = static_cast<Loudness&>(*m); return f32({ b.getMomentary(), b.getShortTerm(), b.getIntegrated(), b.getBoostDb() }); }
+        case BLOCK_LEVELER:      { auto& b = static_cast<Leveler&>(*m); return f32({ b.getLevel(), b.getGainDb() }); }
         case BLOCK_DRC:          { auto& b = static_cast<DRC&>(*m); return f32({ b.getBandGainDb(0), b.getBandGainDb(1), b.getBandGainDb(2), b.getBandGainDb(3) }); }
     }
     return {};
@@ -345,7 +374,7 @@ static void sound() {
     }
 }
 static void meters() {
-    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC }, { BLOCK_BASS_ENHANCER, CMD_REPORT_BASSENH }, { BLOCK_LIMITER, CMD_REPORT_LIMITER }, { BLOCK_LOUDNESS, CMD_REPORT_LOUDNESS } };
+    static const struct { uint8_t type, cmd; } M[] = { { BLOCK_DYNAMIC_BASS, CMD_REPORT_DYNBASS }, { BLOCK_DYNAMIC_EQ, CMD_REPORT_DYNEQ }, { BLOCK_COMPANDER, CMD_REPORT_COMPANDER }, { BLOCK_DRC, CMD_REPORT_DRC }, { BLOCK_BASS_ENHANCER, CMD_REPORT_BASSENH }, { BLOCK_LIMITER, CMD_REPORT_LIMITER }, { BLOCK_LOUDNESS, CMD_REPORT_LOUDNESS }, { BLOCK_LEVELER, CMD_REPORT_LEVELER } };
     static const int TYPES = sizeof(M) / sizeof(M[0]);
     resetBlock(pl->getPreGain()); param(MODULE_ID_PRE_GAIN, 1, 0);
     edit([](DspGraph& g) { for (auto& m : M) insert(g, 0x40 + m.type, m.type, MODULE_ID_EQ_DSP_2); });
@@ -449,5 +478,6 @@ int main() {
     limiter();
     speakers();
     loudness();
+    leveler();
     return fails ? 1 : 0;
 }

@@ -6,9 +6,12 @@
  * the device is read, what differs is sent, and so on until nothing does. So a frame that gets lost is sent again, and settings that
  * the device has are not sent at all. Meanwhile both outputs are muted: half of the settings can be far too loud, or a sub without
  * its low-pass.
+ *
+ * swap() is for two settings side by side (compare.js). It is quicker: what differs is known without reading, and instead of the mute the device
+ * is silent only while the settings are on their way.
  */
 
-import { CMD, MODULE, buildGetAllState, buildLoadPreset, buildSavePreset, buildSetParam } from './protocol.js';
+import { CMD, MODULE, buildFrame, buildGetAllState, buildLoadPreset, buildSavePreset, buildSetParam } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
 import { blockSettings } from './block-settings.js';
@@ -17,6 +20,7 @@ import { cliTables } from './cli-core.js';
 export const graphTransfer = (() => {
 const WINDOW = 200;                                     // bytes that are on their way without an answer: the serial port of the device has room for 256
 const OUTPUTS = [MODULE.POST_GAIN, MODULE.SUB_GAIN], MUTE = 1;      // blocks, and their parameter
+const HUSH = 1, NEW = 2, HUSH_MS = 30;                  // flags of CMD.COMPARE; the time until the device is silent
 const TRIES = 5;                                        // so often in vain, then it gives up
 const NO_ANSWER = 'No answer from the device', CHANGED = 'The graph on the device has changed';
 
@@ -129,16 +133,18 @@ function create(io, { replyMs = 3000, ackMs = 1000 } = {}) {
     }
 
     /** The blocks whose settings are not those of the file yet: [{ n, count, frames }]. */
-    function missing(graph, settings) {
+    function missing(graph, settings, withMute = false) {
         return graph.nodes.filter(n => settings[n.id]).map(n => {
             const now = blockSettings.of(model(), n);
-            const file = n.id === MODULE.SUB_GAIN ? { ...settings[n.id], mute: now.mute } : settings[n.id];        // its mute comes at the end
+            const file = n.id === MODULE.SUB_GAIN && !withMute ? { ...settings[n.id], mute: now.mute } : settings[n.id];        // its mute comes at the end
             return { n, ...blockSettings.changes(n, now, file, io.overrides[n.id]) };
         }).filter(b => b.count);
     }
 
+    const count = (list) => list.reduce((sum, b) => sum + b.count, 0);
+    const notTaken = (graph, rest) => failure(`The device does not take all settings of ${rest.map(b => schemCore.labelOf(graph, b.n.id)).join(', ')}`, rest[0].n.id);
+
     async function sendFile(graph, settings) {
-        const count = (list) => list.reduce((sum, b) => sum + b.count, 0);
         for (let sent = false, least = Infinity, vain = 0; ;) {
             await readState();
             if (!graphCore.same(graph, model().graph)) {
@@ -149,7 +155,7 @@ function create(io, { replyMs = 3000, ackMs = 1000 } = {}) {
                 const rest = missing(graph, settings);
                 if (!rest.length) return;
                 if (count(rest) < least) { least = count(rest); vain = 0; }
-                else if (++vain === TRIES) throw failure(`The device does not take all settings of ${rest.map(b => schemCore.labelOf(graph, b.n.id)).join(', ')}`, rest[0].n.id);
+                else if (++vain === TRIES) throw notTaken(graph, rest);
                 await mute();
                 await sendAll(rest.flatMap(b => b.frames));
             }
@@ -173,6 +179,45 @@ function create(io, { replyMs = 3000, ackMs = 1000 } = {}) {
         return setMutes(muted);
     });
 
+    /** slot 1 or 2: which of the two these are, 0: no comparison any more. */
+    async function tell(slot, flags) {
+        await io.send(buildFrame(CMD.COMPARE, MODULE.SYSTEM, [slot, flags]));
+        const a = await take(m => m.from === MODULE.SYSTEM, replyMs);
+        if (a?.data[0] !== 0) throw failure(a ? 'The device refused it' : NO_ANSWER);
+    }
+
+    async function sendOther(slot, graph, settings, flags) {
+        for (let sent = false, least = Infinity, vain = 0; ;) {
+            const other = !graphCore.same(graph, model().graph);
+            if (other && sent) throw failure(CHANGED);
+            let rest = other ? [] : missing(graph, settings, true);
+            if (!other && !rest.length) return sent ? undefined : tell(slot, flags);
+            if (other || count(rest) < least) { least = other ? least : count(rest); vain = 0; }
+            else if (++vain === TRIES) throw notTaken(graph, rest);
+            await tell(slot, flags | HUSH);
+            await new Promise(r => setTimeout(r, HUSH_MS));
+            if (other) {
+                await sendGraph(graph);
+                await readState();                      // new blocks have factory values
+                rest = missing(graph, settings, true);
+                await tell(slot, flags | HUSH);         // it ends by itself
+            }
+            await sendAll(rest.flatMap(b => b.frames));
+            await tell(slot, flags);
+            sent = true;
+            await readState();
+        }
+    }
+
+    /** One of two settings becomes what runs. slot: 1 or 2, settings: those of every block. fresh: they are others than the device had heard of there. */
+    const swap = (slot, graph, settings, fresh) => run(async () => {
+        try { await sendOther(slot, graph, settings, fresh ? NEW : 0); }
+        catch (e) {
+            if (!stopped) await tell(slot, 0).catch(() => {});
+            throw e;
+        }
+    });
+
     /** A preset of the device becomes what runs, and its state the model. */
     const load = (slot) => run(async () => {
         await io.send(buildLoadPreset(slot));
@@ -185,7 +230,7 @@ function create(io, { replyMs = 3000, ackMs = 1000 } = {}) {
         if (a?.data[0] !== 0) throw failure(a ? `Preset ${slot + 1} cannot be saved` : NO_ANSWER);
     });
 
-    return { onFrame, cancel, apply, load, save, send: (frames) => run(() => sendAll(frames)), read: () => run(readState) };
+    return { onFrame, cancel, apply, swap, tell: (slot, fresh) => run(() => tell(slot, fresh ? NEW : 0)), load, save, send: (frames) => run(() => sendAll(frames)), read: () => run(readState) };
 }
 
 return { create };

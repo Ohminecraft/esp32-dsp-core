@@ -139,6 +139,8 @@ static void reinitPipeline(uint32_t newRateHz) {
     std::lock_guard<std::mutex> lock(g_restartLock);
     parkAudioTask();                // fades out first, so the mute pin does not cut into the signal
     g_sounds.abort();
+    g_test.abort();
+    if (newRateHz > 0) g_compare.restart((int32_t)newRateHz);
     g_system.setClock(false);       // muted (if enabled) while the audio is stopped
     g_system.updateMute();
 
@@ -237,7 +239,7 @@ static void IRAM_ATTR watchClockGap(size_t framesRead) {
     if (missed == 2) g_system.holdMute(AudioSync::maxDetectMs());
 }
 
-/** After every block of the main input: the block of the second input that goes with it, and the source the user picked. */
+/** After every block of the main input: the block of the second input that goes with it, the source the user picked, and a test signal in place of both. */
 static void IRAM_ATTR prepareInputs(float* in, float* aux, size_t frames) {
     g_system.feedLevel(in, frames * DSP_NUM_CHANNELS);
     g_system.gateBluetooth(in, frames);
@@ -248,13 +250,19 @@ static void IRAM_ATTR prepareInputs(float* in, float* aux, size_t frames) {
         g_system.feedAux(aux, frames * DSP_NUM_CHANNELS);
         g_system.pickSource(in, aux, frames);
     }
+#else
+    aux = nullptr;
 #endif
+    g_test.input(in, aux, frames, g_currentSampleRate);
+    g_compare.input(in, aux, frames, g_pipeline.scratchpad, g_pipeline.getMMParamGain().gain());
 }
 
-/** Before the output: the sounds of the device, behind all effects. main and sub are the blocks to play, sub may be nullptr. */
+/** Before the output: the comparison of two settings, then a test signal and the sounds of the device, behind all effects. main and sub are the blocks to play, sub may be nullptr. */
 static inline void addSounds(float* main, float* sub, size_t frames) {
+    g_compare.output(main, sub, frames, g_pipeline.scratchpad, !g_pipeline.graphBusy());
+    g_test.output(main, sub, frames, g_currentSampleRate);
     g_sounds.mix(main, frames, g_currentSampleRate, sub);
-    if (g_sounds.playing()) g_system.soundPlaying();
+    if (g_sounds.playing() || g_test.running()) g_system.soundPlaying();
 }
 
 void IRAM_ATTR audioTask(void* param) {
@@ -531,6 +539,8 @@ void controlTask(void* param) {
         for (uint8_t s = 0; s < SOUND_SLOTS; s++) g_sounds.setLevel(s, g_system.soundDb(s));     // those of the tones: panel.cpp
         g_audioSync.pause(g_sounds.writing());
         g_sounds.service(!g_pipelineReady || g_audioIO.outputDrained(), g_uart);     // stores a new sound while the output is silent
+        g_test.service(g_uart, g_pipelineReady);
+        g_compare.service(&g_audioCmdQ);
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
         {   // blocks that were removed from the graph: delete them once the audio task has let go of them
             std::unique_lock<std::recursive_mutex> lock(g_pipeline.graphLock(), std::try_to_lock);
@@ -587,6 +597,7 @@ void controlTask(void* param) {
         }
 
         if (g_userShutdownRequest) {
+            g_test.stop(&g_audioCmdQ);
             if (g_offReason != SoftLatch::OFF_BATTERY && g_pipelineReady && g_sounds.play(SOUND_SHUTDOWN, true)) {
                 const uint32_t from = millis();
                 while (g_sounds.playing() && g_pipelineReady && millis() - from < 7000) { g_system.updateMute(); vTaskDelay(1); }
@@ -819,6 +830,7 @@ void setup() {
     #ifdef USING_BATTERY_MON
         g_paramCtrl.setBatteryMonitor(&g_battery);              // the task that reads it opens the bus: see i2c_bus.h
         g_battery.onCritical([]{ g_offReason = SoftLatch::OFF_BATTERY; g_userShutdownRequest = true; });
+        g_battery.onLimit(Limiter::setBattery);
     #endif
 
     // 5.1 Display: volume and tone of its menu over the preset, then its task

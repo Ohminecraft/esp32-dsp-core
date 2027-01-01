@@ -62,7 +62,7 @@ The answer is an ACK if nothing else is said.
 | `0C` | SET_ISF_BAND_PARAMS | `[preset 0-9][band 0-9][enabled][type][frequency Hz f32][gain dB x 256 f32][Q x 1024 f32]` |
 | `0D` | GET_ISF_STATE | none. Answer: `41` |
 | `0E` | SET_ISF_CONFIG | `[number of presets u8][RMS window ms f32][slew ms f32][override dB f32][lookahead ms f32]`, override -9999 = follow the signal |
-| `49` | GET_MODULE_METER | module `F0`, `[block ID]`. Answer: `45` to `48`, `62`, `63` or `64`, or nothing while the block does not run |
+| `49` | GET_MODULE_METER | module `F0`, `[block ID]`. Answer: `45` to `48`, `62` to `64` or `72`, or nothing while the block does not run |
 
 An EQ band has 19 bytes: `[pregain dB f32][band u8][enabled u8][type u8][frequency Hz f32][gain f32][Q f32]`.
 
@@ -87,6 +87,7 @@ In a state dump the device sends `01` and `04` to `07` itself, with the values t
 | `62` | REPORT_BASSENH | `[bass level dB f32][boost dB f32]` of a Bass Enhancer |
 | `63` | REPORT_LIMITER | `[true peak that comes in dB f32][gain dB f32, 0 or less]` of a Limiter |
 | `64` | REPORT_LOUDNESS | `[momentary LUFS f32][short-term LUFS f32][integrated LUFS f32][boost at 20 Hz dB f32]` of a Loudness block, -96 = nothing measured yet |
+| `72` | REPORT_LEVELER | `[loudness of the last 3 s without the gain, LUFS f32][gain dB f32]` of a Leveler, -96 = nothing measured yet |
 
 #### State and presets (module `F0`)
 
@@ -130,6 +131,8 @@ After a graph was accepted, the device reports it, the parameters of the blocks 
 | `68` / `69` | SYS_TEXT_SET / REPORT | `[key u8][1 to 48 bytes]`, a setting that is a text without control characters. Key 1 = AT command that asks for the connected device, 2 = text that its answer has when there is one. `68` is answered like `58`. Reported with the other settings, only by a device that can ask and store sounds. Keys 3 to 5 = AT commands for the encoder, only reported with keys 19 to 25, without text = none. Keys 6 and 7 = AT commands for one step of the Bluetooth volume up and down, reported with them |
 | `6C` / `6D` | FIRMWARE_GET / REPORT | `[data format u16][build u32][version][0][variant]`, also part of a state dump. Version as in `2.0`, variant = the environment of `platformio.ini`. Build = number of the build on GitHub, 0 = built elsewhere. If the data format of two versions differs, the flash has to be erased between them. Firmware up to build 67 does not answer |
 | `6E` / `6F` | INSTALL / INSTALL_READY | without data: the app is about to restart the chip into its bootloader. The output fades out, the mute output and the data lines go low and are held there. Then the answer `[GPIO u8]...`: the pins that are held. If the chip is not restarted within 10 s, the sound comes back. No ACK. Firmware up to build 69 does not know it |
+| `70` / `71` | TEST / TEST_REPORT | a signal in place of the music: `[kind][output][place][0][level dB f32][from Hz f32][to Hz f32][time ms u32]`. Kind 1 = sine (only the first frequency counts), 2 = pink noise, 3 = sweep. Output 0 = left and right, 1 = left, 2 = right, 3 = sub. Place 0 = in front of the effects, 1 = behind them, straight to the output; the sub only takes 1. Level -80 to 0, pink noise to -12; 10 to 22000 Hz; 100 to 600000 ms. `[0]` stops it, no data = only the report. ACK 1 = refused, also without a clock. Report: the same 20 bytes, kind 0 = none, the time is what is left. After each command, when a signal has ended, and in a state dump |
+| `73` / `74` | COMPARE / COMPARE_REPORT | two settings at the same loudness, see [Comparing two settings](#8-comparing-two-settings). `[slot][flags]`, answered with an ACK and the report; no data = only the report. Report: `[slot][known: bit 0 = A, bit 1 = B][0][0][A adds dB f32][B adds dB f32][lowered by dB f32, 0 or less]`, also part of a state dump |
 | `50` | BT_AT_SEND | bytes for the Bluetooth module, unchanged, without ACK. No data = ask for `52` |
 | `51` | BT_AT_RX | `[0][bytes from the Bluetooth module]` |
 | `52` | REPORT_BT_AT | `[1][baud rate u32]`, or `[0]` if the firmware was built without it |
@@ -162,16 +165,18 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | Dynamic Bass | 0 cutoff Hz, 1 boost dB, 2 enhanced, 3 boost threshold dB, 4 neutral threshold dB, 5 clip threshold dB, 6 clip attack ms, 7 clip release ms, 8 lookahead ms |
 | Bass Enhancer | 0 strength %, 1 low-pass corner Hz, 2 high-pass corner Hz, 3 harmonics % (0-100), 4 crossover Hz, 5 balance %, 6 lookahead ms (0-5) |
 | DC Blocker | 0 corner Hz (1-20, can have a fraction) |
-| Limiter | 0 ceiling dBTP (-24 to 0), 1 release ms (10-2000), 2 lookahead ms (0.5-5) |
+| Limiter | 0 ceiling dBTP (-24 to 0), 1 release ms (10-2000), 2 lookahead ms (0.5-5), 3 low battery cut dB (0-24) |
 | Delay | 0 left ms, 1 right ms (0-20) |
 | Crossover | 0 type (0 low-pass, 1 high-pass), 1 slope (0 = 24, 1 = 48 dB per octave), 2 frequency Hz (20-20000) |
 | Loudness | 0 strength %, 1 level at 0 LUFS in dB SPL (70-120), 2 reference level phon (60-90), 3 largest boost dB (0-20) |
+| Leveler | 0 target LUFS (-40 to -8), 1 largest boost dB (0-20), 2 largest cut dB (0-24), 3 response time s (1-60) |
+| Stereo Width | 0 width % (0-200), 1 mono bass Hz (0-500, 0 = off) |
 | DRC, common | 0 mode (0 full, 1 two bands, 2 three bands), 1 crossover (0 Butterworth 1st order, 1 Linkwitz-Riley 2nd, 2 Linkwitz-Riley 4th, 3 Q-controlled 2nd) |
 | DRC, common, SET | 2 frequency 1 Hz, 3 frequency 2 Hz, 4 Q 1, 5 Q 2 |
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
 | Mixer, input i | i gain -60 to 24 dB, `10` + i inverted, `20` + i on, `30` + i waits for the inputs that come later because of a lookahead, i = 0 to 3. Only for an input with a wire |
 | Every type with filters | `40` how they are calculated: 0 biquad, 1 SVF. All types but Gain and Compander |
-| Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling. Dynamic EQ `50` rms. ISF `50` hysteresis. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling. Loudness `50` average, `51` gate. Values outside the range are limited, a number that the type does not have is refused |
+| Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide, `53` measure (0 classic, 1 exact), `54` hold. DRC `50` measure, `51` hold. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling, `58` zone_gap. Dynamic EQ `50` rms. ISF `50` hysteresis. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling, `58` average, `59` raise_time, `5A` change, `5B` knee, `5C` floor. Crossover `50` lr4_q, `51` lr8_q1, `52` lr8_q2. Loudness `50` average, `51` gate, `52` low_hz, `53` mid_hz, `54` treble_hz, `55` treble_q, `56` per_phon, `57` offset, `58` low_gain, `59` mid_gain, `5A` treble_gain. Leveler `50` gate, `51` jump, `52` gap, `53` rise, `54` fall, `55` peak_fall. Stereo Width `50` mono_q. The warning in front of some of them comes from the app, the device takes every value in its range. Values outside the range are limited, a number that the type does not have is refused |
 | DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
 
 Parameter numbers from `10` on are hexadecimal.
@@ -224,6 +229,7 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | 29 | from the end of that sound to its next start | 0 to 300 s, 0 = only once |
 | 30 / 31, 32 / 33, 34 / 35 | lowest and highest gain of bass, mid, treble at a knob of the device | -24 to 0 dB, 0 to 24 dB, whole numbers. Only reported by a device with an encoder, tone potentiometers or a display |
 | 36 / 37 / 38 | one step of the encoder: volume, tone, sub level | 0.1 to 6 dB. Only reported by a device with an encoder or a display |
+| 39 | battery: volts per cell from which on the Limiters lower their ceiling | 3.6 to 4.2 V, 3.6 = never. Reported and refused like 8 to 10 |
 | `70` | restart | value ignored |
 | `71` | forget the stored settings, except WiFi and battery | value ignored |
 | `80`-`85` | read only | muted now, input level dBFS, GPIO of the mute output (-1 = none), two cores available, master mode, WiFi: 0 not in this firmware, 1 available, 2 switched on but not started, too little memory |
@@ -232,6 +238,7 @@ Firmware before this one had a Virtual Bass. Its numbers are not used again: blo
 | `88` | read only | ms from the start to the first input clock, -1 = none yet |
 | `89` | read only | Bluetooth device: 0 not asked, 1 none, 2 connected, 3 the module does not answer. Reported with `69` |
 | `8A` | read only | level of the second input, dBFS, like `81`; -140 while the graph has no AUX IN. Only reported by firmware with a second input |
+| `8B` | read only | how much the Limiters are lowered because of the battery, 0 to 100 % of what each of them may. Only reported when there is an INA226 |
 
 Keys from `70` on are hexadecimal.
 
@@ -252,14 +259,30 @@ course   3 + 2n    [to ID][input, bits 2-3 = side it leaves, bits 4-5 = side it 
 - Bit 0 of the flags: the sub is stereo unless a Mono block is on its way. Always set it. Without it the graph counts as one from before the sub output had two channels, and the device adds the Mono block that a sub path without one was played with.
 
 - The CRC-16 is that of `src/utils/crc16.h`.
-- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker, 13 Limiter, 14 Delay, 15 Crossover, 16 Loudness.
+- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker, 13 Limiter, 14 Delay, 15 Crossover, 16 Loudness, 17 Leveler, 18 Stereo Width.
 - Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono, `85` AUX IN. The IDs of mixers, Mono blocks and AUX IN are free ones from `83` on.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
 - Input, its bits 5 to 7 and the gain of a wire only matter for mixers. Bit 5 is the opposite of parameter `30`. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.
 
 Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice (AUX IN may be missing), 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 no longer used, 11 more parallel branches than the device can run (the classic ESP32: any mixer), 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
 
-### 8. HTTP
+### 8. Comparing two settings
+
+The app keeps both settings, A and B, and sends the one that is wanted. The device measures how much louder each of them makes the music (ITU-R BS.1770, main and sub together, without MM Gain) and lowers the louder one at the output, by at most 24 dB. Nothing is stored.
+
+1. `[1][2]`: the comparison begins, A is what runs.
+2. To change to B: `[2][1]` and its ACK, 30 ms until the device is silent, the commands `01` to `0E` or `5B` with what differs, then `[2][0]`. If nothing differs, only `[2][0]`.
+3. `[0][0]` ends it. What runs stays.
+
+| Byte | Values |
+|---|---|
+| slot | 0 end, 1 A runs from now on, 2 B |
+| flags | bit 0: silence until the next command of this kind, at most 5 s. Bit 1: this slot has other settings than before, what was measured for it does not count any more |
+
+- A setting is known after 0.6 s of music, and its value stays while the other one runs. An edit has the running one measured anew. Until both are known nothing is lowered.
+- The device ends the comparison if it gets no command `73` for 10 s: ask for the report every second.
+
+### 9. HTTP
 
 The device serves the app at `http://esp32-dsp.local/` (port 80) and accepts:
 
@@ -314,6 +337,8 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 - **Left/Right EQ**: bit 7 của số band chọn kênh phải.
 - **Núm xoay** của thiết bị không có màn hình có thể đổi thông số bất cứ lúc nào: thiết bị tự gửi khối vừa đổi, cài đặt hệ thống, hoặc toàn bộ trạng thái khi đổi preset.
 - **Slot preset** trong lệnh là 0-4, app hiện 1-5.
+- **Tín hiệu test** (`70`): level của sine và sweep tính theo đỉnh. Pink noise có cùng công suất với sine cùng level nên đỉnh cao hơn tới 12 dB, vì vậy chỉ được tới -12 dB. Tín hiệu đi thẳng ra ngõ ra (vị trí 1) không qua âm lượng của thiết bị.
+- **So sánh A và B** (`73`): app giữ cả hai bộ thiết lập và gửi phần khác nhau, thiết bị chỉ đo độ to rồi hạ bộ nào to hơn. Thứ tự lệnh nằm ở [phần tiếng Anh](#8-comparing-two-settings). Phải hỏi lại mỗi giây, quá 10 giây không có lệnh `73` thì thiết bị tự kết thúc.
 - **Log** (`56`) tự tắt sau 10 giây, muốn tiếp thì gửi lại.
 - **Mật khẩu WiFi** truyền không mã hoá.
 

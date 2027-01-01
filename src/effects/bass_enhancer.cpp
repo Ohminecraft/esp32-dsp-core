@@ -16,11 +16,7 @@ static int32_t limited(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo :
 
 void BassEnhancer::init(int32_t sampleRate, int32_t numChannels) {
     DspModule::init(sampleRate, numChannels);
-    const float fs = (float)sampleRate, chunks = fs / (float)CHUNK;
-    _averageCoef = calc_envelope_coeff_f(chunks, AVERAGE_MS);
-    _raiseCoef   = calc_envelope_coeff_f(chunks, RAISE_MS);
-    _changeCoef  = calc_envelope_coeff_f(chunks, CHANGE_MS);
-    _meterCoef   = calc_envelope_coeff_f(chunks, METER_MS);
+    _meterCoef = calc_envelope_coeff_f((float)sampleRate / (float)CHUNK, METER_MS);
     if (!_ring) _ring = (float*)PSRAM_MALLOC(LATE_MAX * 4 * sizeof(float));      // without memory: no lookahead
     design();
     targets();
@@ -79,8 +75,8 @@ void BassEnhancer::design() {
     auto onePole = [fs](float hz) { return 1.0f - expf(-2.0f * (float)M_PI * hz / fs); };
 
     _split.designAllPass((float)_xoverHz, 1.0f, fs);
-    _directHp.designHighPassFloor(low, 1.0f, FLOOR, fs);
-    _raisedHp.designHighPassFloor(low, 1.0f, FLOOR, fs);
+    _directHp.designHighPassFloor(low, 1.0f, _floor, fs);
+    _raisedHp.designHighPassFloor(low, 1.0f, _floor, fs);
     _splitCoef = g / (1.0f + g);
     _lowCoef   = onePole(low);
     _halfCoef  = onePole(0.5f * low);
@@ -88,7 +84,7 @@ void BassEnhancer::design() {
 
     const float ratio = low / high, chunks = fs / (float)CHUNK;
     _maxRaise = powf(10.0f, _maxRaiseDb / 20.0f) * (1.0f + ratio) * (1.0f + ratio);
-    _perKnee  = low / KNEE;
+    _perKnee  = low / _knee;
     _riseStep = RISE * _risePercent * 0.01f / (low * chunks);
     _fallStep = FALL * _fallPercent * 0.01f * low / chunks;
     // How far the peaks of a steady sine stay above the level it is brought to: they take away what rises in between. And 0.4 dB
@@ -98,6 +94,9 @@ void BassEnhancer::design() {
     _silence   = powf(10.0f, _gateDb / 20.0f);
     _maxN      = 1.0f / sqrtf(_silence);
     _startCoef = calc_envelope_coeff_f(chunks, _startMs);
+    _averageCoef = calc_envelope_coeff_f(chunks, _averageMs);
+    _raiseCoef   = calc_envelope_coeff_f(chunks, _raiseMs);
+    _changeCoef  = calc_envelope_coeff_f(chunks, _changeMs);
     _guardCoef = calc_envelope_coeff_f(fs, _guardMs);
     _ceiling   = HEADROOM_CEIL * powf(10.0f, _ceilingDb / 20.0f);
 

@@ -31,6 +31,7 @@ static constexpr float LIION_CELL_MIN_V  = 3.6f;   // hard cutoff → shutdown
 static constexpr float LIION_CELL_MAX_V  = 4.2f;
 static constexpr uint32_t LIION_LOW_MS   = 60000; // below the minimum for so long → CRITICAL: a loud bass note does not switch the
                                                   // device off, and there is time to correct the number of cells (sys.batt_cells)
+static constexpr uint16_t LIION_LIMIT_MV = 3800;    // from here down to the minimum the limiters lower their ceiling (sys.batt_limit_v)
 static constexpr float LIION_CELL_WARN_V = 3.7f;   // warning threshold — must stay above LIION_CELL_MIN_V,
                                                     // otherwise the WARNING state in the update() state
                                                     // machine is unreachable (CRITICAL always fires first)
@@ -41,6 +42,7 @@ static constexpr const char* NVS_KEY_CELL_S     = "cell_s";      // uint8
 static constexpr const char* NVS_KEY_CELL_MAH   = "cell_mah";    // uint32
 static constexpr const char* NVS_KEY_SHUNT_MOHM = "shunt_mohm";  // uint32 (mΩ)
 static constexpr const char* NVS_KEY_COULOMBS   = "coulombs";    // float (mAh consumed)
+static constexpr const char* NVS_KEY_LIMIT_MV   = "limit_mv";    // uint16
 static constexpr const char* NVS_KEY_LEARN_CAP  = "learn_cap";   // float (learned full-cycle capacity, mAh)
 
 // ── Config struct (persisted to NVS) ─────────────────────────────────────────
@@ -48,6 +50,8 @@ struct BatteryConfig {
     uint8_t  cellS     = 5;      // series cell count (1–6)
     uint32_t cellMah    = 3000;  // capacity per cell in mAh
     uint32_t shuntMOhm = 100;    // shunt resistance in mΩ (default 100 = 0.1 Ω)
+    uint16_t limitMv   = LIION_LIMIT_MV;    // per cell; LIION_CELL_MIN_V = the limiters do not care
+    float limitV() const { return (float)limitMv / 1000.0f; }
 };
 
 // ── Runtime state ─────────────────────────────────────────────────────────────
@@ -113,6 +117,10 @@ public:
      */
     void onCritical(std::function<void()> cb) { _onCritical = cb; }
 
+    /** Called with every reading: how weak the battery is for the limiters, 0 = good, 1 = at LIION_CELL_MIN_V. */
+    void  onLimit(std::function<void(float)> cb) { _onLimit = cb; }
+    float limitPart() const { return _limitPart; }
+
     /** Reset coulomb counter to full (call after charging). */
     void resetCoulombCounter();
 
@@ -121,6 +129,7 @@ public:
 
 private:
     bool  configure();             // sets AVG/CT + calibration via INA226 lib
+    void  updateLimit(float dtS);
     void  updateSoC(float dtS);     // OCV-based SoC estimate blended with coulomb counter,
                                      // then low-pass filtered + slew-rate limited for display
     float ocvToSoc(float cellV) const; // Li-Ion OCV → SoC lookup
@@ -138,6 +147,11 @@ private:
     uint32_t       _lowMs         = 0;      // time below the minimum voltage without a break
     BatteryConfig  _wanted;                 // setConfig()
     std::atomic<bool> _newConfig{ false };
+
+    // For the limiters. Slow on purpose: a lower ceiling draws less current, the voltage recovers, and a fast one would pump
+    float          _limitCellV   = 0.0f;    // voltage without the bass notes in it, 0 = not measured yet
+    volatile float _limitPart    = 0.0f;
+    std::function<void(float)> _onLimit;
 
     // SoC display smoothing — see updateSoC(). _filtCellV/_filtCurrentMa are
     // low-pass filtered inputs to the OCV/CC blend (removes most of the

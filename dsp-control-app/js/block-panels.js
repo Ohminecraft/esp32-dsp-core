@@ -47,10 +47,12 @@ const PLAIN = {
         [3, 'Harmonic content', 0, 100, 1, '%'], [4, 'Crossover', 40, 500, 1, 'Hz'], [5, 'Mixing balance', 0, 100, 1, '%'],
         [6, 'Lookahead', 0, 5, 0.1, 'ms']],
     [TYPE.DC_BLOCKER]: [[0, 'Cutoff', 1, 20, 0.1, 'Hz']],
-    [TYPE.LIMITER]: [[0, 'Ceiling', -24, 0, 0.1, 'dBTP'], [1, 'Release', 10, 2000, 1, 'ms'], [2, 'Lookahead', 0.5, 5, 0.1, 'ms']],
+    [TYPE.LIMITER]: [[0, 'Ceiling', -24, 0, 0.1, 'dBTP'], [1, 'Release', 10, 2000, 1, 'ms'], [2, 'Lookahead', 0.5, 5, 0.1, 'ms'], [3, 'Low battery cut', 0, 24, 0.5, 'dB']],
     [TYPE.DELAY]: [[0, 'Left', 0, 20, 0.01, 'ms'], [1, 'Right', 0, 20, 0.01, 'ms']],
     [TYPE.CROSSOVER]: [[2, 'Frequency', 20, 20000, 1, 'Hz', 1, 20]],
-    [TYPE.LOUDNESS]: [[0, 'Strength', 0, 100, 1, '%'], [1, 'SPL at 0 LUFS', 70, 120, 0.5, 'dB'], [2, 'Reference level', 60, 90, 0.5, 'phon'], [3, 'Max boost', 0, 20, 0.1, 'dB']]
+    [TYPE.LOUDNESS]: [[0, 'Strength', 0, 100, 1, '%'], [1, 'SPL at 0 LUFS', 70, 120, 0.5, 'dB'], [2, 'Reference level', 60, 90, 0.5, 'phon'], [3, 'Max boost', 0, 20, 0.1, 'dB']],
+    [TYPE.LEVELER]: [[0, 'Target', -40, -8, 0.5, 'LUFS'], [1, 'Max boost', 0, 20, 0.5, 'dB'], [2, 'Max cut', 0, 24, 0.5, 'dB'], [3, 'Response time', 1, 60, 1, 's']],
+    [TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%'], [1, 'Mono bass', 0, 500, 1, 'Hz', 1, 20]]
 };
 const volumeParams = (id) => id === MODULE.SUB_GAIN ? [...GAIN, [2, 'Phase invert']]
                            : [...GAIN, [2, 'Mono'], ...(graphCore.isAdded(id) ? [[3, 'Phase invert']] : [])];
@@ -353,7 +355,8 @@ function bassEnhancerPanel(body, ctx) {
 
 function limiterPanel(body, ctx) {
     const level = levelMeter(body, 'True peak in', []), cut = reductionMeter(body, ['Reduction']);
-    plainParams(body, ctx, PLAIN[TYPE.LIMITER]);
+    const battery = ctx.model.sys[cliTables.SYS.BATT_LIMIT_V] !== undefined;             // the device has a battery monitor that tells them
+    plainParams(body, ctx, PLAIN[TYPE.LIMITER].filter(([id]) => id !== 3 || battery));
     return { meter(d) { level(leToFloat(d, 0), []); cut([leToFloat(d, 4)]); } };
 }
 
@@ -361,6 +364,12 @@ function loudnessPanel(body, ctx) {
     const show = ['Momentary', 'Short-term', 'Integrated'].map(name => levelMeter(body, name, [], 'LUFS')), boost = reductionMeter(body, ['Boost'], true);
     plainParams(body, ctx, PLAIN[TYPE.LOUDNESS]);
     return { meter(d) { show.forEach((s, i) => s(leToFloat(d, 4 * i), [])); boost([leToFloat(d, 12)]); } };
+}
+
+function levelerPanel(body, ctx) {
+    const level = levelMeter(body, 'Music', [], 'LUFS'), boost = reductionMeter(body, ['Boost'], true), cut = reductionMeter(body, ['Cut']);
+    plainParams(body, ctx, PLAIN[TYPE.LEVELER]);
+    return { meter(d) { const gain = leToFloat(d, 4); level(leToFloat(d, 0), []); boost([Math.max(0, gain)]); cut([Math.min(0, gain)]); } };
 }
 
 function crossoverPanel(body, ctx) {
@@ -668,12 +677,14 @@ function panelOf(body, ctx) {
         case TYPE.BASS_ENHANCER: return bassEnhancerPanel(body, ctx);
         case TYPE.LIMITER:      return limiterPanel(body, ctx);
         case TYPE.LOUDNESS:     return loudnessPanel(body, ctx);
+        case TYPE.LEVELER:      return levelerPanel(body, ctx);
         case TYPE.CROSSOVER:    return crossoverPanel(body, ctx);
         case TYPE.DYNAMIC_EQ:   return dynEqPanel(body, ctx);
         case TYPE.ISF:          return isfPanel(body, ctx);
         case TYPE.DRC:          return drcPanel(body, ctx);
         case TYPE.DC_BLOCKER:
         case TYPE.DELAY:
+        case TYPE.STEREO_WIDTH:
             plainParams(body, ctx, PLAIN[ctx.type]);
             return {};
         case TYPE.EXCITER:                              // older firmware does not report the last one
@@ -696,7 +707,7 @@ function filterRow(body, ctx) {
     body.insertBefore(row, body.querySelector('.eq-band-list'));
 }
 
-const METERS = { [CMD.REPORT_DYNBASS]: 8, [CMD.REPORT_DYNEQ]: 12, [CMD.REPORT_COMPANDER]: 8, [CMD.REPORT_DRC]: 16, [CMD.REPORT_BASSENH]: 8, [CMD.REPORT_LIMITER]: 8, [CMD.REPORT_LOUDNESS]: 16 };      // shortest payload
+const METERS = { [CMD.REPORT_DYNBASS]: 8, [CMD.REPORT_DYNEQ]: 12, [CMD.REPORT_COMPANDER]: 8, [CMD.REPORT_DRC]: 16, [CMD.REPORT_BASSENH]: 8, [CMD.REPORT_LIMITER]: 8, [CMD.REPORT_LOUDNESS]: 16, [CMD.REPORT_LEVELER]: 8 };      // shortest payload
 
 function build(body, ctx) {
     const p = panelOf(body, ctx), isf = ctx.type === TYPE.ISF;

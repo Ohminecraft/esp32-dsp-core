@@ -159,6 +159,7 @@ void BatteryMonitor::update() {
         if (_cfg.cellS != before) {     // the charge worked out for another number of cells is wrong: start from the voltage
             _consumedMah = (1.0f - ocvToSoc(_ina.getBusVoltage() / (float)_cfg.cellS)) * (float)_cfg.cellMah;
             _socFilterInit = _cycleArmed = false;
+            _limitCellV = 0.0f;
         }
         applyConfig();
     }
@@ -196,6 +197,8 @@ void BatteryMonitor::update() {
     // (may re-anchor _consumedMah at the OCV table's top/bottom — see below)
     updateSoC(dtS);
     _status.consumedMah = _consumedMah;
+
+    updateLimit(dtS);
 
     // ── State machine ─────────────────────────────────────────────────────────
     float packMinV  = LIION_CELL_MIN_V  * _cfg.cellS;
@@ -257,6 +260,21 @@ void BatteryMonitor::update() {
 // ─────────────────────────────────────────────────────────────────────────────
 // SoC — blend OCV estimate + coulomb counter
 // ─────────────────────────────────────────────────────────────────────────────
+
+void BatteryMonitor::updateLimit(float dtS) {
+    constexpr float TAU_S = 10.0f, WEAKER_PER_S = 0.1f, BETTER_PER_S = 0.01f, STAYS = 0.15f;
+    const float cell = _status.busVoltage / (float)_cfg.cellS, from = _cfg.limitV();
+    const bool  first = _limitCellV <= 0.0f;
+    _limitCellV = first ? cell : _limitCellV + (1.0f - std::exp(-dtS / TAU_S)) * (cell - _limitCellV);
+    float want = from > LIION_CELL_MIN_V + 0.0005f ? (from - _limitCellV) / (from - LIION_CELL_MIN_V) : 0.0f;
+    want = std::max(0.0f, std::min(1.0f, want));
+    float part = _limitPart;
+    if (first)            part = want;
+    else if (want > part) part = std::min(want, part + WEAKER_PER_S * dtS);
+    else if (want < part - STAYS || want == 0.0f) part = std::max(want, part - BETTER_PER_S * dtS);
+    _limitPart = part;
+    if (_onLimit) _onLimit(part);
+}
 
 float BatteryMonitor::ocvToSoc(float cellV) const {
     if (cellV <= OCV_V[0])                   return OCV_SOC[0];
@@ -419,15 +437,18 @@ bool BatteryMonitor::loadConfig() {
     uint8_t  cellS     = _cfg.cellS;
     uint32_t cellMah   = _cfg.cellMah;
     uint32_t shuntMOhm = _cfg.shuntMOhm;
+    uint16_t limitMv   = _cfg.limitMv;
 
     nvs_get_u8 (nvs, NVS_KEY_CELL_S,     &cellS);
     nvs_get_u32(nvs, NVS_KEY_CELL_MAH,   &cellMah);
     nvs_get_u32(nvs, NVS_KEY_SHUNT_MOHM, &shuntMOhm);
+    nvs_get_u16(nvs, NVS_KEY_LIMIT_MV,   &limitMv);
     nvs_close(nvs);
 
     _cfg.cellS      = cellS;
     _cfg.cellMah    = cellMah;
     _cfg.shuntMOhm  = shuntMOhm;
+    _cfg.limitMv    = limitMv;
     return true;
 }
 
@@ -437,6 +458,7 @@ void BatteryMonitor::saveConfig() {
     nvs_set_u8 (nvs, NVS_KEY_CELL_S,     _cfg.cellS);
     nvs_set_u32(nvs, NVS_KEY_CELL_MAH,   _cfg.cellMah);
     nvs_set_u32(nvs, NVS_KEY_SHUNT_MOHM, _cfg.shuntMOhm);
+    nvs_set_u16(nvs, NVS_KEY_LIMIT_MV,   _cfg.limitMv);
     uint32_t rawBits;
     std::memcpy(&rawBits, &_consumedMah, sizeof(rawBits));
     nvs_set_u32(nvs, NVS_KEY_COULOMBS, rawBits);

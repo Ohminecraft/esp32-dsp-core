@@ -16,6 +16,8 @@
 #include "../wifi/wifi_manager.h"
 #include "../display/battery_monitor.h"
 #include "../../audio/sound_player.h"
+#include "../../audio/compare.h"
+#include "../../audio/test_signal.h"
 
 extern volatile uint16_t s_cpu_usage;
 extern volatile uint16_t s_coreLoad[2];      // see CMD_REPORT_CORE_LOAD

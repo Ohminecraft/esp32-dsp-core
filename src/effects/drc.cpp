@@ -39,9 +39,7 @@ void DRC::init(int32_t sampleRate, int32_t numChannels) {
         _bands[i].attackMs       = 10;
         _bands[i].releaseMs      = 100;
         _bands[i].pregain        = 0;    // 0 dB
-        _bands[i].state.envelope   = 0.0f;
-        _bands[i].state.gainLinear = 1.0f;
-        _bands[i].state.decimCount = 0;
+        _bands[i].clear();
         _bands[i].lookaheadMs = savedLookaheadMs[i];
         // Alloc PSRAM buffer once per band
         if (_bands[i].laDelayBuf == nullptr) {
@@ -64,7 +62,7 @@ void DRC::init(int32_t sampleRate, int32_t numChannels) {
 // ============================================================================
 void DRC::reset() {
     for (int i = 0; i < MAX_BANDS; i++) {
-        _bands[i].state.reset();
+        _bands[i].clear();
         if (_bands[i].laDelayBuf) {
             memset(_bands[i].laDelayBuf, 0, (DRCBand::DRC_LOOKAHEAD_MAX + 1) * 2 * sizeof(float));
         }
@@ -93,6 +91,8 @@ void DRC::recalcBand(uint8_t band) {
     b.slopeAbove  = DynamicsProcessor::ratioToSlope(b.ratioX100);
     b.attackCoeff  = DynamicsProcessor::calcCoeff(_sampleRate, b.attackMs);
     b.releaseCoeff = DynamicsProcessor::calcCoeff(_sampleRate, b.releaseMs);
+    b.hold = PeakHold::samples(_sampleRate, (float)b.releaseMs, _holdMs);
+    if (!exact()) b.state.top.reset();
 
     updateLookahead();
 }
@@ -234,9 +234,51 @@ int DRC::getNumBands() const {
 }
 
 // ============================================================================
+// applyExact — a band with the exact level. `step` is the way from one sample of a channel to the next: 2 interleaved, 1 planar
+// ============================================================================
+void IRAM_ATTR DRC::applyExact(DRCBand& b, float* L, float* R, int step, size_t numSamples) {
+    const float pregain = b.pregain, thresholdDb = b.thresholdDb, slope = b.slopeAbove;
+    const float attack  = b.attackCoeff, fall = 1.0f - b.releaseCoeff;
+    const int   hold    = b.hold, lookahead = b.lookaheadSamples, bufSize = DRCBand::DRC_LOOKAHEAD_MAX + 1;
+    float* const line   = lookahead > 0 ? b.laDelayBuf : nullptr;
+
+    float    envelope = b.state.envelope, gainLinear = b.state.gainLinear, applied = b.applied, appliedStep = b.appliedStep;
+    int      count = b.state.decimCount, writeIdx = b.laWriteIdx;
+    PeakHold top = b.state.top;
+    if (top.peak < envelope) top.peak = envelope;               // it was measured in another way until now
+
+    for (size_t i = 0; i < numSamples; i++, L += step, R += step) {
+        float xl = *L, xr = *R;
+        const float al = fast_abs(xl), ar = fast_abs(xr);
+        envelope = top.step((al > ar ? al : ar) * pregain, envelope, hold, attack, fall);
+        if (++count >= DRC_DECIM) {
+            count = 0;
+            const float over = exact_linear_to_db(envelope) - thresholdDb;
+            gainLinear  = over > 0.0f ? exact_db_to_gain(-over * slope) : 1.0f;
+            appliedStep = (gainLinear - applied) * (1.0f / DRC_DECIM);
+        }
+        if (line) {
+            int readIdx = writeIdx - lookahead;
+            if (readIdx < 0) readIdx += bufSize;
+            line[writeIdx * 2] = xl;       line[writeIdx * 2 + 1] = xr;
+            xl = line[readIdx * 2];        xr = line[readIdx * 2 + 1];
+            if (++writeIdx >= bufSize) writeIdx = 0;
+        }
+        const float g = pregain * applied;
+        *L = xl * g;
+        *R = xr * g;
+        applied += appliedStep;
+    }
+    b.laWriteIdx = writeIdx;
+    b.applied = applied; b.appliedStep = appliedStep;
+    b.state.envelope = envelope; b.state.gainLinear = gainLinear; b.state.decimCount = count; b.state.top = top;
+}
+
+// ============================================================================
 // applyBandDRC — compression for a single band buffer, in-place
 // ============================================================================
 void IRAM_ATTR DRC::applyBandDRC(DRCBand& b, float* buf, size_t numSamples) {
+    if (exact() && _numChannels == 2) { applyExact(b, buf, buf + 1, 2, numSamples); return; }
     float envelope   = b.state.envelope;
     float gainLinear = b.state.gainLinear;
 
@@ -329,6 +371,8 @@ void IRAM_ATTR DRC::applyBandDRC(DRCBand& b, float* buf, size_t numSamples) {
 
     b.state.envelope   = envelope;
     b.state.gainLinear = gainLinear;
+    b.applied          = gainLinear;            // where applyExact() goes on
+    b.appliedStep      = 0.0f;
 }
 
 // ============================================================================
@@ -336,6 +380,7 @@ void IRAM_ATTR DRC::applyBandDRC(DRCBand& b, float* buf, size_t numSamples) {
 // (Used by the multi-band path so crossovers and compressors share one de-interleave.)
 // ============================================================================
 void IRAM_ATTR DRC::applyBandDRCPlanar(DRCBand& b, float* __restrict L, float* __restrict R, size_t numSamples) {
+    if (exact()) { applyExact(b, L, R, 1, numSamples); return; }
     float envelope   = b.state.envelope;
     float gainLinear = b.state.gainLinear;
 
@@ -405,6 +450,8 @@ void IRAM_ATTR DRC::applyBandDRCPlanar(DRCBand& b, float* __restrict L, float* _
 
     b.state.envelope   = envelope;
     b.state.gainLinear = gainLinear;
+    b.applied          = gainLinear;
+    b.appliedStep      = 0.0f;
 }
 
 // ============================================================================
@@ -565,5 +612,5 @@ void DRC::setLookahead(uint8_t band, float ms) {
     DRCBand& b = _bands[band];
     b.lookaheadMs = (ms < 0.0f) ? 0.0f : ms;
     recalcBand(band);     // updateLookahead() flushes every band whose delay changes
-    b.state.reset();
+    b.clear();
 }

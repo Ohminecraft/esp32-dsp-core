@@ -23,7 +23,7 @@ const TITLES = {                                        // by the names of the C
     in: 'IN', aux: 'AUX IN', out: 'OUT L/R', out_sub: 'OUT SUB', mono: 'Mono', mix: 'Mixer',
     menu_gain: 'MM Gain', pre_eq: 'Pre EQ', pre_gain: 'Pre Gain', post_gain: 'Post Gain', sub: 'Sub Gain',
     gain: 'Gain', eq: 'EQ', comp: 'Compander', exciter: 'Exciter', dynbass: 'Dynamic Bass',
-    dyneq: 'Dynamic EQ', isf: 'ISF', lreq: 'Left/Right EQ', drc: 'DRC', bassenh: 'Bass Enhancer', dcblock: 'DC Blocker', limiter: 'Limiter', delay: 'Delay', xover: 'Crossover', loudness: 'Loudness'
+    dyneq: 'Dynamic EQ', isf: 'ISF', lreq: 'Left/Right EQ', drc: 'DRC', bassenh: 'Bass Enhancer', dcblock: 'DC Blocker', limiter: 'Limiter', delay: 'Delay', xover: 'Crossover', loudness: 'Loudness', leveler: 'Leveler', width: 'Stereo Width'
 };
 
 function titleOf(g, id) {
