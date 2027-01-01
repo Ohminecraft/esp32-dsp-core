@@ -1,0 +1,43 @@
+{
+ "versions": [
+  {
+   "tag": "v2.1-pre+71",
+   "version": "2.1",
+   "build": 71,
+   "pre": true,
+   "date": "2027-01-01T14:42:01Z",
+   "files": {
+    "esp32s3_encoder": {
+     "name": "71/esp32s3_encoder.bin",
+     "size": 1644288,
+     "sha256": "3745842d505f90ed08d9122b911f9a63838826a3af7c4cdf169932b34e6634a2"
+    },
+    "esp32s3_full": {
+     "name": "71/esp32s3_full.bin",
+     "size": 2001920,
+     "sha256": "fbcce7a9e74a9a7193201ff10ddfcb085961251824d78b799cd557a941eb6bd7"
+    },
+    "esp32s3_pots": {
+     "name": "71/esp32s3_pots.bin",
+     "size": 1655792,
+     "sha256": "4ac75d5497b166853c10e902e7884d019c93c688ac50ac8ca3cc9aca8bfc74ac"
+    },
+    "esp32_encoder": {
+     "name": "71/esp32_encoder.bin",
+     "size": 1564320,
+     "sha256": "c672ebdbc9d06b9363d12289966a761a5460d637dd8f6d56e18dbe53aaa2e7a7"
+    },
+    "esp32_full": {
+     "name": "71/esp32_full.bin",
+     "size": 1554992,
+     "sha256": "3fd710ec4e887d6fcac2692bc0811b4c577461f10c8e7b654a40febc8b04b371"
+    },
+    "esp32_pots": {
+     "name": "71/esp32_pots.bin",
+     "size": 1573552,
+     "sha256": "2c2d1e4f804c10f66a883ebfb3fe1038ddcb0c645996ea36f0a460f60ff39668"
+    }
+   }
+  }
+ ]
+}
