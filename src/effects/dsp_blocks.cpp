@@ -61,7 +61,7 @@ struct BlockParams {
     // ── EQ bands: 8 bytes ──
     template <class F> static void band(F& f, EQFilterParams& b) {
         f.u8 (b.enabled,    0,                      [&](uint8_t v) { b.enabled = v != 0; });
-        f.u8 (b.type,       EQ_FILTER_TYPE_PEAKING, [&](uint8_t v) { b.type = v; });
+        f.u8 (eqTypeByte(b), EQ_FILTER_TYPE_PEAKING, [&](uint8_t v) { eqTypeFrom(b, v); });
         f.i16(b.f0,         1000,                   [&](int16_t v) { b.f0 = (uint16_t)v; });
         f.i16(b.gain,       0,                      [&](int16_t v) { b.gain = v; });
         f.i16(b.Q,          Q_BAND,                 [&](int16_t v) { b.Q = v; });
@@ -92,6 +92,7 @@ struct BlockParams {
     // ── EQ ──
     template <class F> static void head(F& f, ParametricEQ& e)        { pregain(f, e); }
     template <class F> static void item(F& f, ParametricEQ& e, int i) { band(f, e, i); }
+    static void begin(ParametricEQ& e, int) { e.forgetSlopes(); }
     static int count(ParametricEQ& e) { return usedBands(e); }
     static int room(ParametricEQ& e)  { return e._totalavaliablebands; }
 
@@ -302,6 +303,7 @@ struct BlockParams {
     // ── Left/Right EQ: an item is band i of the left EQ and of the right EQ ──
     template <class F> static void head(F& f, LeftRightEQ& e)        { pregain(f, e.getEqLeft()); pregain(f, e.getEqRight()); }
     template <class F> static void item(F& f, LeftRightEQ& e, int i) { band(f, e.getEqLeft(), i); band(f, e.getEqRight(), i); }
+    static void begin(LeftRightEQ& e, int) { e.getEqLeft().forgetSlopes(); e.getEqRight().forgetSlopes(); }
     static int count(LeftRightEQ& e) { const int a = usedBands(e.getEqLeft()), b = usedBands(e.getEqRight()); return a > b ? a : b; }
     static int room(LeftRightEQ&)    { return MAX_EQ_BANDS; }
 

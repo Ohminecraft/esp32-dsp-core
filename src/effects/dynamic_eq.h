@@ -125,8 +125,8 @@ protected:
 private:
     uint8_t _moduleId = MODULE_ID_DYNAMIC_EQ;
     // ---- Inner EQ engines ------------------------------------------------
-    ParametricEQ _eqLow;
-    ParametricEQ _eqHigh;
+    ParametricEQ _eqLow { false };
+    ParametricEQ _eqHigh{ false };
 
     // ---- Watch buffer (nullptr → watch input) ----------------------------
     const float* _watchBuf = nullptr;

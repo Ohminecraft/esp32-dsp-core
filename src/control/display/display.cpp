@@ -13,6 +13,7 @@
 #include "menu.h"
 #include "pin_config.h"
 #include "st7789.h"
+#include "tft_frame.h"
 #include "touch.h"
 #include "ui.h"
 #include "../bt_at.h"
@@ -37,6 +38,7 @@ void  lv_mem_remove_pool(lv_mem_pool_t) {}
 }
 
 static St7789  s_panel;
+static TftFrame s_frame;
 static Touch   s_touch;
 static Encoder s_encoder;
 static Menu    s_menu;
@@ -79,20 +81,46 @@ static void serviceButtons(uint32_t now) {
 
 // ── LVGL ────────────────────────────────────────────────────────────────────
 
-static constexpr int LINES = 8;                             // of a drawing buffer, 5 KB: one is drawn into while the other is sent
+static constexpr size_t PIXELS = St7789::W * 16;            // of the drawing buffer, 10 KB. When a change is drawn, its halves take turns: one is filled while the other is sent
+static uint16_t* s_buf = nullptr;
+static volatile uint32_t s_sendUs = 0;
+static bool s_drawn = false;                                // LVGL has drawn something in this pass
+
+static void sendFrame() {
+    const uint32_t from = micros();
+    uint16_t* half = s_buf;
+    bool sending = false;
+    for (TftFrame::Rect r; s_frame.next(r, half, PIXELS / 2); half = half == s_buf ? s_buf + PIXELS / 2 : s_buf) {
+        if (sending) s_panel.wait();
+        s_panel.send(r.x0, r.y0, r.x1, r.y1, half);
+        sending = true;
+    }
+    if (sending) s_panel.wait();
+    s_sendUs = s_sendUs + (micros() - from);
+}
+
+/** LVGL has drawn a strip. Nothing goes to the panel before the whole change is there. */
+static void flush(lv_display_t* d, const lv_area_t* r, uint8_t* px) {
+    s_drawn = true;
+    if (!s_frame.there()) { s_panel.send(r->x1, r->y1, r->x2, r->y2, (uint16_t*)px); s_panel.wait(); }
+    else {
+        s_frame.put(r->x1, r->y1, r->x2, r->y2, (const uint16_t*)px);
+        if (lv_display_flush_is_last(d)) sendFrame();
+    }
+    lv_display_flush_ready(d);
+}
 
 static bool beginScreen(lv_indev_t*& finger) {
-    static constexpr size_t BYTES = St7789::W * LINES * 2;
-    void* a = heap_caps_aligned_alloc(64, BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    void* b = heap_caps_aligned_alloc(64, BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    if (!a || !s_panel.begin(BYTES)) return false;
+    static constexpr size_t BYTES = PIXELS * 2;
+    s_buf = (uint16_t*)heap_caps_aligned_alloc(64, BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (!s_buf || !s_panel.begin(BYTES)) return false;
+    if (!s_frame.begin()) LOG_WARN(TAG, "No PSRAM for the picture: changes are seen as they are drawn");
     lv_init();
     lv_tick_set_cb([]() -> uint32_t { return millis(); });
     lv_display_t* d = lv_display_create(St7789::W, St7789::H);
     if (!d) return false;
-    lv_display_set_flush_cb(d, [](lv_display_t*, const lv_area_t* r, uint8_t* px) { s_panel.send(r->x1, r->y1, r->x2, r->y2, (uint16_t*)px); });
-    lv_display_set_flush_wait_cb(d, [](lv_display_t*) { s_panel.wait(); });
-    lv_display_set_buffers(d, a, b, BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(d, flush);
+    lv_display_set_buffers(d, s_buf, nullptr, BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
     finger = lv_indev_create();
     if (!finger) return false;
     lv_indev_set_type(finger, LV_INDEV_TYPE_POINTER);
@@ -123,6 +151,13 @@ void Display::dark() {
     for (int i = 0; i < 80 && _lit; i++) vTaskDelay(pdMS_TO_TICKS(10));
 }
 void Display::task(void* self) { static_cast<Display*>(self)->run(); }
+Display::Pace Display::takePace() {
+    const uint32_t now = millis(), ms = now - _paceMs, n = _pictures;
+    const Pace p = { ms ? (n * 1000 + ms / 2) / ms : 0, n ? _busyUs / n : 0, n ? _menuUs / n : 0, n ? s_sendUs / n : 0, _maxUs };
+    _paceMs = now;
+    _pictures = 0; _busyUs = 0; _menuUs = 0; _maxUs = 0; s_sendUs = 0;
+    return p;
+}
 uint32_t Display::stackFree() const { return _task ? uxTaskGetStackHighWaterMark((TaskHandle_t)_task) : 0; }
 
 void Display::run() {
@@ -160,8 +195,10 @@ void Display::run() {
         serviceButtons(now);
 
         const uint32_t from = micros();
+        s_drawn = false;
         const bool fresh = s_menu.update(now, _app);
-        g_system.showLevel(s_menu.view().page == Page::HOME);
+        const uint32_t menu = micros() - from;
+        g_system.showLevel(s_menu.view().page == Page::HOME && !s_menu.view().home.spectrum);
         if (screen) {
             s_ui.setTouch(s_touch.there());
             if (fresh) s_ui.show(s_menu.view(), now);
@@ -170,6 +207,7 @@ void Display::run() {
         }
         const uint32_t took = micros() - from;
         if (took > _maxUs) _maxUs = took;
+        if (s_drawn) { _pictures = _pictures + 1; _busyUs = _busyUs + took; _menuUs = _menuUs + menu; }
 
         if (now - lightMs >= 4) {                           // comes up once there is a picture, goes down before the power does
             lightMs = now;

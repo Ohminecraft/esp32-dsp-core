@@ -107,6 +107,7 @@ async function everyParameter(name, title) {
     const all = (await run(`help ${name}`)).flatMap(paths);
     const bad = [];
     for (const [path, v] of all) {
+        if (/\.(slope|ripple)$/.test(path)) await run(`set ${path.replace(/\.\w+$/, '.type')} lp_cheb`);        // only some filters have them
         let r = await run(`set ${path} ${v}`);
         if (has(r, 'warning: ')) r = await run('yes');              // a constant of the algorithm
         if (!r.some(l => l.startsWith(`ok  ${path} = `))) bad.push(`${path} ${v}: ${r.join(' / ')}`);
@@ -122,6 +123,17 @@ for (const name of ['pre_gain', 'pre_eq', 'comp', 'exciter', 'dynbass', 'dyneq',
                     'sub', 'sub.dynbass', 'sub.eq', 'sub.dyneq', 'sub.isf', 'sub.drc']) await everyParameter(name, name);
 o = await run('set gain1 mono=off invert=on', 'get gain1'); check(has(o, 'gain1.mono = off', 'gain1.invert = on'), 'mono and invert are two parameters', o);
 o = await run('set lreq2.right.b3 gain=-4', 'get lreq2'); check(has(o, 'ok  lreq2.right.b3.gain = -4 dB', 'lreq2.right.b3  on ') && !o.some(l => l.startsWith('lreq2.left.b3')), 'left and right are apart', o);
+
+// Filters with a slope: only some have one, or a ripple, and that in place of the Q
+o = await run('set eq3.b1 slope=24 freq=80 type=lp_bw on', 'set eq3.b2 ripple=1.5 type=hp_cheb slope=48 freq=30', 'set eq3.b3 type=ap freq=90 q=0.5', 'set eq3.b4 type=lp_bessel', 'get eq3');
+check(has(o, 'ok  eq3.b1.type = lp_bw', 'ok  eq3.b1.slope = 24', 'eq3.b1  on   lp_bw  80 Hz  24 dB/oct', 'eq3.b2  on   hp_cheb  30 Hz  48 dB/oct  ripple 1.5 dB', 'eq3.b3  on   ap  90 Hz  q 0.5', 'eq3.b4  on   lp_bessel  1000 Hz  12 dB/oct'), 'slope: in one line with the type, in any order', o);
+o = await run('set eq3.b1 type=lp_cheb', 'set eq3.b2 type=lp', 'get eq3.b1', 'get eq3.b2');
+check(has(o, 'lp_cheb  80 Hz  24 dB/oct  ripple 0.5 dB') && o.some(l => /eq3\.b2  on   lp  30 Hz  0 dB  q 0\.707/.test(l)), 'slope: another type keeps the slope if it has one, the ripple is no Q', o);
+o = await run('set eq3.b2 slope=24', 'set eq3.b1 q=2', 'set eq3.b4 ripple=1', 'set eq3.b1 slope=18', 'set eq3.b1 ripple=4', 'set eq3.b5 type=pk slope=24', 'set dyneq2.low.b1 type=lp_bw slope=24', 'set isf3.p1.b1 type=lp_bw slope=24', 'get eq3.b1', 'get eq3.b5');
+check(has(o, 'eq3.b2.slope: lp has no slope, these have one: lp_bw hp_bw', 'eq3.b1.q: lp_cheb has no q', 'eq3.b4.ripple: lp_bessel has no ripple, these have one: lp_cheb hp_cheb', 'eq3.b1.slope: expected 12, 24, 36, 48', 'eq3.b1.ripple: 4 is outside 0.1..3 dB', 'eq3.b5.slope: pk has no slope',
+              'dyneq2.low.b1.slope: a band in here always has 12 dB/oct', 'isf3.p1.b1.slope: a band in here', 'lp_cheb  80 Hz  24 dB/oct  ripple 0.5 dB', 'eq3.b5  off  pk') && !o.some(l => l.startsWith('ok')), 'slope: what a filter does not have is refused', o);
+o = await run('set dyneq2.high.b2 type=hp_bw freq=60', 'set isf3.p1.b2 type=lp_cheb ripple=2 freq=1000', 'set lreq2.left.b1 type=hp_bessel slope=36 freq=25', 'save 3', 'graph factory', 'load 3', 'get dyneq2', 'get isf3', 'get lreq2', 'get eq3');
+check(has(o, 'dyneq2.high.b2  on   hp_bw  60 Hz  12 dB/oct', 'isf3.p1.b2  on   lp_cheb  1000 Hz  12 dB/oct  ripple 2 dB', 'lreq2.left.b1  on   hp_bessel  25 Hz  36 dB/oct', 'eq3.b1  on   lp_cheb  80 Hz  24 dB/oct  ripple 0.5 dB'), 'slope: in the other blocks with an EQ, and back with the preset', o);
 
 // Biquad or state-variable filters
 o = await run('set eq2.filter=biquad drc.filter=svf eq_left.filter=biquad eq_right.filter=svf', 'get eq2.filter', 'get drc', 'get lreq.filter');
@@ -287,6 +299,14 @@ dead.close();
 const noSvf = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] === 0x40) });
 o = await noSvf.run('get eq1', 'set eq1.filter svf'); check(has(o, 'Parametric EQ 1', 'this firmware has no eq1.filter') && !o.some(l => /filter = /.test(l)), 'filter: older firmware has none', o);
 noSvf.close();
+
+const receiver = graphCore.createReceiver;
+graphCore.createReceiver = () => { const r = receiver(); return { push: (d) => { const g = r.push(d); if (g) g.canSlope = false; return g; } }; };
+const noSlope = connect();
+o = await noSlope.run('set eq1.b1 type=lp_bw slope=24', 'set isf1.p1.b1 type=ap', 'set eq1.b1 type=lp1', 'get eq1');
+check(has(o, 'eq1.b1.type: this firmware has no lp_bw (update the firmware)', 'isf1.p1.b1.type: this firmware has no ap', 'ok  eq1.b1.type = lp1', 'eq1.b1  on   lp1'), 'slope: older firmware has none of the new filters', o);
+noSlope.close();
+graphCore.createReceiver = receiver;
 
 const noAdv = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] >= 0x50) });
 o = await noAdv.run('get dynbass', 'get dynbass.adv', 'get dynbass.adv.rms', 'set dynbass.adv.rms 30', 'set dynbass.adv factory');

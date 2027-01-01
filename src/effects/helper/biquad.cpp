@@ -76,6 +76,7 @@ void Biquad::designSvf(EQFilterType type, float f0, float Q, float gain_dB, floa
         case EQ_FILTER_TYPE_NOTCH:            m1 = -k;              break;
         case EQ_FILTER_TYPE_LOW_PASS_ORDER1:  m0 = 0.0f; m2 = 1.0f; first = true; break;
         case EQ_FILTER_TYPE_HIGH_PASS_ORDER1: m2 = -1.0f;           first = true; break;
+        case EQ_FILTER_TYPE_ALL_PASS:         m1 = -2.0f * k;       break;
         default:                              k = 0.0f;             break;
     }
     // Where the biquad would not be stable it lets everything through: no frequency below fs/2, or no such shelf
@@ -247,6 +248,16 @@ bool Biquad::designBiquad(EQFilterType type, float f0, float Q, float gain_dB, f
             }
             break;
 
+        case EQ_FILTER_TYPE_ALL_PASS:
+            alpha = sin_w0 / (2.0f * Q);
+            b0f =  1.0f - alpha;
+            b1f = -2.0f * cos_w0;
+            b2f =  1.0f + alpha;
+            a0f =  1.0f + alpha;
+            a1f = -2.0f * cos_w0;
+            a2f =  1.0f - alpha;
+            break;
+
         default:
             b0f = 1.0f; b1f = 0.0f; b2f = 0.0f;
             a0f = 1.0f; a1f = 0.0f; a2f = 0.0f;
@@ -278,13 +289,20 @@ bool Biquad::designBiquad(EQFilterType type, float f0, float Q, float gain_dB, f
     return stable;
 }
 
-void Biquad::designFromParams(const EQFilterParams& params, int32_t sampleRate) {
-    float f0 = (float)params.f0;
-    float Q  = Q_Q610_TO_FLOAT(params.Q);
-    float gain_dB = DB_Q8_TO_FLOAT(params.gain);
-    EQFilterType type = (EQFilterType)params.type;
-
-    design(type, f0, Q, gain_dB, (float)sampleRate);
+void Biquad::follow(const Biquad& before) {
+    // What the one before gives at the moment: its next output is b0 x + next, and x is about the same for something slow
+    Ring of, r;
+    before.takeRing(of);
+    const float *b = before._coeffs, *c = _coeffs;
+    const float in0 = before._svf ? b[3] + b[0] * b[4] + b[1] * b[5] : b[0];
+    for (int ch = 0; ch < 2; ch++) {
+        const float x = of.next[ch] / (1.0f - in0);
+        // Steady with x going in and out
+        if (_svf) { _state[2 * ch + 1] = x * (c[2] / (c[0] * c[0] + c[1] * c[2]) - 0.5f); _state[2 * ch] = c[0] / c[2] * (_state[2 * ch + 1] + 0.5f * x); continue; }
+        r.next[ch] = (1.0f - c[0]) * x;
+        r.sum[ch]  = r.next[ch] + (c[2] - c[4]) * x;
+    }
+    if (!_svf) giveRing(r);
 }
 
 void Biquad::designAllPass(float f0, float Q, float fs) {

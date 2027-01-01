@@ -23,6 +23,8 @@
  * numeric format.
  */
 
+import { eqTypes } from './eq-types.js';
+
 // ─── Constants (match firmware config.h / uart_protocol.h) ─────────────
 
 export const SYNC1 = 0xAA;
@@ -328,10 +330,10 @@ export function buildSetIsfBandParams(moduleId, presetIdx, bandIdx, presetObj) {
         presetIdx,
         bandIdx,
         band.enabled ? 1 : 0,
-        band.type,
+        eqTypes.byteOf(band),
         ...floatToLE(band.freq),
         ...floatToLE(dbToQ88(band.gain)),
-        ...floatToLE(qToQ610(band.q))
+        ...floatToLE(qToQ610(eqTypes.qOf(band)))
     ];
 
     return buildFrame(CMD.SET_ISF_BAND_PARAMS, moduleId, data);

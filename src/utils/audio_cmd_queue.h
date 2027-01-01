@@ -167,7 +167,9 @@ private:
 
     bool audioIdle() const {
         if (!_everDrained.load(std::memory_order_relaxed)) return true;
-        return (uint32_t)(aq_micros() - _lastDrainUs.load(std::memory_order_relaxed)) > stallUs;
+        // The mark first, then the clock: a mark made in between would be newer than "now", and the difference huge
+        const uint32_t last = _lastDrainUs.load(std::memory_order_acquire);
+        return (uint32_t)(aq_micros() - last) > stallUs;
     }
 
     // producer lock held

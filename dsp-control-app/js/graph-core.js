@@ -3,7 +3,7 @@
  * @brief The effect graph on the app's side: block names, transfer format (src/control/graph_cmd.h, dsp_graph.h) and edits.
  *        No DOM. Whether a graph is allowed is decided by the device alone; it answers with an error and a block.
  *
- * Graph: { nodes: [{ id, kind, x, y, num, flip, label }], wires: [{ src, out, dst, pin, invert, gain, off, early, course }], canLay, canSplit }
+ * Graph: { nodes: [{ id, kind, x, y, num, flip, label }], wires: [{ src, out, dst, pin, invert, gain, off, early, course }], canLay, canSplit, canSlope }
  *   id:   address of the block in every command. Built-in blocks have their MODULE.* ID, added ones a free one from 0x20 on.
  *   kind: what it does, graphCore.TYPE.* or KIND.*
  *   num:  the 3 of "eq3", up to 63; 0 for built-in blocks
@@ -15,6 +15,7 @@
  *   course: undefined, or how the user has laid the wire: { from, to, at }, see laid() in schem-core.js. Never changed, only replaced
  *   canLay: the device that sent the graph keeps the courses of wires
  *   canSplit: it has the crossover with an output for each band. false: it has the one of before, TYPE.OLD_CROSSOVER
+ *   canSlope: its EQs have Butterworth, Bessel, Chebyshev and an all-pass, see eq-types.js
  */
 
 import { CMD, MODULE, buildFrame } from './protocol.js';
@@ -24,8 +25,8 @@ const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84, IN_A
 const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, OLD_CROSSOVER: 15, LOUDNESS: 16, LEVELER: 17, STEREO_WIDTH: 18, CROSSOVER: 19 };      // 6 was Virtual Bass. 15: one side of a crossover, in firmware until January 2027
 const PLAIN = 2, WITH_LABELS = 3, WITH_COURSES = 4, FRAME_DATA = 60;       // versions of the transfer format
 const STEREO_SUB = 1;                                   // its flag: a sub path without a Mono block is meant to be stereo
-const KEEPS_COURSES = 2;                                // others, set by the device: see canLay, canSplit
-const HAS_OUTPUTS = 4;
+const KEEPS_COURSES = 2;                                // others, set by the device: see canLay, canSplit, canSlope
+const HAS_OUTPUTS = 4, HAS_SLOPES = 8;
 const SIDES = ['left', 'right', 'top', 'bottom'];       // their numbers in a course
 const MAX_COURSES = 512, MAX_CORNERS = 12;              // bytes for all courses, and coordinates of one
 const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63, MAX_LABEL = 32;      // MAX_LABEL: bytes
@@ -174,7 +175,7 @@ function unpack(b) {
     const plain = 8 + 5 * b[1] + 5 * b[2], end = b.length - (b[0] === WITH_COURSES ? b[4] | b[5] << 8 : 0);     // where the courses begin
     if (b.length < 8 || b[1] > MAX_NODES || b[2] > MAX_WIRES || !(b[0] === PLAIN ? b.length === plain : (b[0] === WITH_LABELS || b[0] === WITH_COURSES) && end >= plain)) return null;
     if (crc16(b) !== (b[6] | (b[7] << 8))) return null;
-    const g = { nodes: [], wires: [], canLay: !!(b[3] & KEEPS_COURSES), canSplit: !!(b[3] & HAS_OUTPUTS) };
+    const g = { nodes: [], wires: [], canLay: !!(b[3] & KEEPS_COURSES), canSplit: !!(b[3] & HAS_OUTPUTS), canSlope: !!(b[3] & HAS_SLOPES) };
     let o = 8;
     for (let i = 0; i < b[1]; i++, o += 5) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3], num: b[o + 4] & MAX_NUM, flip: b[o + 4] >> 6 });
     for (let i = 0; i < b[2]; i++, o += 5)
@@ -212,7 +213,7 @@ function createReceiver() {
 }
 
 const same = (a, b) => !!a && !!b && pack(a).join() === pack(b).join();
-const clone = (g) => ({ nodes: g.nodes.map(n => ({ ...n })), wires: g.wires.map(w => ({ ...w })), canLay: g.canLay, canSplit: g.canSplit });
+const clone = (g) => ({ nodes: g.nodes.map(n => ({ ...n })), wires: g.wires.map(w => ({ ...w })), canLay: g.canLay, canSplit: g.canSplit, canSlope: g.canSlope });
 
 /** `now` is the graph `was` with other settings of the inputs of its mixers, no more: `g`, an edited `was`, gets them for the wires that it
  *  has as they were there. false: there is more that is different. */

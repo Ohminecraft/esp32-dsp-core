@@ -426,8 +426,9 @@ void ParamController::handleSetIsfBandParams(const UartCommand& cmd) {
 
     ISFPreset preset;
     EQFilterParams params;
+    if (!eqTypeValid(cmd.data[3]) || cmd.data[3] >> 5) { ack(cmd.moduleId, 1); return; }        // no slopes in here
     params.enabled = cmd.data[2] != 0;
-    params.type = cmd.data[3];
+    eqTypeFrom(params, cmd.data[3]);
     params.f0 = (uint16_t)freq;
     params.gain = (int16_t)(gain);
     params.Q = (uint16_t)(q);
@@ -559,7 +560,7 @@ void ParamController::sendEq(uint8_t cmd, uint8_t id, const ParametricEQ& eq, ui
         packFloat(&pkt[0], (float)eq.getPregain() / 256.0f);
         pkt[4] = i | flag;
         pkt[5] = b.enabled ? 1 : 0;
-        pkt[6] = b.type;
+        pkt[6] = eqTypeByte(b);
         packFloat(&pkt[7], (float)b.f0);
         packFloat(&pkt[11], (float)b.gain / 256.0f);
         packFloat(&pkt[15], (float)b.Q / 1024.0f);
@@ -594,7 +595,7 @@ void ParamController::sendIsfPresets(const IndexSelectableFilter& isf) {
             band_buf[0] = p;
             band_buf[1] = b;
             band_buf[2] = band.enabled ? 1 : 0;
-            band_buf[3] = band.type;
+            band_buf[3] = eqTypeByte(band);
             packFloat(&band_buf[4], (float)band.f0);
             packFloat(&band_buf[8], (float)band.gain / 256.0f);
             packFloat(&band_buf[12], (float)band.Q / 1024.0f);
@@ -999,7 +1000,7 @@ void ParamController::handleSetEqBand(const UartCommand& cmd) {
 
     EQFilterParams params;
     params.enabled = (enabled != 0);
-    params.type    = type;
+    eqTypeFrom(params, type);
     params.f0      = (uint16_t)freq;
     params.gain    = (int16_t)(gainDb);
     params.Q       = (uint16_t)(q);
@@ -1022,7 +1023,7 @@ void ParamController::handleSetEqBand(const UartCommand& cmd) {
     }
     if (!eq) { ack(cmd.moduleId, 1); return; }
     eq->setPregain((int16_t)(pregainDb * 256.0f));
-    if (realBand >= MAX_EQ_BANDS) { ack(cmd.moduleId, 1); return; }
+    if (realBand >= MAX_EQ_BANDS || !eqTypeValid(type) || !eq->hasRoom(realBand, params.slope)) { ack(cmd.moduleId, 1); return; }
     eq->setBand(realBand, params);
     QLOG_INFO(TAG, "PARAMETRIC_EQ: block 0x%02X pregain:%.1f dB, bandIdx:%d, type:%d, freq:%.0f Hz, gain:%.1f dB, Q:%.3f",
         cmd.moduleId, pregainDb, bandIdx, params.type, freq, DB_Q8_TO_FLOAT(gainDb), Q_Q610_TO_FLOAT(q));

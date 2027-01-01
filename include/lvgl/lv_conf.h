@@ -12,7 +12,7 @@
 #define LV_USE_OS               LV_OS_NONE
 
 #define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
-#define LV_DEF_REFR_PERIOD      33
+#define LV_DEF_REFR_PERIOD      16      // ms, as the steps of what glides in ui.cpp
 #define LV_DPI_DEF              143
 
 // Only one kind of picture is drawn into

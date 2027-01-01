@@ -68,7 +68,10 @@ An EQ band has 19 bytes: `[pregain dB f32][band u8][enabled u8][type u8][frequen
 
 - To the device the gain is dB x 256 and Q is Q x 1024. Reports have real values.
 - Band 0-9. In a Left/Right EQ bit 7 selects the right channel (`80`-`89`).
-- Types: 0 peaking, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 band pass, 6 notch, 7 low pass 1st order, 8 high pass 1st order.
+- Types: 0 peaking, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 band pass, 6 notch, 7 low pass 1st order, 8 high pass 1st order, 9 / 10 Butterworth low pass / high pass, 11 / 12 Bessel, 13 / 14 Chebyshev, 15 all-pass.
+- The byte with the type has the type in bits 0-4. For types 9 to 14, bits 5-7 are the slope: 0 = 12, 1 = 24, 2 = 36, 3 = 48 dB per octave. For all others, and in a Dynamic EQ or an ISF, these bits are 0. The reports have the same byte.
+- Types 13 and 14 have their ripple in dB (0.1 to 3) in the place of Q, with the same factor. Types 9 to 12 do not use Q.
+- A type that does not exist, a slope where there is none, or one there is no room for (classic ESP32) gets ACK 1, and the band stays as it was. Types 9 to 15 are only there if bit 3 of the flags in the [graph](#7-graph-format) is set.
 
 #### Reports of effects
 
@@ -257,6 +260,7 @@ course   3 + 2n    [to ID][input, bits 2-3 = side it leaves, bits 4-5 = side it 
 - A course is the way of a wire that was laid by hand: the lines on which it turns, x and y in turn, in px of the drawing at 100 %. A wire that leaves at the left or right starts with x, one that leaves at the top or bottom with y. Sides: 0 left, 1 right, 2 top, 3 bottom. At most 12 numbers. Wires without one are routed by the app. The device keeps them like names.
 - Bit 1 of the flags is written by the device: it keeps courses. Without it the app does not offer to lay wires.
 - Bit 2 of the flags is written by the device: it has the Crossover with an output for each band, kind 19. Firmware without the bit has kind 15, one side of a crossover with the parameters 0 type (0 low-pass, 1 high-pass), 1 slope (0 = 24, 1 = 48 dB per octave), 2 frequency. Newer firmware refuses kind 15 in a graph and converts it in presets.
+- Bit 3 of the flags is written by the device: the bands of its EQs can have types 9 to 15 and a slope.
 - Output: 0 for every block but a Crossover, there 0 low, 1 mid, 2 high.
 - Bit 0 of the flags: the sub is stereo unless a Mono block is on its way. Always set it. Without it the graph counts as one from before the sub output had two channels, and the device adds the Mono block that a sub path without one was played with.
 

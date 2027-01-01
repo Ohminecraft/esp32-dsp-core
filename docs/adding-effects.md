@@ -166,7 +166,7 @@ An effect with bands or modes of its own also needs an entry in `TREES`, `of()` 
 
 Raise the number after `?v=` in `index.html`.
 
-**The menu of the TFT**, `src/control/display/menu_params.cpp`: the values in the struct `MenuTable`, `case BLOCK_BALANCE: return balance();` beside the other types there, and `case BLOCK_BALANCE: return "Balance";` in `typeName()`. Without them the display lists the effect without a name and with nothing but its switch.
+**The menu of the TFT**, `src/control/display/menu_params.cpp`: the values in the struct `MenuTable`, `case BLOCK_BALANCE: return balance();` beside the other types there, and `case BLOCK_BALANCE: return "Balance";` in `typeName()`. Without them the display lists the effect without a name and with nothing but its switch. An effect that has no curve in `menu_curve.cpp` needs an icon for the list, in `symbolOf()` of `src/control/display/menu.cpp`: `case BLOCK_BALANCE: return Symbol::GAIN;`. For a new one add its number to `scripts/ui_fonts.sh` and `ui_draw.h`, a name to `Symbol` in `menu.h` and a line to `iconOf()` in `ui.cpp`, then run the script.
 
 ```cpp
     static List balance() {         // name, unit, smallest, largest, step, digits, how the step grows, names, read, write, when it is shown
@@ -249,7 +249,7 @@ Hiệu ứng có band hoặc mode riêng thì cần thêm mục trong `TREES`, `
 
 Nhớ tăng số sau `?v=` trong `index.html`.
 
-Menu trên màn hình cần thêm thông số trong `src/control/display/menu_params.cpp`, code mẫu ở phần tiếng Anh. Thiếu phần này thì trên màn hình hiệu ứng không có tên và chỉ bật tắt được.
+Menu trên màn hình cần thêm thông số trong `src/control/display/menu_params.cpp`, code mẫu ở phần tiếng Anh. Thiếu phần này thì trên màn hình hiệu ứng không có tên và chỉ bật tắt được. Hiệu ứng không có đường cong trong `menu_curve.cpp` thì cần một icon cho danh sách, chọn trong `symbolOf()` của `src/control/display/menu.cpp`. Muốn icon mới: thêm mã của nó vào `scripts/ui_fonts.sh` và `ui_draw.h`, thêm tên vào `Symbol` trong `menu.h` và một dòng vào `iconOf()` trong `ui.cpp`, rồi chạy lại script.
 
 ### 6. [Test](#6-tests)
 

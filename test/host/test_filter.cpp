@@ -6,6 +6,7 @@
 #include <complex>
 #include <vector>
 #include "effects/helper/biquad.h"
+#include "effects/helper/eq_band.h"
 
 HardwareSerial Serial, Serial0;
 void logPrintf(Print*, const char*, ...) {}
@@ -14,7 +15,7 @@ static int fails = 0;
 static void check(bool ok, const char* name, double value = 0) { printf("%s  filter: %s (%.4g)\n", ok ? "PASS" : "FAIL", name, value); if (!ok) fails++; }
 
 struct Kind { EQFilterType type; float f0, q, db; };
-static const EQFilterType ALL_PASS = EQ_FILTER_TYPE_COUNT, FLOOR = (EQFilterType)(EQ_FILTER_TYPE_COUNT + 1);       // have a function of their own; FLOOR: db is the floor
+static const EQFilterType ALL_PASS = EQ_FILTER_TYPE_ALL_PASS, FLOOR = (EQFilterType)(EQ_FILTER_TYPE_COUNT + 1);       // have a function of their own; FLOOR: db is the floor
 static const int N = 64;
 
 static Biquad make(const Kind& k, float fs, uint8_t form) { Biquad b; b.setForm(form); b.design(k.type, k.f0, k.q, k.db, fs); return b; }
@@ -60,6 +61,7 @@ static std::vector<Kind> kinds() {
     std::vector<Kind> all;
     for (int t = 0; t < EQ_FILTER_TYPE_COUNT; t++) for (float f : { 20.0f, 35.0f, 80.0f, 250.0f, 1000.0f, 6000.0f, 16000.0f }) for (float q : { 0.5f, 0.7071f, 1.3f, 5.0f }) for (float g : { -12.0f, 0.0f, 9.0f }) {
         const bool gain = t == EQ_FILTER_TYPE_PEAKING || t == EQ_FILTER_TYPE_LOW_SHELF || t == EQ_FILTER_TYPE_HIGH_SHELF, shelf = gain && t != EQ_FILTER_TYPE_PEAKING;
+        if (eqHasSlope(t)) continue;                                    // made of low-passes and high-passes: test_eq.cpp
         if ((!gain && g) || (shelf && q > 1)) continue;                 // a slope above 1 can have no solution, see below
         all.push_back({ (EQFilterType)t, f, q, g });
     }

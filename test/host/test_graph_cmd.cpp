@@ -273,11 +273,24 @@ static void rateChange(int changes) {
     check(ran > changes && between == 0, "new sample rate: no command in between", between);
 }
 
+/** A command runs on the audio task as long as that is alive, also when it marks its next block at the very moment somebody asks. */
+static void alive() {
+    static AudioCmdQueue own;
+    own.stallUs = 10000000;
+    std::atomic<bool> stop{ false };
+    std::thread audio([&] { while (!stop) own.drain(); });
+    while (!own.drainedOnce()) ms(1);
+    int wrong = 0;
+    for (int i = 0; i < 5000000; i++) wrong += own.audioIdlePublic();
+    stop = true; audio.join();
+    check(!wrong, "the queue never takes a running audio task for one that stands still", wrong);
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     startDevice();
     const std::string part = argc > 1 ? argv[1] : "";
-    if (part == "commands")  commands();
+    if (part == "commands")  { commands(); alive(); }
     if (part == "websocket") busy(false, 60);
     if (part == "control")   busy(true, 60);
     if (part == "rate")      rateChange(60);

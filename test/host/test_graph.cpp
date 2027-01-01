@@ -180,7 +180,7 @@ static void testBlob() {
     graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g);
     uint8_t b[GRAPH_BLOB_MAX];
     size_t n = graphPack(g, b);
-    check(n == 233 && b[0] == 2 && b[3] == 7 && b[4] == 0 && b[5] == 0 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
+    check(n == 233 && b[0] == 2 && b[3] == 15 && b[4] == 0 && b[5] == 0 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
     bool ok = true;
     for (int i = 0; i < 300; i++) { const DspGraph r = randomGraph(); const size_t m = graphPack(r, b); ok = ok && m <= GRAPH_BLOB_MAX && graphUnpack(b, m, back) && sameGraph(r, back); }
     check(ok, "blob: random graphs with mixers, gains, polarity and inputs that are off read back equal");

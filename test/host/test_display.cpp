@@ -1,6 +1,7 @@
 // The TFT menu (src/control/display/menu.*) with the real pipeline and presets: what it lists, what the knob and a finger do.
 #define SUITE "display"
 #include "fake_menu.h"
+#include "control/display/spectrum.h"
 
 // ── Volume and tone ─────────────────────────────────────────────────────────
 static void volume() {
@@ -64,6 +65,14 @@ static void list() {
 #endif
     }
     check(wrong.empty(), "switches, curves and which are of the sub", wrong);
+
+    // One of every type that there is, so that none is forgotten when there is a new one
+    wrong.clear();
+    useGraph([](DspGraph& g) { for (uint8_t t = 1; t < BLOCK_TYPES; t++) if (t != BLOCK_OLD_VIRTUAL_BASS && t != BLOCK_OLD_CROSSOVER) { insert(g, 0x20 + t, t, MODULE_ID_POST_GAIN); g.node[g.nNodes - 1].num = 9; } });
+    openList();
+    int added = 0;
+    for (int i = 0; i < v().rows; i++) if (strstr(v().row[i].name, " 9")) { added++; if (!v().row[i].thumb && v().row[i].symbol == Symbol::EFFECTS) wrong += std::string(" ") + v().row[i].name; }
+    check(added == BLOCK_TYPES - 3 && wrong.empty(), "every effect has a curve or an icon of its own", std::to_string(added) + wrong);
 
     useGraph([](DspGraph& g) {
         for (uint8_t id : { MODULE_ID_EQ_DSP_2, MODULE_ID_COMPANDER, MODULE_ID_ISF_2 }) removeNode(g, id);
@@ -238,6 +247,24 @@ static void rest() {
     turn(-4); turn(-2); const uint8_t light = menu.light(); const bool early = g_lightWrites != writes;
     click(); later(3500);
     check(light == 225 && !early && g_light == 225 && g_lightWrites == writes + 1, "brightness: at once, stored a while later, once", std::to_string(light) + " " + std::to_string(g_lightWrites - writes));
+
+    std::string off;
+    for (int i = 0; i < Spectrum::POINTS; i++) if (fabsf(20.0f * powf(1000.0f, (float)i / (Spectrum::POINTS - 1)) / MenuCurve::freqAt(i) - 1) > 1e-4f) off += std::to_string(i) + " ";
+    check(Spectrum::POINTS == MenuCurve::POINTS && off.empty(), "the spectrum has the points of the tone curve", off);
+    auto sound = [](int pictures) { for (int k = 0; k < pictures; k++) { static float a[2 * 1584]; for (int i = 0; i < 1584; i++) a[2 * i] = a[2 * i + 1] = (float)sin(2 * M_PI * i / 48); g_spectrum.feed(a, nullptr, 1584, 48000); g_ms += 33; menu.update(g_ms, false); } };
+    const int at = 91;                                      // 1 kHz
+    home(); sound(20);
+    const MenuHome& h = v().home;
+    const bool shown = h.spectrum && h.music[at] > -5 * 64 && h.music[40] < -50 * 64;
+    hold(); sound(20); const bool looked = g_spectrum.busy(); home();
+    turn(-100); sound(5); const bool silent = g_spectrum.busy(); act([] { menu.setHome(0, -24, g_ms); });
+    check(shown && !looked && !silent, "home page: the music over the frequency, calculated only while it is to be seen", std::to_string(h.music[at] / 64) + std::to_string(looked) + std::to_string(silent));
+    hold(); go("Settings"); go("Spectrum");
+    const bool was = g_spectrumOn; later(3500);
+    home(); sound(5);
+    check(was && !g_spectrumOn && !h.spectrum && !g_spectrum.busy(), "it can be switched off, stored a while later");
+    hold(); go("Settings"); go("Spectrum"); later(3500); home(); sound(5);
+    check(g_spectrumOn && h.spectrum && g_spectrum.busy(), "and on again");
 
     home(); hold();
     const bool none = find("Source") < 0;

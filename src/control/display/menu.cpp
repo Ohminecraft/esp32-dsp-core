@@ -1,5 +1,6 @@
 /** @file menu.cpp — see menu.h */
 #include "menu.h"
+#include "spectrum.h"
 
 #ifdef HAS_DISPLAY
 
@@ -44,7 +45,7 @@ static constexpr uint8_t  LIGHT_MIN = 20, LIGHT_STEP = 5;
 
 enum Item : uint8_t {                                       // Line::id of the pages that are not made from a table
     ITEM_SOURCE = 1, ITEM_PRESETS, ITEM_EFFECTS, ITEM_BLUETOOTH, ITEM_SETTINGS, ITEM_LIGHT, ITEM_WIFI, ITEM_BATTERY, ITEM_DEVICE,
-    ITEM_SAVE, ITEM_CELLS, ITEM_CAPACITY, ITEM_SHUNT, ITEM_FULL, ITEM_TOUCH
+    ITEM_SAVE, ITEM_CELLS, ITEM_CAPACITY, ITEM_SHUNT, ITEM_FULL, ITEM_TOUCH, ITEM_SPECTRUM
 };
 
 static int16_t toQ6(float db) { return (int16_t)lroundf((db < -400.0f ? -400.0f : db > 400.0f ? 400.0f : db) * 64.0f); }
@@ -73,6 +74,8 @@ bool Menu::begin(const DisplayLinks& links, uint32_t now) {
     g_audioCmdQ.runSync(f);
     _l.params->setOverlay(&Menu::overlay, this);
     _light = _l.settings->getBrightness();
+    _spectrum = _l.settings->getSpectrum();
+    if (!g_spectrum.begin()) LOG_WARN(TAG, "No memory for the spectrum");
     for (uint8_t i = 0; i < MAX_PRESET_SLOTS; i++) if (_l.presets->isStored(i)) _stored |= (uint8_t)(1 << i);
     _liveMs = _builtMs = now;
     return true;
@@ -272,6 +275,7 @@ void Menu::press(uint32_t now) {
         case Page::SETTINGS:
             switch (line.id) {
                 case ITEM_LIGHT:   _editing = true;       break;
+                case ITEM_SPECTRUM: _spectrum = !_spectrum; _storeLight = true; _storeMs = now; break;
                 case ITEM_WIFI:    enter(Page::WIFI);     break;
                 case ITEM_BATTERY: enter(Page::BATTERY);  break;
                 case ITEM_DEVICE:  enter(Page::DEVICE);   break;
@@ -379,7 +383,7 @@ void Menu::note(const char* text, uint32_t now) {
 void Menu::serviceStore(uint32_t now) {
     if ((_storeMenu || _storeLight || _storeBattery) && now - _storeMs >= STORE_MS) {
         if (_storeMenu)  _l.presets->saveMainMenuParam(&_mm);
-        if (_storeLight) _l.settings->setBrightness(_light);
+        if (_storeLight) { _l.settings->setBrightness(_light); _l.settings->setSpectrum(_spectrum); }
         if (_storeBattery) {
             BatteryConfig c = _l.battery->config();
             c.cellS = (uint8_t)_cells; c.cellMah = _mah; c.shuntMOhm = _shunt;
@@ -481,6 +485,7 @@ void Menu::build(uint32_t now) {
             copy(r.unit, "%");
             r.scale = true;
             r.at = scaleOf((float)(_light - LIGHT_MIN) / (255 - LIGHT_MIN));
+            if (g_spectrum.there()) line(MenuRow::SWITCH, "Spectrum", ITEM_SPECTRUM, Symbol::SPECTRUM).on = _spectrum;
 #ifndef ONLY_SERIAL
             if (_l.wifi) copy(line(MenuRow::OPEN, "WiFi", ITEM_WIFI, Symbol::WIFI).value, _l.settings->getWifiEnabled() ? "On" : "Off");
 #endif
@@ -534,6 +539,7 @@ void Menu::live(uint32_t now) {
     const uint32_t need = g_system.powerOffMs();
     const bool ending = g_userShutdownRequest, off = ending || (held >= OFF_SHOWN_MS && held < 0x80000000u);
     if (off && _v->page != Page::HOME) { memset(_v, 0, sizeof(*_v)); _v->page = Page::HOME; }
+    g_spectrum.want(_spectrum && _v->page == Page::HOME && !_l.pipeline->getMMParamGain().isMuted());
     if (_v->page != Page::HOME) {
         if (_v->pane.kind == MenuPane::LEVELS) livePane();
         return;
@@ -551,6 +557,8 @@ void Menu::live(uint32_t now) {
     _level = fmaxf(fminf(now_db, 0.0f), _level - LEVEL_FALL * (float)dt);
     if (_level < -96.0f) _level = -96.0f;
     h.level = toQ6(s_fs ? _level : -96.0f);
+    h.spectrum = _spectrum && g_spectrum.there();
+    if (h.spectrum) { g_spectrum.update(dt, h.music); h.loudest = toQ6(g_spectrum.loudest()); }
 }
 
 void Menu::buildHome() {
@@ -593,6 +601,8 @@ static Symbol symbolOf(uint8_t kind) {
         case BLOCK_EXCITER:       return Symbol::EXCITER;
         case BLOCK_LOUDNESS:      return Symbol::LOUDNESS;
         case BLOCK_DELAY:         return Symbol::DELAY;
+        case BLOCK_LEVELER:       return Symbol::LEVELER;
+        case BLOCK_STEREO_WIDTH:  return Symbol::WIDTH;
         case GRAPH_KIND_MIXER:    return Symbol::MIXER;
         default:                  return Symbol::EFFECTS;
     }
@@ -732,8 +742,7 @@ void Menu::buildPane(Place at) {
         for (uint8_t i = 1; eq && i <= MAX_EQ_BANDS; i++) {
             const EQFilterParams& b = MenuParams::band(pl, { at.id, at.group, i });
             if (!b.enabled && i != at.item) continue;
-            const bool gain = b.type == EQ_FILTER_TYPE_PEAKING || b.type == EQ_FILTER_TYPE_LOW_SHELF || b.type == EQ_FILTER_TYPE_HIGH_SHELF;
-            const float db = gain ? b.gain / 256.0f : 0.0f;
+            const float db = eqHasGain(b.type) ? b.gain / 256.0f : 0.0f;
             p.dot[p.dots++] = { b.f0, toQ6(db), (uint8_t)(i - 1), b.enabled != 0, i == at.item };
             top = fmaxf(top, fabsf(db));
         }

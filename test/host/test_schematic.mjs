@@ -8,6 +8,7 @@ import { blockModel } from '../../dsp-control-app/js/block-model.js';
 import { schemCore } from '../../dsp-control-app/js/schem-core.js';
 import { compGraph } from '../../dsp-control-app/js/comp-graph.js';
 import { xoverGraph } from '../../dsp-control-app/js/xover-graph.js';
+import { eqBandSections, biquadMagnitudeDb } from '../../dsp-control-app/js/eq-designer.js';
 
 let fails = 0;
 const check = (ok, name, more) => { console.log(`${ok ? 'PASS' : 'FAIL'}  schematic: ${name}`); if (!ok) { fails++; if (more !== undefined) console.log('      ' + (typeof more === 'string' ? more : JSON.stringify(more))); } };
@@ -608,6 +609,28 @@ send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
             [[3.136, -11.207, -26.056, -49.956, -57.023, -60], [-60, -60, -60, -60, -60, -60], [-15.893, -0.857, -0.135, -0.008, -0.004, 0], [3.595, -3.588, -0.58, -0.036, -0.016, -0.002]]]
     ].map(([set, want]) => { const { bands, sum } = xoverGraph.response({ ...set, q: [0.70711, 0.5412, 1.30656] }, at); return Math.max(...[...bands, sum].flatMap((got, b) => got.map((db, i) => Math.abs(floor(db) - want[b][i])))); });
     check(Math.max(...off) < 0.03, 'crossover: the curves of the firmware, for every filter', off);
+}
+
+// ── Curves of an EQ, the same way: what the firmware did with tones at 96 kHz ──
+{
+    const at = [50, 200, 500, 2000, 3000, 9000], off = [
+        [{ type: 0, freq: 1000, slope: 0, q: 2, ripple: 2, gain: 6 }, [0.004, 0.069, 0.634, 0.632, 0.217, 0.019]],
+        [{ type: 3, freq: 300, slope: 0, q: 0.7071, ripple: 0.7071, gain: 0 }, [-0.003, -0.783, -9.405, -32.983, -40.056, -59.597]],
+        [{ type: 7, freq: 500, slope: 0, q: 1, ripple: 1, gain: 0 }, [-0.043, -0.644, -3.010, -12.315, -15.708, -25.374]],
+        [{ type: 8, freq: 500, slope: 0, q: 1, ripple: 1, gain: 0 }, [-20.044, -8.604, -3.010, -0.263, -0.118, -0.013]],
+        [{ type: 9, freq: 400, slope: 1, q: 1, ripple: 1, gain: 0 }, [0, -0.017, -8.428, -55.966, -60, -60]],
+        [{ type: 10, freq: 300, slope: 3, q: 1, ripple: 1, gain: 0 }, [-60, -28.183, -0.001, 0, 0, 0]],
+        [{ type: 11, freq: 1000, slope: 2, q: 1, ripple: 1, gain: 0 }, [-0.007, -0.115, -0.728, -14.206, -30.832, -60]],
+        [{ type: 12, freq: 150, slope: 0, q: 1, ripple: 1, gain: 0 }, [-15.747, -1.667, -0.247, -0.015, -0.007, -0.001]],
+        [{ type: 13, freq: 2500, slope: 3, q: 1, ripple: 1, gain: 0 }, [0.024, 0.341, 0.995, 0.934, -32.724, -60]],
+        [{ type: 14, freq: 250, slope: 1, q: 0.5, ripple: 0.5, gain: 0 }, [-60, -14.020, 0.249, 0.133, 0.062, 0.007]],
+        [{ type: 13, freq: 9000, slope: 0, q: 3, ripple: 3, gain: 0 }, [0, 0.006, 0.034, 0.551, 1.227, -3.010]],
+        [{ type: 11, freq: 6000, slope: 3, q: 1, ripple: 1, gain: 0 }, [0, -0.003, -0.020, -0.319, -0.722, -7.341]],
+        [{ type: 14, freq: 12000, slope: 2, q: 2, ripple: 2, gain: 0 }, [-60, -60, -60, -60, -60, -34.641]],
+        [{ type: 12, freq: 2000, slope: 2, q: 1, ripple: 1, gain: 0 }, [-60, -60, -44.743, -3.010, -1.300, -0.135]],
+        [{ type: 15, freq: 500, slope: 0, q: 1, ripple: 1, gain: 0 }, [0, 0, 0, 0, 0, 0]]
+    ].map(([band, want]) => { const s = eqBandSections(band, 96000); return Math.max(...at.map((hz, i) => Math.abs(Math.max(-60, s.reduce((db, c) => db + biquadMagnitudeDb(c, hz, 96000), 0)) - want[i]))); });
+    check(Math.max(...off) < 0.02, 'EQ: the curves of the firmware, for every type and slope', off);
 }
 
 // ── Load of the cores ──

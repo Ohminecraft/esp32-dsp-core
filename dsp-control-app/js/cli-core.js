@@ -22,6 +22,7 @@ import {
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
+import { eqTypes } from './eq-types.js';
 import { firmwareCore } from './firmware-core.js';
 
 // Everything lives inside this function: scripts/build_webui.py concatenates the app's files into one script,
@@ -48,7 +49,6 @@ const OFF_REASONS = ['not by the firmware', 'power button', 'no input clock', 'b
 const SOUNDS = ['startup', 'shutdown', 'connect', 'disconnect', 'source_bt', 'source_aux', 'pairing'], SOUND_SECONDS = 5;      // SoundSlot; the longest
 const soundLevel = (slot) => slot < 4 ? `${SOUNDS[slot]}_db` : slot < 6 ? 'source_db' : 'pairing_db';          // name of the setting
 
-const EQ_TYPE_NAMES = ['pk', 'ls', 'hs', 'lp', 'hp', 'bp', 'notch', 'lp1', 'hp1'];
 const NUM_BANDS = 10, NUM_PRESETS = 10;
 const { emptyBand, emptyEq } = blockModel;
 const ISF_AUTO = -9999;
@@ -166,9 +166,12 @@ const DRC_BAND_PARAMS = {
     pregain:   { ...num(-72, 18, 'dB'), id: 4 },
     lookahead: { ...num(0, 10, 'ms'), id: 5 }
 };
+// Which filter has a slope, a ripple or a Q is in eq-types.js. Inside a Dynamic EQ or an ISF all of them have 12 dB per octave
 const EQ_BAND_PARAMS = {
-    enabled: flag(), type: pick(EQ_TYPE_NAMES), freq: int(20, 20000, 'Hz'), gain: num(-24, 24, 'dB', { grid: 256 }), q: num(0.1, 20, '', { grid: 1024 })
+    enabled: flag(), type: pick(eqTypes.NAMES), freq: int(20, 20000, 'Hz'), gain: num(-24, 24, 'dB', { grid: 256 }), q: num(0.1, 20, '', { grid: 1024 }),
+    slope: pick(eqTypes.SLOPES), ripple: num(0.1, 3, 'dB', { grid: 1024 })
 };
+const { slope: _, ...FLAT_BAND_PARAMS } = EQ_BAND_PARAMS;
 const EQ_PREGAIN = num(-24, 24, 'dB', { grid: 256 });
 const ISF_PARAMS = {
     presets:   int(1, NUM_PRESETS, ''),
@@ -591,7 +594,22 @@ function createCli(io, opts = {}) {
     }
 
     function bandLine(b) {
-        return `${b.enabled ? 'on ' : 'off'}  ${EQ_TYPE_NAMES[b.type] ?? b.type}  ${fmtNum(b.freq)} Hz  ${fmtNum(b.gain)} dB  q ${fmtNum(b.q)}`;
+        const start = `${b.enabled ? 'on ' : 'off'}  ${eqTypes.NAMES[b.type] ?? b.type}  ${fmtNum(b.freq)} Hz`, has = (field) => eqTypes.has(b.type, field);
+        if (!eqTypes.isNew(b.type)) return `${start}  ${fmtNum(b.gain)} dB  q ${fmtNum(b.q)}`;
+        return start + (has('slope') ? `  ${eqTypes.SLOPES[b.slope]} dB/oct` : '') + (has('ripple') ? `  ripple ${fmtNum(b.ripple)} dB` : '') + (has('q') ? `  q ${fmtNum(b.q)}` : '');
+    }
+
+    /** Sets a field of a band and returns its spec. In a line the type comes before the others, see plan(). */
+    function setField(b, field, value, path, steep) {
+        const spec = (steep ? EQ_BAND_PARAMS : FLAT_BAND_PARAMS)[field];
+        if (field === 'slope' && !spec) fail(`${path}: a band in here always has 12 dB/oct`);
+        if (!spec) fail(`${path}: band fields are ${Object.keys(steep ? EQ_BAND_PARAMS : FLAT_BAND_PARAMS).join(', ')}`);
+        const v = parseValue(spec, value, path), old = !eqTypes.isNew(b.type);
+        if (field === 'type' && eqTypes.isNew(v) && model.graph?.canSlope === false) fail(`${path}: this firmware has no ${eqTypes.NAMES[v]} (update the firmware)`);
+        if ((field === 'slope' || field === 'ripple' || field === 'q' && !old) && !eqTypes.has(b.type, field))
+            fail(`${path}: ${eqTypes.NAMES[b.type]} has no ${field}${field === 'q' ? '' : `, these have one: ${eqTypes.NAMES.filter((_, t) => eqTypes.has(t, field)).join(' ')}`}`);
+        b[field] = v;
+        return spec;
     }
 
     function showEq(prefix, key, maxBands, onlyBand) {
@@ -827,17 +845,17 @@ function createCli(io, opts = {}) {
         pendingOv = {};
         const job = (key, build) => { if (!jobs.has(key)) jobs.set(key, build); };
 
-        // drc.mode must be applied before band values of the same line are mapped to band numbers
-        list = [...list].sort((a, b) => (/\.mode$/.test(b[0]) ? 1 : 0) - (/\.mode$/.test(a[0]) ? 1 : 0));
+        // drc.mode must be applied before band values of the same line are mapped to band numbers, the type of a band before what only some types have
+        list = [...list].sort((a, b) => (/\.(mode|type)$/.test(b[0]) ? 1 : 0) - (/\.(mode|type)$/.test(a[0]) ? 1 : 0));
 
         const eqWrite = (g, { key: k, side, prefix, rest }, path, value) => {
             const eq = (model.eq[k] ||= emptyEq());
             const maxBands = g.bands || NUM_BANDS;
             const sendBand = (i) => job(`${k}#${i}`, () => {
                 const b = usable(eq.bands[i] || emptyBand());
-                const q88 = Math.round(b.gain * 256), q610 = Math.round(b.q * 1024);    // wire format of the SET commands
-                if (g.kind === 'dyneq') return buildSetDynEqBand(side === 'hi', i, eq.pregain, b.enabled, b.type, b.freq, q88, q610, g.mod);
-                return buildSetEqBand(g.mod, side === 'r' ? i | 0x80 : i, eq.pregain, b.enabled, b.type, b.freq, q88, q610);
+                const own = [b.enabled, eqTypes.byteOf(b), b.freq, Math.round(b.gain * 256), Math.round(eqTypes.qOf(b) * 1024)];    // wire format of the SET commands
+                if (g.kind === 'dyneq') return buildSetDynEqBand(side === 'hi', i, eq.pregain, ...own, g.mod);
+                return buildSetEqBand(g.mod, side === 'r' ? i | 0x80 : i, eq.pregain, ...own);
             });
             if (rest.length === 1 && rest[0] === 'pregain') {
                 eq.pregain = parseValue(EQ_PREGAIN, value, path);
@@ -856,10 +874,7 @@ function createCli(io, opts = {}) {
                 changed.push([`${prefix}.b${n}.enabled`, EQ_BAND_PARAMS.enabled, v]);
                 return;
             }
-            const spec = EQ_BAND_PARAMS[field];
-            if (!spec || rest.length !== 2) fail(`${path}: band fields are ${Object.keys(EQ_BAND_PARAMS).join(', ')}`);
-            const b = (eq.bands[n - 1] ||= emptyBand());
-            b[field] = parseValue(spec, value, path);
+            const b = (eq.bands[n - 1] ||= emptyBand()), spec = setField(b, rest.length === 2 ? field : '', value, path, g.kind !== 'dyneq');
             const explicit = list.some(([p]) => p === `${prefix}.b${n}.enabled` || p === `${prefix}.b${n}`);
             if (field !== 'enabled' && !b.enabled && !explicit) {
                 b.enabled = 1;
@@ -1052,10 +1067,7 @@ function createCli(io, opts = {}) {
         const bn = Number(bm[1]);
         if (bn < 1 || bn > NUM_BANDS) fail(`${path}: band must be b1..b${NUM_BANDS}`);
         const field = rest.length === 2 ? 'enabled' : (rest[2] === 'on' ? 'enabled' : rest[2]);
-        const spec = EQ_BAND_PARAMS[field];
-        if (!spec || rest.length > 3) fail(`${path}: band fields are ${Object.keys(EQ_BAND_PARAMS).join(', ')}`);
-        const b = (pr.bands[bn - 1] ||= emptyBand());
-        b[field] = parseValue(spec, value, path);
+        const b = (pr.bands[bn - 1] ||= emptyBand()), spec = setField(b, rest.length > 3 ? '' : field, value, path, false);
         if (field !== 'enabled' && !b.enabled) {
             b.enabled = 1;
             notes.push(`${name}.p${n}.b${bn} was off: turned on`);
@@ -1443,6 +1455,7 @@ function createCli(io, opts = {}) {
         if (!g) fail(`no help for "${args[0]}"`);
         print(`# ${g.title}`, 'cli-dim');
         const table = (prefix, params) => Object.entries(params).forEach(([k, s]) => print(`${prefix}.${k}   ${describe(s)}`));
+        const bandHelp = (steep) => (steep ? ['slope', 'ripple'] : ['ripple']).forEach(f => print(`${f} (dB${f === 'slope' ? ' per octave' : ''}): only ${eqTypes.NAMES.filter((_, t) => eqTypes.has(t, f)).join(' ')}`, 'cli-dim'));
         if (!g.locked && g.kind !== 'sys') print(`${name}.enable   on|off`);
         if (hasFilters(g)) print(`${name}.filter   ${describe(FILTER_PARAM)}`);
         if (g.kind === 'flat') {
@@ -1450,13 +1463,14 @@ function createCli(io, opts = {}) {
             if (g.params.k1) { table(`${name}.k1`, g.params.k1); table(`${name}.k2..k5`, g.params.k2); }
             if (g.params.low) table(`${name}.<low|mid|high>`, g.params.low);
         } else if (g.kind === 'mix') { table(`${name}.in1..in${graphCore.MIX_INPUTS}`, MIX_PARAMS);
-        } else if (g.kind === 'eq') { print(`${name}.pregain   ${describe(EQ_PREGAIN)}`); table(`${name}.b1..b${g.bands || NUM_BANDS}`, EQ_BAND_PARAMS); }
+        } else if (g.kind === 'eq') { print(`${name}.pregain   ${describe(EQ_PREGAIN)}`); table(`${name}.b1..b${g.bands || NUM_BANDS}`, EQ_BAND_PARAMS); bandHelp(true); }
         else if (EQ_SIDES[g.kind]) {
             const [a, b] = Object.keys(EQ_SIDES[g.kind]);
             if (g.kind === 'dyneq') table(name, DYNEQ_PARAMS);
             print(`${name}.${a}.pregain, ${name}.${b}.pregain   ${describe(EQ_PREGAIN)}`);
-            table(`${name}.${a}.b1..b10`, EQ_BAND_PARAMS);
+            table(`${name}.${a}.b1..b10`, g.kind === 'dyneq' ? FLAT_BAND_PARAMS : EQ_BAND_PARAMS);
             print(`${name}.${b}.b1..b10   (same fields as ${a})`, 'cli-dim');
+            bandHelp(g.kind !== 'dyneq');
         } else if (g.kind === 'drc') {
             table(name, DRC_PARAMS);
             table(`${name}.<full|low|mid|high>`, DRC_BAND_PARAMS);
@@ -1465,7 +1479,8 @@ function createCli(io, opts = {}) {
             table(name, ISF_PARAMS);
             print('override is not reported by the device: get shows the value last set from this app', 'cli-dim');
             table(`${name}.p1..p10`, ISF_PRESET_PARAMS);
-            table(`${name}.p1..p10.b1..b10`, EQ_BAND_PARAMS);
+            table(`${name}.p1..p10.b1..b10`, FLAT_BAND_PARAMS);
+            bandHelp(false);
         } else {
             table('sys', SYS_PARAMS);
             Object.keys(SYS_TEXTS).forEach(k => print(`sys.${k}   text, ${SYS_TEXT_MAX} characters at most`));
@@ -1642,7 +1657,7 @@ function createCli(io, opts = {}) {
     return { onFrame, exec, complete };
 }
 
-return { createCli, tables: { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS,
+return { createCli, tables: { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, FLAT_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS,
                               MIX_PARAMS, FILTER_PARAM, hasFilters, NUM_BANDS, NUM_PRESETS, DUMP_FRAMES, flag,
                               SYS, SYS_PARAMS, SYS_TEXTS, SYS_TEXT_MAX, SOUNDS, soundLevel, TEST_PARAMS, TEST_PINK_MAX, RESET_REASONS, OFF_REASONS, crashOf } };
 })();

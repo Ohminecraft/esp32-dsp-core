@@ -577,8 +577,8 @@ body {
     font-size: 12px;
     font-family: var(--font-mono);
     font-weight: 600;
-    width: 60px;
-    flex: none;
+    flex: 0 1 132px;
+    min-width: 74px;
     outline: none;
 }
 
@@ -595,7 +595,8 @@ body {
 }
 
 /* in a band they share the width of the panel */
-.eq-band-row .num-input-wrap { flex: 1 1 0; }
+.eq-band-row .num-input-wrap { flex: 1 1 0; min-width: 56px; }
+.eq-band-row .band-slope { min-width: 76px; }
 .eq-band-row .num-input { flex: 1 1 0; }
 
 .num-input {
@@ -1759,6 +1760,7 @@ body {
     .sc-palette { flex: none; flex-direction: row; overflow: auto hidden; }
     .sc-palette-title { display: none; }
     .sc-item { touch-action: pan-x; }
+    .band-type { flex: none; width: 74px; }
     .sc-frame { flex: 1 1 0; }
     .sc-open .sc-panel { flex: 0 0 min(var(--panel-h, 58%), 100% - 100px); }     /* 80px stay for the drawing */
     .sc-open .sc-stretch-panel { width: auto; height: 18px; margin: -5px 0; cursor: row-resize; }

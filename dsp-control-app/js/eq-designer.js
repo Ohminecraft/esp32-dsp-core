@@ -8,8 +8,11 @@
  *
  * Filter types match firmware EQFilterType enum:
  *   0=Peaking, 1=Low Shelf, 2=High Shelf, 3=Low Pass,
- *   4=High Pass, 5=Band Pass, 6=Notch
+ *   4=High Pass, 5=Band Pass, 6=Notch, 7=Low Pass and 8=High Pass of the first order, 15=All-pass
+ * 9 to 14, Butterworth, Bessel and Chebyshev, are several of them in a row: see eqBandSections().
  */
+
+import { eqTypes } from './eq-types.js';
 
 const TWO_PI = 2 * Math.PI;
 
@@ -108,6 +111,26 @@ export function designBiquad(type, f0, Q, gainDb, fs) {
             a2 = 1 - alpha;
             break;
 
+        case 7: // Low Pass, first order
+            b0 = b1 = sinW0;
+            a0 = sinW0 + 1 + cosW0;
+            a1 = sinW0 - 1 - cosW0;
+            break;
+
+        case 8: // High Pass, first order
+            b0 = 1 + cosW0;
+            b1 = -b0;
+            a0 = sinW0 + 1 + cosW0;
+            a1 = sinW0 - 1 - cosW0;
+            break;
+
+        case 15: // All-pass
+            alpha = sinW0 / (2 * Q);
+            b0 = a2 = 1 - alpha;
+            b1 = a1 = -2 * cosW0;
+            b2 = a0 = 1 + alpha;
+            break;
+
         default: // Passthrough
             return { b0: 1, b1: 0, b2: 0, a1: 0, a2: 0 };
     }
@@ -121,6 +144,38 @@ export function designBiquad(type, f0, Q, gainDb, fs) {
         a1: a1 * invA0,
         a2: a2 * invA0
     };
+}
+
+// Bessel: Q and frequency of each section, as in eq_band.cpp
+const EQ_BESSEL = [
+    [[0.57735, 1.27202]],
+    [[0.52193, 1.43017], [0.80554, 1.60336]],
+    [[0.51032, 1.60392], [0.61119, 1.68917], [1.02331, 1.90471]],
+    [[0.50599, 1.77847], [0.55961, 1.83209], [0.71085, 1.95320], [1.22567, 2.18873]]
+];
+
+/**
+ * The biquads that a band consists of, one after another.
+ * MATCHES firmware eq_band.cpp, eqSections().
+ */
+export function eqBandSections(band, fs) {
+    if (!eqTypes.has(band.type, 'slope')) return [designBiquad(band.type, band.freq, band.q, band.gain, fs)];
+    const kind = (band.type - 9) >> 1, high = !!((band.type - 9) & 1), n = (band.slope ?? 0) + 1;       // kind: 0 Butterworth, 1 Bessel, 2 Chebyshev
+    let sh = 0, ch = 0, edge = 1;
+    if (kind === 2) {
+        const e2 = Math.pow(10, Math.max(0.1, Math.min(3, band.ripple)) / 10) - 1, a = Math.asinh(1 / Math.sqrt(e2)) / (2 * n);
+        sh = Math.sinh(a);
+        ch = Math.cosh(a);
+        edge = Math.cosh(Math.acosh(Math.sqrt((1 + 2 * e2) / e2)) / (2 * n));
+    }
+    return Array.from({ length: n }, (_, i) => {
+        const t = Math.PI * (2 * (n - 1 - i) + 1) / (4 * n);
+        let q = 0.5 / Math.sin(t), scale = 1;
+        if (kind === 1) [q, scale] = EQ_BESSEL[n - 1][i];
+        if (kind === 2) { const re = sh * Math.sin(t), w = Math.hypot(re, ch * Math.cos(t)); q = 0.5 * w / re; scale = w / edge; }
+        const at = fs / Math.PI * Math.atan((high ? 1 / scale : scale) * Math.tan(Math.PI * band.freq / fs));
+        return designBiquad(high ? 4 : 3, at, q, 0, fs);
+    });
 }
 
 /**
@@ -154,22 +209,22 @@ export function biquadMagnitudeDb(coeffs, freq, fs) {
 }
 
 /**
- * Compute magnitude response curve for a single biquad,
+ * Compute magnitude response curve for a single band,
  * sampled at logarithmically-spaced frequencies.
  *
- * @param {Object} band - { freq, gain, q, type }
+ * @param {Object} band - see eq-types.js
  * @param {number} fs - sample rate
  * @param {number} numPoints - number of curve points
  * @returns {Float64Array} dB values at each frequency point
  */
 export function computeBandCurve(band, fs = 96000, numPoints = 512) {
-    const coeffs = designBiquad(band.type, band.freq, band.q, band.gain, fs);
+    const sections = eqBandSections(band, fs);
     const curve = new Float64Array(numPoints);
 
     for (let i = 0; i < numPoints; i++) {
         const t = i / (numPoints - 1);
         const freq = 20 * Math.pow(1000, t); // 20 Hz to 20 kHz log scale
-        curve[i] = biquadMagnitudeDb(coeffs, freq, fs);
+        for (const coeffs of sections) curve[i] += biquadMagnitudeDb(coeffs, freq, fs);
     }
 
     return curve;
@@ -179,7 +234,7 @@ export function computeBandCurve(band, fs = 96000, numPoints = 512) {
  * Compute combined (cascaded) magnitude response for multiple EQ bands.
  * Cascading = sum of dB responses.
  *
- * @param {Array} bands - array of { freq, gain, q, type }
+ * @param {Array} bands - see eq-types.js
  * @param {number} fs
  * @param {number} numPoints
  * @returns {Float64Array} combined dB values
@@ -190,13 +245,7 @@ export function computeCombinedCurve(bands, fs = 96000, numPoints = 512, pregain
 
     for (const band of bands) {
         if (!band.enabled) continue;
-        const coeffs = designBiquad(band.type, band.freq, band.q, band.gain, fs);
-
-        for (let i = 0; i < numPoints; i++) {
-            const t = i / (numPoints - 1);
-            const freq = 20 * Math.pow(1000, t);
-            combined[i] += biquadMagnitudeDb(coeffs, freq, fs);
-        }
+        computeBandCurve(band, fs, numPoints).forEach((db, i) => { combined[i] += db; });
     }
 
     return combined;

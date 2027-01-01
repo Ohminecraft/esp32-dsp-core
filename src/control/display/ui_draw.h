@@ -30,7 +30,7 @@ enum Icon : uint16_t {
     ICON_BT = 0xEA37, ICON_BT_ON = 0xECEA, ICON_BT_OFF = 0xECEB, ICON_AUX = 0xEBD9, ICON_LOUDER = 0xEB51, ICON_QUIETER = 0xEB4F, ICON_MUTED = 0xF1C3, ICON_WIFI = 0xEB52,
     ICON_SETTINGS = 0xEB20, ICON_EFFECTS = 0xEC38, ICON_PRESETS = 0xEA3A, ICON_SAVE = 0xEB62, ICON_LIGHT = 0xEB30, ICON_UNLINK = 0xF402, ICON_PLUS = 0xEB0B, ICON_MINUS = 0xEAF2,
     ICON_BACK = 0xEA60, ICON_NEXT = 0xEA61, ICON_RESET = 0xF3AE, ICON_PLAY = 0xED46, ICON_GAIN = 0xEA03, ICON_BASS = 0xEA8B, ICON_EXCITER = 0xF6D7, ICON_LOUDNESS = 0xEBCE,
-    ICON_DELAY = 0xEA70, ICON_MIXER = 0xEDAF, ICON_BATTERY = 0xEA31, ICON_DEVICE = 0xEAC5, ICON_MENU = 0xEC42, ICON_TOUCH = 0xEE94
+    ICON_DELAY = 0xEA70, ICON_MIXER = 0xEDAF, ICON_BATTERY = 0xEA31, ICON_DEVICE = 0xEAC5, ICON_MENU = 0xEC42, ICON_TOUCH = 0xEE94, ICON_LEVELER = 0xED56, ICON_WIDTH = 0xFADD, ICON_SPECTRUM = 0xECD4
 };
 
 /** Where to draw: a layer of LVGL and the upper left corner of the object. */
@@ -50,8 +50,9 @@ struct Ink {
      *  filled. Nothing is drawn outside the h rows from py on. */
     struct Curve { const int16_t* y; int n, step; uint32_t color; uint8_t fill, width16; };
     void curve(int px, int py, int h, const Curve& c) const;
-    /** Fills what is below that line, moved down by down16. */
-    void level(int px, int py, int h, const int16_t* y, int n, int step, int down16, uint32_t color, uint8_t opa) const;
+    /** Fills what is below that line, moved down by down16. Its opacity belongs to the row on the screen, not to the line, so that only
+     *  the edge changes when the line moves: `opa` at the lower end, `opaTop` at the row `top`. */
+    void level(int px, int py, int h, const int16_t* y, int n, int step, int down16, uint32_t color, uint8_t opa, uint8_t opaTop, int top) const;
 };
 int textWidth(const lv_font_t& font, const char* s);
 /** Height of a curve at a column, in 1/16 px. */

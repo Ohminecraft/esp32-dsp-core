@@ -377,9 +377,11 @@ static void playing() {
     g_nvs.clear(); startDevice();
     DspGraph g = factory(); insert(g, 0x20, BLOCK_EQ, MODULE_ID_DRC); removeNode(g, MODULE_ID_EXCITER);
     use(g); send(CMD_SET_PARAM, MODULE_ID_COMPANDER, Bytes{ 0 } + f32({ -33 })); save(3); load(3);
-    std::atomic<bool> stop{ false }; std::atomic<int> level{ 3 };
-    std::thread audio([&] { while (!stop) { level = pl->graphBusy() ? std::max(0, level - 1) : 3; q.drain(); pl->serviceGraph(level == 0); std::this_thread::sleep_for(std::chrono::milliseconds(2)); } });
-    delay(20);
+    std::atomic<bool> stop{ false }; std::atomic<int> level{ 3 }, blocks{ 0 };
+    const uint32_t stall = q.stallUs, patience = q.syncTimeoutUs;
+    q.stallUs = q.syncTimeoutUs = 60000000;                     // on a busy computer this audio task can wait for its turn longer than one on a board ever does
+    std::thread audio([&] { while (!stop) { level = pl->graphBusy() ? std::max(0, level - 1) : 3; q.drain(); pl->serviceGraph(level == 0); blocks++; std::this_thread::sleep_for(std::chrono::milliseconds(2)); } });
+    while (blocks < 3) delay(1);
     int at = -1;                                             // level when the parameters were applied
     struct Ctx { std::atomic<int>* level; int* at; } ctx{ &level, &at };
     const auto post = [](void* c, DspPipeline&) { *((Ctx*)c)->at = *((Ctx*)c)->level; };
@@ -390,6 +392,7 @@ static void playing() {
     send(CMD_SET_PARAM, MODULE_ID_COMPANDER, Bytes{ 0 } + f32({ -12 })); save(4); load(0); back(); load(4); back();
     check(pl->getCompander().getKnee(0).level == -12, "a save waits for the commands before it");
     stop = true; audio.join();
+    q.stallUs = stall; q.syncTimeoutUs = patience;
 }
 
 // ── The source changes its sample rate: what runs goes on, saved or not ──

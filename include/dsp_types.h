@@ -50,7 +50,15 @@ typedef enum {
     EQ_FILTER_TYPE_NOTCH,
     EQ_FILTER_TYPE_LOW_PASS_ORDER1,
     EQ_FILTER_TYPE_HIGH_PASS_ORDER1,
-    EQ_FILTER_TYPE_COUNT
+    // With a slope, see helper/eq_band.h: an even distance from the first is a low-pass
+    EQ_FILTER_TYPE_LOW_PASS_BUTTERWORTH,
+    EQ_FILTER_TYPE_HIGH_PASS_BUTTERWORTH,
+    EQ_FILTER_TYPE_LOW_PASS_BESSEL,
+    EQ_FILTER_TYPE_HIGH_PASS_BESSEL,
+    EQ_FILTER_TYPE_LOW_PASS_CHEBYSHEV,
+    EQ_FILTER_TYPE_HIGH_PASS_CHEBYSHEV,
+    EQ_FILTER_TYPE_ALL_PASS,
+    EQ_FILTER_TYPE_COUNT        // at most 32: presets and the protocol have 5 bits for it
 } EQFilterType;
 
 // How a second-order filter is calculated (helper/biquad.h). The numbers are stored in presets.
@@ -59,12 +67,13 @@ enum FilterForm : uint8_t {
     FILTER_SVF    = 1       // state-variable: the same curve with far less rounding noise at low frequencies
 };
 
-// EQ Filter Parameters (matches communication protocol)
+// EQ Filter Parameters. The presets of older firmware hold it as it stands in memory: its size and the places of the others must stay
 typedef struct {
     uint8_t  enabled;   // 0 or 1
+    uint8_t  slope;     // Butterworth, Bessel and Chebyshev: 0 to 3 = 12, 24, 36, 48 dB per octave
     int16_t  type;      // EQFilterType enum
     uint16_t f0;        // Center frequency Hz
-    int16_t  Q;         // Quality factor, Q6.10 format
+    int16_t  Q;         // Quality factor, Q6.10 format. Chebyshev: the ripple in dB, same format
     int16_t  gain;      // Gain in dB, Q8.8 format
 } EQFilterParams;
 

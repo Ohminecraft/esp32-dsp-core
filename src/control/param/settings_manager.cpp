@@ -125,6 +125,11 @@ bool SettingsManager::getWifiEnabled() {
     return _current.wifiEnabled;
 }
 
+bool SettingsManager::getSpectrum() {
+    if (!_loaded) load();
+    return !_current.levelOnly;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Convenience setters (with change detection & validation)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -140,6 +145,13 @@ void SettingsManager::setWifiEnabled(bool enabled) {
     if (!_loaded) load();
     if (_current.wifiEnabled != enabled) {
         _current.wifiEnabled = enabled;
+        save();
+    }
+}
+void SettingsManager::setSpectrum(bool on) {
+    if (!_loaded) load();
+    if (!_current.levelOnly != on) {
+        _current.levelOnly = !on;
         save();
     }
 }

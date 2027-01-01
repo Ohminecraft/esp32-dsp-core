@@ -676,7 +676,7 @@ static uint16_t graphCrc(const uint8_t* b, size_t len) { return blobCrc(b + 8, l
 size_t graphPack(const DspGraph& g, uint8_t* out) {
     uint8_t* b = out;
     memset(b, 0, 8);
-    b[0] = g.coursesSize ? 4 : g.namesSize ? 3 : 2; b[1] = g.nNodes; b[2] = g.nWires; b[3] = GRAPH_FLAG_STEREO_SUB | GRAPH_FLAG_COURSES | GRAPH_FLAG_OUTPUTS;
+    b[0] = g.coursesSize ? 4 : g.namesSize ? 3 : 2; b[1] = g.nNodes; b[2] = g.nWires; b[3] = GRAPH_FLAG_STEREO_SUB | GRAPH_FLAG_COURSES | GRAPH_FLAG_OUTPUTS | GRAPH_FLAG_EQ_TYPES;
     b[4] = (uint8_t)(g.coursesSize & 0xFF); b[5] = (uint8_t)(g.coursesSize >> 8);
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += 5) {

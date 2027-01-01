@@ -107,8 +107,12 @@ static const GraphWire* wireOf(DspPipeline& pl, Place at) {
 }
 static bool wireHas(DspPipeline& pl, Place at, uint8_t flag) { const GraphWire* w = wireOf(pl, at); return w && (w->flags & flag); }
 
-static bool hasGain(int type) { return type == EQ_FILTER_TYPE_PEAKING || type == EQ_FILTER_TYPE_LOW_SHELF || type == EQ_FILTER_TYPE_HIGH_SHELF; }
-static bool hasQ(int type)    { return type != EQ_FILTER_TYPE_LOW_PASS_ORDER1 && type != EQ_FILTER_TYPE_HIGH_PASS_ORDER1; }
+static bool hasQ(int type)    { return type != EQ_FILTER_TYPE_LOW_PASS_ORDER1 && type != EQ_FILTER_TYPE_HIGH_PASS_ORDER1 && !eqHasSlope(type); }
+/** Q and ripple share a place: neither makes sense as the other. */
+static void setType(EQFilterParams& b, int type) {
+    if (eqIsChebyshev(b.type) != eqIsChebyshev(type)) b.Q = eqIsChebyshev(type) ? 512 : 724;       // 0.5 dB, 0.7071
+    b.type = (int16_t)type;
+}
 static float toDb(float v)    { return v > 1.6e-5f ? 20.0f * log10f(v) : -96.0f; }
 
 // ── The table ───────────────────────────────────────────────────────────────
@@ -121,7 +125,9 @@ static float toDb(float v)    { return v > 1.6e-5f ? 20.0f * log10f(v) : -96.0f;
 #define SWITCH          0, 1, 1, 0, EVEN, ON_OFF
 #define CHOICE(names)   0, (float)(sizeof(names) / sizeof(names[0]) - 1), 1, 0, EVEN, names
 
-static const char* const BAND_TYPES[] = { "Peak", "Low shelf", "High shelf", "Low-pass", "High-pass", "Band-pass", "Notch", "Low-pass 1", "High-pass 1" };
+static const char* const BAND_TYPES[] = { "Peak", "Low shelf", "High shelf", "Low-pass", "High-pass", "Band-pass", "Notch", "Low-pass 1", "High-pass 1",
+                                          "Butterworth LP", "Butterworth HP", "Bessel LP", "Bessel HP", "Chebyshev LP", "Chebyshev HP", "All-pass" };
+static_assert(sizeof(BAND_TYPES) / sizeof(BAND_TYPES[0]) == EQ_FILTER_TYPE_COUNT, "a name for each type");
 static const char* const DETECTORS[]  = { "Peak", "RMS" };
 static const char* const XOVERS[]     = { "LR 12 dB", "LR 24 dB", "LR 48 dB", "Butterworth 12", "Butterworth 18", "Butterworth 24", "Bessel 12", "Bessel 24" };
 static_assert(sizeof(XOVERS) / sizeof(XOVERS[0]) == XOVER_FILTERS, "a name for each filter");
@@ -157,12 +163,16 @@ struct MenuTable {
     static List band() {
         static const MenuParam P[] = {
             { "On", "", SWITCH, BAND(b.enabled != 0), SETBAND(b.enabled = v > 0.5f), nullptr },
-            { "Type", "", CHOICE(BAND_TYPES), BAND(b.type), SETBAND(b.type = (int16_t)whole(v)), nullptr },
+            { "Type", "", CHOICE(BAND_TYPES), BAND(b.type), SETBAND(setType(b, whole(v))), nullptr },
             { "Frequency", "Hz", 20, 20000, 1, 0, FINE, nullptr, BAND(b.f0), SETBAND(b.f0 = (uint16_t)whole(v)), nullptr },
             { "Gain", "dB", -24, 24, 0.5f, 1, EVEN, nullptr, BAND(DB_Q8_TO_FLOAT(b.gain)), SETBAND(b.gain = q8(v)),
-              [](DspPipeline& pl, Place at) -> bool { return hasGain(MenuParams::band(pl, at).type); } },
+              [](DspPipeline& pl, Place at) -> bool { return eqHasGain(MenuParams::band(pl, at).type); } },
             { "Q", "", 0.1f, 20, 0.01f, 2, FINE, nullptr, BAND(Q_Q610_TO_FLOAT(b.Q)), SETBAND(b.Q = (int16_t)lroundf(v * 1024.0f)),
               [](DspPipeline& pl, Place at) -> bool { return hasQ(MenuParams::band(pl, at).type); } },
+            { "Slope", "dB/oct", 12, 48, 12, 0, EVEN, nullptr, BAND(12 * (b.slope + 1)), SETBAND(b.slope = (uint8_t)(whole(v) / 12 - 1)),
+              [](DspPipeline& pl, Place at) -> bool { return eqHasSlope(MenuParams::band(pl, at).type) && eqOf(pl, at).hasRoom(at.item - 1, 1); } },
+            { "Ripple", "dB", EQ_RIPPLE_MIN, EQ_RIPPLE_MAX, 0.1f, 1, EVEN, nullptr, BAND(Q_Q610_TO_FLOAT(b.Q)), SETBAND(b.Q = (int16_t)lroundf(v * 1024.0f)),
+              [](DspPipeline& pl, Place at) -> bool { return eqIsChebyshev(MenuParams::band(pl, at).type); } },
         };
         return LIST(P);
     }
@@ -565,7 +575,7 @@ bool MenuParams::row(DspPipeline& pl, Place at, char* name, size_t nameSize, cha
     if (at.item && kind != BLOCK_COMPANDER && kind != BLOCK_DRC && kind != GRAPH_KIND_MIXER) {
         const EQFilterParams& p = band(pl, at);
         snprintf(name, nameSize, "%d  %s", at.item, bandType(p.type));
-        if (hasGain(p.type)) { menuNumber(DB_Q8_TO_FLOAT(p.gain), 1, true, a, sizeof(a)); snprintf(value, valueSize, "%u Hz  %s dB", (unsigned)p.f0, a); }
+        if (eqHasGain(p.type)) { menuNumber(DB_Q8_TO_FLOAT(p.gain), 1, true, a, sizeof(a)); snprintf(value, valueSize, "%u Hz  %s dB", (unsigned)p.f0, a); }
         else                 snprintf(value, valueSize, "%u Hz", (unsigned)p.f0);
         return p.enabled;
     }

@@ -2,7 +2,7 @@
  * @file block-settings.js
  * @brief The settings of a block as one object, and the frames that bring a device from its settings to others. No DOM.
  *
- *   eq1:  { enable, pregain, b1: { enabled, type, freq, gain, q }, ... b10 }        lreq: { enable, left: { pregain, b1... }, right }
+ *   eq1:  { enable, pregain, b1: { enabled, type, freq, gain, q, slope, ripple }, ... b10 }        lreq: { enable, left: { pregain, b1... }, right }
  *   comp: { enable, threshold, ..., k1: { gain, width }, k2: { enabled, level, gain, width }, k3 to k5 }                drc:  { enable, mode, ..., full: { ... }, band1, band2, band3 }
  *   xover1: { enable, ways, link, f1, type1, ..., low: { gain, invert }, mid, high }
  *   isf1: { enable, rms, slew, lookahead, p1: { threshold, pregain, b1... }, ... }  as many presets as are used
@@ -19,13 +19,13 @@ import {
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
+import { eqTypes } from './eq-types.js';
 import { cliTables } from './cli-core.js';
 
 export const blockSettings = (() => {
-const { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS, FILTER_PARAM, NUM_BANDS, NUM_PRESETS } = cliTables;
+const { GROUPS, TYPE_GROUPS, EQ_BAND_PARAMS, FLAT_BAND_PARAMS, EQ_PREGAIN, DYNEQ_PARAMS, DRC_PARAMS, DRC_BAND_PARAMS, ISF_PARAMS, ISF_PRESET_PARAMS, FILTER_PARAM, NUM_BANDS, NUM_PRESETS } = cliTables;
 const { emptyBand, emptyEq } = blockModel;
 const TYPE = graphCore.TYPE;
-const LOW_PASS = ['lp', 'lp1'].map(t => EQ_BAND_PARAMS.type.names.indexOf(t));
 const UNUSED_PRESET = { threshold: -30, pregain: 0, bands: [] };        // of an ISF, as the firmware creates it; it is not reported
 
 const each = (name, count, what) => Object.fromEntries(Array.from({ length: count }, (_, i) => [name + (i + 1), what(i)]));
@@ -33,15 +33,15 @@ const isPreset = (key) => /^p\d+$/.test(key);
 
 // ─── What there is ───────────────────────────────────────────────────────────
 
-const eqTree = (bands = NUM_BANDS) => ({ pregain: EQ_PREGAIN, ...each('b', bands, () => EQ_BAND_PARAMS) });
+const eqTree = (bands = NUM_BANDS, band = EQ_BAND_PARAMS) => ({ pregain: EQ_PREGAIN, ...each('b', bands, () => band) });
 const TREES = {
     flat:  (g) => g.params,
     eq:    (g) => eqTree(g.bands),
     lr:    () => ({ left: eqTree(), right: eqTree() }),
-    dyneq: () => ({ ...DYNEQ_PARAMS, low: eqTree(), high: eqTree() }),
+    dyneq: () => ({ ...DYNEQ_PARAMS, low: eqTree(NUM_BANDS, FLAT_BAND_PARAMS), high: eqTree(NUM_BANDS, FLAT_BAND_PARAMS) }),
     drc:   () => ({ ...DRC_PARAMS, full: DRC_BAND_PARAMS, ...each('band', 3, () => DRC_BAND_PARAMS) }),
     isf:   () => ({ rms: ISF_PARAMS.rms, slew: ISF_PARAMS.slew, lookahead: ISF_PARAMS.lookahead,
-                    ...each('p', NUM_PRESETS, () => ({ ...ISF_PRESET_PARAMS, ...each('b', NUM_BANDS, () => EQ_BAND_PARAMS) })) })
+                    ...each('p', NUM_PRESETS, () => ({ ...ISF_PRESET_PARAMS, ...each('b', NUM_BANDS, () => FLAT_BAND_PARAMS) })) })
 };
 
 const groupOf = (n) => graphCore.isAdded(n.id) ? TYPE_GROUPS[n.kind] : Object.values(GROUPS).find(g => g.mod === n.id);
@@ -139,7 +139,7 @@ function hasLowPass(settings, out = 0) {
     if (settings?.ways !== undefined) return settings.enable !== 0 && graphCore.OUTS[out] !== 'high';
     if (settings?.slope !== undefined) return settings.enable !== 0 && settings.type === 0;
     const sides = settings?.left ? [settings.left, settings.right ?? {}] : [settings ?? {}];
-    return settings?.enable !== 0 && sides.every(e => Object.values(e).some(b => b.enabled && LOW_PASS.includes(b.type)));
+    return settings?.enable !== 0 && sides.every(e => Object.values(e).some(b => b.enabled && eqTypes.isLowPass(b.type)));
 }
 
 /** Do they change the phase of what goes through? An Exciter only adds to a signal that it leaves as it is,
@@ -163,7 +163,7 @@ function items(n, s, override) {
             else if (values?.[k] !== undefined) put(at + k, values[k], buildSetParam(id, base + spec.id, wire(spec, values[k])));
         }
     };
-    const onWire = (b) => [b.enabled, b.type, b.freq, Math.round(b.gain * 256), Math.round(b.q * 1024)];
+    const onWire = (b) => [b.enabled, eqTypes.byteOf(b), b.freq, Math.round(b.gain * 256), Math.round(eqTypes.qOf(b) * 1024)];
     const eq = (at, e, build) => {
         for (let i = 0; i < NUM_BANDS && e?.[`b${i + 1}`]; i++) {
             const b = onWire(e[`b${i + 1}`]), frame = build(i, wire(EQ_PREGAIN, e.pregain ?? 0), ...b);

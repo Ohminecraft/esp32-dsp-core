@@ -8,6 +8,7 @@
 #include "effects/dsp_blocks.h"
 #include "control/display/menu_curve.h"
 #include "control/display/menu_params.h"
+#include "control/display/menu.h"
 
 uint32_t g_ms = 1000;
 static int fails = 0;
@@ -58,12 +59,13 @@ static void modes(int k) {
         if (m->getBlockType() == BLOCK_DRC)       { ((DRC*)m)->setMode((DRCMode)(k % 3)); ((DRC*)m)->setCrossoverType(k < 3 ? DRC_CF_QCTRL_2 : DRC_CF_LR4); }
         if (m->getBlockType() == BLOCK_COMPANDER) ((Compander*)m)->setRms(k & 1);
         if (m->getBlockType() == BLOCK_ISF)       ((IndexSelectableFilter*)m)->setNumPresets(1 + k);
+        if (m->getBlockType() == BLOCK_EQ)        { EQFilterParams b = {}; b.type = (uint8_t)(EQ_FILTER_TYPE_LOW_PASS_BUTTERWORTH + k); b.f0 = 1000; b.Q = FLOAT_TO_Q_Q610(1); ((ParametricEQ*)m)->setBand(0, b); }
     }
 }
 
 static void values() {
     std::string bad, stuck, words;
-    size_t seen = 0;
+    size_t seen = 0, slopes = 0;
     int most = 0;
     for (int k = 0; k < 6; k++) {
         modes(k);
@@ -80,6 +82,8 @@ static void values() {
                     const MenuParam& p = *e[i].param;
                     const std::string name = where(at, p.name);
                     seen++;
+                    if (strlen(p.unit) >= sizeof(MenuRow::unit)) words += " " + name + ": " + p.unit;
+                    if (!strcmp(p.name, "Slope")) slopes++;
                     auto roundTrip = [&](float v) {
                         p.set(*pl, at, v);
                         const float got = p.get(*pl, at);
@@ -112,7 +116,7 @@ static void values() {
     check(seen > 1500, "goes through the values of all blocks", std::to_string(seen));
     check(bad.empty(), "every value can be set from end to end and reads back", bad);
     check(stuck.empty(), "the knob gets from end to end and back in the same steps", stuck);
-    check(words.empty(), "every value can be printed", words);
+    check(words.empty() && slopes >= 6, "every value can be printed, with its whole unit", words + " " + std::to_string(slopes));
     check(most <= 2001, "no value needs more than 2000 steps", std::to_string(most));
 
     MenuParam p = { "", "Hz", 20, 20000, 1, 0, MenuParam::FINE, nullptr, nullptr, nullptr, nullptr };

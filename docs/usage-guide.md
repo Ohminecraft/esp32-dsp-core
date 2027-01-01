@@ -119,13 +119,15 @@ The numbers beside the zoom buttons are the load of the two cores. The load of a
 |---|---|
 | add a band | double-click an empty place in the graph, or **Add band** |
 | set frequency and gain | drag the point |
-| set Q | turn the mouse wheel over the selected point |
+| set Q, or the ripple of a Chebyshev | turn the mouse wheel over the selected point |
 | set the gain to 0 dB | double-click the point |
-| type exact values, change the type | use the row of the band |
+| type exact values, change the filter or its slope | use the row of the band |
 | see more or less gain | choose the range above the dB scale, ±3 to ±48 dB |
 | make panel or graph larger | drag the bar at the edge |
 
 The range only changes the view. A band can have up to ±24 dB in every range, and one outside the visible range is drawn as an arrow at the edge. The range and the sizes are remembered by the browser or app, not by the device.
+
+A row only shows what its filter has: gain and Q, a slope, or a ripple. The point of a filter without a gain stays at 0 dB and can only be moved sideways. [Parameters](./parameter-tuning.md#eq) lists the filters.
 
 An EQ has 10 bands. The ISF block has one EQ for each of its presets and moves between them with the level of the music.
 
@@ -228,6 +230,7 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `get comp`, `get eq1.b3` | show values |
 | `set comp.threshold -20` | set one value |
 | `set eq1.b1 type=hp freq=40 q=0.7 on` | set several values |
+| `set eq1.b2 type=lp_bw slope=24 freq=90` | a Butterworth low pass with 24 dB per octave in one band |
 | `enable drc`, `disable drc` | switch an effect |
 | `save 1`, `load 1` | presets |
 | `graph` | show the drawing and the load of its blocks |
@@ -396,12 +399,13 @@ The module does not say by itself that a device came or went, so the ESP32 asks 
 | change a value | click, turn, click. Turned fast it goes further | tap the line, then − and +, or hold them |
 | back | hold | tap the title |
 
-- First page: the curve is the tone, as high as the volume is. The filled part follows the music. Where the curve is red, volume and tone together go above 0 dB.
+- First page: the volume goes from 0 ("Silent") to 32 (0 dB), one is 2 dB. With another `sys.step_volume` it can stand between two numbers. Bass, mid and treble are in dB.
+- The curve is the tone, as high as the volume is. The filled part below it is the music from 20 Hz on the left to 20 kHz on the right, as it comes in, with the tone added. Its loudest part is just below the curve, also with a quiet source: the page needs a few seconds to get used to one. **Settings > Spectrum** switches over to a single level for all of it. Where the curve is red, volume and tone together go above 0 dB.
 - The curve, the box around the chosen line and the list glide to their new place. The sound and the numbers change at once, and you can turn on without waiting.
 - **Effects** lists every block that runs, added ones and mixers too, in the order of the drawing and with their names. What only the sub needs is violet. Compressors and limiters show their curve, the level that comes in and how much they reduce it.
 - Hidden parameters and the drawing itself can only be changed in the app.
 - **Presets** loads one, or stores the settings with **Save**. Volume and tone are not part of a preset.
-- **Settings**: brightness, WiFi, battery and what the device says about itself. The WiFi page has a QR code: for the access point of the device it connects a phone, in your own network it opens the control app.
+- **Settings**: brightness, spectrum, WiFi, battery and what the device says about itself. The WiFi page has a QR code: for the access point of the device it connects a phone, in your own network it opens the control app.
 - A resistive touch panel (XPT2046) has to be set up once: the first touch opens a page with four crosses. **Settings > Touch panel** opens it again, the encoder or 20 s without a finger closes it.
 - The steps of the encoder and the ranges of the tone are in the System tab under **Tone controls**.
 
@@ -581,13 +585,15 @@ Nút **Compare** phía trên hình vẽ giữ hai bộ thiết lập cạnh nhau
 |---|---|
 | thêm band | bấm đúp vào chỗ trống trên đồ thị, hoặc **Add band** |
 | chỉnh tần số và gain | kéo điểm của band |
-| chỉnh Q | lăn chuột trên điểm đang chọn |
+| chỉnh Q, hoặc ripple của Chebyshev | lăn chuột trên điểm đang chọn |
 | đưa gain về 0 dB | bấm đúp vào điểm |
-| nhập số chính xác, đổi loại filter | dùng hàng của band đó |
+| nhập số chính xác, đổi loại filter hoặc độ dốc | dùng hàng của band đó |
 | xem dải gain rộng hơn hoặc hẹp hơn | chọn mức phía trên thang dB, từ ±3 đến ±48 dB |
 | làm bảng hoặc đồ thị lớn hơn | kéo thanh ở mép |
 
 Mức này chỉ đổi cách hiển thị. Ở mức nào band cũng chỉnh được tối đa ±24 dB, band nằm ngoài phạm vi đang xem được vẽ thành mũi tên ở mép. Mức gain và các kích thước do trình duyệt hoặc app nhớ, không lưu trong thiết bị.
+
+Mỗi hàng chỉ hiện những gì filter của nó có: gain và Q, độ dốc, hoặc ripple. Điểm của filter không có gain nằm yên ở 0 dB và chỉ kéo ngang được. Các loại filter được giải thích trong [Tham số](./parameter-tuning.md#eq-1).
 
 Một EQ có 10 band. Khối ISF có một EQ cho mỗi preset của nó và chuyển giữa các preset theo độ lớn của nhạc.
 
@@ -690,6 +696,7 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 - `graph add mix before drc` rồi `graph connect comp mix1` để trộn thêm tín hiệu sau Compander, `set mix1.in2 gain=-3` chỉnh ngõ vào thứ hai, `graph add comp before mix1.in2` đặt thêm khối vào nhánh đó.
 - `graph add mix before menu_gain`, `graph add aux` rồi `graph connect aux mix1` để trộn [ngõ vào thứ hai](#khoi-aux-in) với ngõ thứ nhất, `set sys.source aux` để chỉ nghe ngõ thứ hai.
 - `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.
+- `set eq1.b2 type=lp_bw slope=24 freq=90` đặt band 2 thành low pass Butterworth 24 dB mỗi octave.
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng. Với hằng số của thuật toán, CLI cảnh báo trước rồi chờ bạn gõ `yes`.
 - `test sine freq=1000` phát [tín hiệu test](#tin-hieu-test) thay cho nhạc, `test stop` để dừng.
@@ -840,12 +847,13 @@ Module không tự báo khi có thiết bị kết nối hay ngắt, nên ESP32 
 | đổi một giá trị | nhấn, vặn, nhấn. Vặn nhanh thì nhảy xa hơn | chạm vào dòng, rồi chạm hoặc giữ − và + |
 | quay lại | giữ | chạm vào tiêu đề |
 
-- Trang đầu: đường cong là bass, mid, treble, cao thấp theo âm lượng. Phần tô màu chạy theo nhạc. Đoạn màu đỏ là chỗ âm lượng cộng với tone vượt 0 dB.
+- Trang đầu: âm lượng đi từ 0 ("Silent") đến 32 (0 dB), mỗi đơn vị là 2 dB. Nếu đổi `sys.step_volume` thì số có thể lẻ. Bass, mid, treble vẫn tính bằng dB.
+- Đường cong là bass, mid, treble, cao thấp theo âm lượng. Phần tô màu bên dưới là nhạc đang vào, từ 20 Hz bên trái đến 20 kHz bên phải, có cộng tone. Chỗ to nhất luôn nằm sát dưới đường cong, kể cả khi nguồn nhỏ: màn hình cần vài giây để quen với mức mới. Tắt **Settings > Spectrum** thì chỉ còn một mức chung cho cả dải. Đoạn màu đỏ là chỗ âm lượng cộng với tone vượt 0 dB.
 - Đường cong, khung quanh dòng đang chọn và danh sách trượt đến chỗ mới. Âm thanh và con số thì đổi ngay, và cứ vặn tiếp mà không cần chờ.
 - **Effects** gồm mọi khối đang chạy, cả khối bạn thêm và mixer, theo thứ tự trong hình vẽ và đúng tên bạn đặt. Khối chỉ dùng cho sub có màu tím. Trang của compressor và limiter có đường cong, mức đang vào và mức đang giảm.
 - Thông số ẩn và hình vẽ chỉ sửa được trong app.
 - **Presets** nạp preset, hoặc lưu bằng **Save**. Âm lượng và tone không nằm trong preset.
-- **Settings**: độ sáng, WiFi, pin và thông tin của thiết bị. Trang WiFi có mã QR: khi thiết bị tự phát WiFi thì quét để kết nối, khi thiết bị ở trong mạng nhà bạn thì quét để mở app.
+- **Settings**: độ sáng, spectrum, WiFi, pin và thông tin của thiết bị. Trang WiFi có mã QR: khi thiết bị tự phát WiFi thì quét để kết nối, khi thiết bị ở trong mạng nhà bạn thì quét để mở app.
 - Cảm ứng điện trở (XPT2046) phải hiệu chỉnh một lần: lần chạm đầu tiên mở trang có bốn dấu cộng. **Settings > Touch panel** mở lại trang đó, nhấn núm xoay hoặc 20 giây không chạm thì nó đóng.
 - Bậc của núm xoay và giới hạn của tone chỉnh trong tab System, mục **Tone controls**.
 

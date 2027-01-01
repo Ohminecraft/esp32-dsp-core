@@ -27,7 +27,7 @@ struct BatteryConfig;
 
 enum class Symbol : uint8_t {
     NONE, BLUETOOTH, BLUETOOTH_ON, BLUETOOTH_OFF, AUX, PRESETS, EFFECTS, PLAY, SETTINGS, SAVE, LIGHT, WIFI, BATTERY, DEVICE,
-    QUIETER, LOUDER, DISCONNECT, ADD, REMOVE, RESET, GAIN, BASS, EXCITER, LOUDNESS, DELAY, MIXER, TOUCH
+    QUIETER, LOUDER, DISCONNECT, ADD, REMOVE, RESET, GAIN, BASS, EXCITER, LOUDNESS, DELAY, MIXER, TOUCH, LEVELER, WIDTH, SPECTRUM
 };
 
 /** A line of a page, or one of its tiles. */
@@ -44,7 +44,7 @@ struct MenuRow {
     bool    thumb;
     bool    scale;                                          // `at` and `zero` say where the value is between its ends, 0..200
     uint8_t at, zero;
-    char    name[MenuParams::MAX_NAME], value[32], unit[6];
+    char    name[MenuParams::MAX_NAME], value[32], unit[8];
     int8_t  curve[THUMB];                                   // dB * 2, thumb only
 };
 
@@ -70,6 +70,8 @@ struct MenuHome {
     uint16_t hz[3];
     int16_t curve[MenuCurve::POINTS];                       // of the tone, 1/64 dB
     int16_t level;                                          // of the music, 1/64 dB
+    bool    spectrum;                                       // the music is shown over the frequency:
+    int16_t music[MenuCurve::POINTS], loudest;              // 1/64 dB. loudest: of the last seconds, what the page is made for
     uint8_t source;                                         // 0 Bluetooth, 1 AUX, 2 both
     Symbol  sourceSymbol;
     uint32_t rate;                                          // Hz, 0: no clock
@@ -193,8 +195,9 @@ private:
     uint32_t _order = 0;                                    // getChainOrderVersion() of the list
     float    _level = -96.0f;
 
-    bool     _storeMenu = false, _storeLight = false, _storeBattery = false;
+    bool     _storeMenu = false, _storeLight = false, _storeBattery = false;      // _storeLight: the page Settings
     uint32_t _storeMs = 0;
+    bool     _spectrum = true;
     uint8_t  _light = 255, _stored = 0;                     // _stored: presets that somebody saved, bit by slot
     uint32_t _cells = 0, _mah = 0, _shunt = 0;              // battery settings as they are edited
     enum : uint8_t { TELL_BLOCK = 1, TELL_ALL = 2, TELL_SYSTEM = 4 };

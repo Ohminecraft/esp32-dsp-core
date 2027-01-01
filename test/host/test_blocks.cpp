@@ -25,6 +25,7 @@ static EQFilterParams band(int type, int f0, float q, float db) {
     p.enabled = 1; p.type = type; p.f0 = f0; p.Q = FLOAT_TO_Q_Q610(q); p.gain = FLOAT_TO_DB_Q8(db);
     return p;
 }
+static EQFilterParams steep(int type, int f0, int slope, float ripple = 0.7071f) { EQFilterParams p = band(type, f0, ripple, 0); p.slope = (uint8_t)slope; return p; }
 static void isfPreset(IndexSelectableFilter& f, int i, float threshold, float pregain) {
     ISFPreset p;
     p.thresholdDb = (int16_t)(threshold * 256);
@@ -45,7 +46,9 @@ static std::vector<Edit> edits(uint8_t type) {
     switch (type) {
         case BLOCK_VOLUME: e = { EDIT(VolumeControl, b.setGainDb(-1000)), EDIT(VolumeControl, b.setMute(true)), EDIT(VolumeControl, b.setMono(true)), EDIT(VolumeControl, b.setInvert(true)) }; break;
         case BLOCK_EQ: e = { EDIT(ParametricEQ, b.setPregain(-700)), EDIT(ParametricEQ, b.setBand(0, band(EQ_FILTER_TYPE_LOW_SHELF, 90, 0.8f, 5))),
-                             EDIT(ParametricEQ, b.setBand(9, band(EQ_FILTER_TYPE_HIGH_PASS, 20, 0.7f, 0))), EDIT(ParametricEQ, b.setBand(4, band(EQ_FILTER_TYPE_PEAKING, 1000, 0.7071f, 0))) }; break;
+                             EDIT(ParametricEQ, b.setBand(9, band(EQ_FILTER_TYPE_HIGH_PASS, 20, 0.7f, 0))), EDIT(ParametricEQ, b.setBand(4, band(EQ_FILTER_TYPE_PEAKING, 1000, 0.7071f, 0))),
+                             EDIT(ParametricEQ, b.setBand(1, steep(EQ_FILTER_TYPE_LOW_PASS_BUTTERWORTH, 9000, 3))), EDIT(ParametricEQ, b.setBand(2, steep(EQ_FILTER_TYPE_HIGH_PASS_CHEBYSHEV, 60, 1, 1.5f))),
+                             EDIT(ParametricEQ, b.setBand(3, steep(EQ_FILTER_TYPE_ALL_PASS, 90, 0))) }; break;
         case BLOCK_COMPANDER: e = { EDIT(Compander, b.setThreshold(-31.5f)), EDIT(Compander, b.setRatioBelow(80)), EDIT(Compander, b.setRatioAbove(733)), EDIT(Compander, b.setAttackTime(3)),
                                     EDIT(Compander, b.setReleaseTime(77)), EDIT(Compander, b.setPregain(5000)), EDIT(Compander, b.setLookahead(2.35f)), EDIT(Compander, b.setAttackTime(0.25f)),
                                     EDIT(Compander, b.setReleaseTime(33.5f)), EDIT(Compander, b.setRms(true)), EDIT(Compander, b.setAverageTime(12.5f)), EDIT(Compander, b.setGainAttack(0.5f)),
@@ -68,11 +71,13 @@ static std::vector<Edit> edits(uint8_t type) {
         case BLOCK_LIMITER: e = { EDIT(Limiter, b.setCeiling(-7.5f)), EDIT(Limiter, b.setRelease(33.5f)), EDIT(Limiter, b.setLookahead(0.75f)), EDIT(Limiter, b.setBatteryCut(4.5f)) }; break;
         case BLOCK_DYNAMIC_EQ: e = { EDIT(DynamicEQ, b.setLowEnergyThreshold(-4500)), EDIT(DynamicEQ, b.setNormalEnergyThreshold(-2500)), EDIT(DynamicEQ, b.setHighEnergyThreshold(-900)), EDIT(DynamicEQ, b.setAttackTime(21)),
                                      EDIT(DynamicEQ, b.setReleaseTime(310)), EDIT(DynamicEQ, b.setLookahead(1.25f)), EDIT(DynamicEQ, b.getEqLow().setPregain(300)), EDIT(DynamicEQ, b.getEqHigh().setPregain(-300)),
-                                     EDIT(DynamicEQ, b.getEqLow().setBand(2, band(EQ_FILTER_TYPE_PEAKING, 500, 1, 6))), EDIT(DynamicEQ, b.getEqHigh().setBand(9, band(EQ_FILTER_TYPE_HIGH_SHELF, 5000, 0.7f, -6))) }; break;
+                                     EDIT(DynamicEQ, b.getEqLow().setBand(2, band(EQ_FILTER_TYPE_PEAKING, 500, 1, 6))), EDIT(DynamicEQ, b.getEqHigh().setBand(9, band(EQ_FILTER_TYPE_HIGH_SHELF, 5000, 0.7f, -6))),
+                                     EDIT(DynamicEQ, b.getEqHigh().setBand(3, steep(EQ_FILTER_TYPE_LOW_PASS_BESSEL, 7000, 0))) }; break;
         case BLOCK_ISF: e = { EDIT(IndexSelectableFilter, b.setRmsWindowMs(120)), EDIT(IndexSelectableFilter, b.setSlewMs(90)), EDIT(IndexSelectableFilter, b.setLookahead(3.15f)), EDIT(IndexSelectableFilter, isfPreset(b, 0, -90, 1)),
                               EDIT(IndexSelectableFilter, isfPreset(b, 3, -40, 0)), EDIT(IndexSelectableFilter, isfPreset(b, 9, -20, -2)) }; break;
         case BLOCK_LEFTRIGHT_EQ: e = { EDIT(LeftRightEQ, b.getEqLeft().setPregain(200)), EDIT(LeftRightEQ, b.getEqRight().setPregain(-200)), EDIT(LeftRightEQ, b.setEqLeft(0, band(EQ_FILTER_TYPE_PEAKING, 700, 2, 3))),
-                                       EDIT(LeftRightEQ, b.setEqRight(9, band(EQ_FILTER_TYPE_PEAKING, 2700, 2, -3))) }; break;
+                                       EDIT(LeftRightEQ, b.setEqRight(9, band(EQ_FILTER_TYPE_PEAKING, 2700, 2, -3))), EDIT(LeftRightEQ, b.setEqLeft(5, steep(EQ_FILTER_TYPE_HIGH_PASS_BESSEL, 70, 2))),
+                                       EDIT(LeftRightEQ, b.setEqRight(5, steep(EQ_FILTER_TYPE_LOW_PASS_CHEBYSHEV, 8000, 3, 0.25f))) }; break;
         case BLOCK_DRC:
             e = { EDIT(DRC, b.setMode(DRC_MODE_2BAND)), EDIT(DRC, b.setMode(DRC_MODE_3BAND)), EDIT(DRC, b.setCrossoverType(DRC_CF_LR4)), EDIT(DRC, b.setCrossoverFreq(0, 200)), EDIT(DRC, b.setCrossoverFreq(1, 3000)),
                   EDIT(DRC, b.setCrossoverQ(0, 600)), EDIT(DRC, b.setCrossoverQ(1, 900)), EDIT(DRC, b.setThreshold(0, -22.5f)) };

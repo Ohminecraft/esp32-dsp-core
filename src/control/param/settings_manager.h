@@ -17,7 +17,10 @@ struct AppSettings {
     
     // WiFi configuration
     bool wifiEnabled;
-    
+
+    // Home page of the display: the music as one level, not over the frequency. In older records this byte is 0
+    uint8_t levelOnly;
+
     // Validation marker
     uint32_t magic;  // 0xDEADBEEF when valid
 };
@@ -38,10 +41,12 @@ public:
     // Convenience getters
     uint8_t  getBrightness();
     bool     getWifiEnabled();
+    bool     getSpectrum();
     
     // Convenience setters (auto-saves to NVS)
     void setBrightness(uint8_t value);
     void setWifiEnabled(bool enabled);
+    void setSpectrum(bool on);
 
 private:
     AppSettings _current;

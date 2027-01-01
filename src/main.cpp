@@ -40,6 +40,7 @@
 #include "control/wifi/web_server.h"
 #include "control/wifi/wifi_switch.h"
 #include "control/display/display.h"
+#include "control/display/spectrum.h"
 #include "control/display/battery_monitor.h"
 #include "utils/status_led.h"
 #include "utils/audio_cmd_queue.h"
@@ -255,6 +256,9 @@ static void IRAM_ATTR prepareInputs(float* in, float* aux, size_t frames) {
 #endif
     g_test.input(in, aux, frames, g_currentSampleRate);
     g_compare.input(in, aux, frames, g_pipeline.scratchpad, g_pipeline.getMMParamGain().gain());
+#ifdef HAS_DISPLAY
+    g_spectrum.feed(in, aux, frames, g_currentSampleRate);
+#endif
 }
 
 /** Before the output: the comparison of two settings, then a test signal and the sounds of the device, behind all effects. main and sub are the blocks to play, sub may be nullptr. */
@@ -694,7 +698,9 @@ void controlTask(void* param) {
                 #endif
                 logStacks();
                 #ifdef HAS_DISPLAY
-                LOG_INFO("PERF", "Display: longest pass %lu us, stack never used %lu", (unsigned long)g_display.takeMaxUs(), (unsigned long)g_display.stackFree());
+                const Display::Pace p = g_display.takePace();
+                LOG_INFO("PERF", "Display: %lu pictures/s, %lu us each (menu and music %lu, sending %lu), longest pass %lu us, stack never used %lu", (unsigned long)p.perSecond, (unsigned long)p.us,
+                         (unsigned long)p.menuUs, (unsigned long)p.sendUs, (unsigned long)p.maxUs, (unsigned long)g_display.stackFree());
                 #endif
                 #if DSP_DUAL_CORE
                 if (g_split.active() && g_system.dualCore() && !g_isclockabsent) {

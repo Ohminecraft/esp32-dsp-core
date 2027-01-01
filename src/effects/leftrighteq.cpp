@@ -63,6 +63,14 @@ void IRAM_ATTR LeftRightEQ::process(float* __restrict samples, size_t numSamples
             } else if (r) {
                 _eqRight._filters[b].processPlanarChannel(bufR, numSamples, 1);
             }
+            // The further sections of steep bands
+            const uint8_t steep = _eqLeft._params[b].slope;
+            if (l && r && steep == _eqRight._params[b].slope && !_eqLeft.fades(b) && !_eqRight.fades(b)) {
+                for (uint8_t i = 1; i <= steep; i++) Biquad::processPlanarPair(_eqLeft.section(b, i), bufL, _eqRight.section(b, i), bufR, numSamples);
+            } else {
+                if (l) _eqLeft.runMore(b, bufL, nullptr, numSamples, _scratchpad->buf1, nullptr);
+                if (r) _eqRight.runMore(b, nullptr, bufR, numSamples, nullptr, _scratchpad->buf2);
+            }
         }
 
         // Re-interleave
@@ -81,13 +89,13 @@ void IRAM_ATTR LeftRightEQ::process(float* __restrict samples, size_t numSamples
 
         for (uint8_t b = 0; b < MAX_EQ_BANDS; b++) {
             if (_eqLeft._params[b].enabled) {
-                for (size_t i = 0; i < numSamples; i++) {
-                    samples[i * _numChannels] = _eqLeft._filters[b].processSample(samples[i * 2], 0);
+                for (int k = 0; k <= _eqLeft._params[b].slope; k++) for (size_t i = 0; i < numSamples; i++) {
+                    samples[i * _numChannels] = _eqLeft.section(b, k).processSample(samples[i * 2], 0);
                 }
             }
             if (_eqRight._params[b].enabled) {
-                for (size_t i = 0; i < numSamples; i++) {
-                    samples[i * _numChannels + 1] = _eqRight._filters[b].processSample(samples[i * 2 + 1], 1);
+                for (int k = 0; k <= _eqRight._params[b].slope; k++) for (size_t i = 0; i < numSamples; i++) {
+                    samples[i * _numChannels + 1] = _eqRight.section(b, k).processSample(samples[i * 2 + 1], 1);
                 }
             }
         }

@@ -10,6 +10,7 @@
 #include <vector>
 #include "fake_nvs.h"
 #include "control/display/st7789.h"
+#include "control/display/tft_frame.h"
 #include "control/display/touch.h"
 #include "pin_config.h"
 #include "utils/crc16.h"
@@ -19,6 +20,9 @@ void logPrintf(Print*, const char*, ...) {}
 HardwareSerial Serial, Serial0, Serial2;
 static int fails = 0;
 static void check(bool ok, const char* name, const std::string& got = "") { printf("%s  tft: %s\n", ok ? "PASS" : "FAIL", name); if (!ok) { printf("      %s\n", got.c_str()); fails++; } }
+
+static uint32_t g_seed = 1;
+static int any(int n) { g_seed = g_seed * 1664525u + 1013904223u; return (int)((g_seed >> 12) % (uint32_t)n); }
 
 // ── The panel ───────────────────────────────────────────────────────────────
 struct Command { int cmd; std::vector<uint8_t> data; };
@@ -87,6 +91,36 @@ static void panel() {
     check(at(317, 238) == 0xF800 && at(319, 238) == 0x001F && at(319, 239) == 0x0001 && at(316, 238) == (uint16_t)(316 * 211 + 238 * 7), "a piece in the corner, nothing beside it");
 }
 
+/** What changes in the picture, whatever it is, is on the panel afterwards, and little else was sent. */
+static void frame() {
+    static St7789 tft; tft.begin(320 * 16 * 2);
+    static TftFrame f;
+    static uint16_t want[320 * 240], piece[320 * 8];
+    size_t sent = 0, pieces = 0, big = 0;
+    auto send = [&] { sent = pieces = 0; for (TftFrame::Rect r; f.next(r, piece, 320 * 8); pieces++) { const size_t n = (size_t)(r.x1 - r.x0 + 1) * (size_t)(r.y1 - r.y0 + 1); big += n > 320 * 8; sent += n; tft.send(r.x0, r.y0, r.x1, r.y1, piece); tft.wait(); } };
+    auto wrong = [&] { int n = 0; for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++) n += at(x, y) != want[y * 320 + x]; return n; };
+    check(f.begin() && f.there(), "picture: memory for it");
+    send();
+    check(sent == 320 * 240 && pieces == 30 && !wrong(), "picture: the first time all of it goes, whatever was there before", std::to_string(sent) + " " + std::to_string(wrong()));
+    send();
+    check(!pieces, "picture: and then nothing more");
+    auto draw = [&](int x0, int y0, int x1, int y1, int kind) {        // kind 0: one colour, 1: anything, 2: the same again
+        static uint16_t px[320 * 240]; uint16_t* p = px; const uint16_t c = (uint16_t)any(65536);
+        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) *p++ = want[y * 320 + x] = kind == 0 ? c : kind == 1 ? (uint16_t)any(65536) : want[y * 320 + x];
+        f.put(x0, y0, x1, y1, px);
+    };
+    draw(10, 10, 200, 100, 1); send(); draw(0, 0, 319, 239, 2); send();
+    check(!pieces, "picture: drawn again as it was: nothing goes");
+    draw(3, 7, 3, 7, 0); draw(317, 7, 317, 7, 0); draw(100, 230, 120, 239, 0); send();
+    check(!wrong() && pieces == 2 && sent == 315 + 21 * 10, "picture: only the lines and columns between what is different", std::to_string(pieces) + " " + std::to_string(sent));
+    int bad = 0;
+    for (int i = 0; i < 400; i++) {
+        for (int n = 1 + any(4); n--;) { const int x = any(320), y = any(240); draw(x, y, std::min(319, x + any(any(3) ? 40 : 320)), std::min(239, y + any(any(3) ? 20 : 240)), any(3)); }
+        send(); bad += wrong() != 0;
+    }
+    check(!bad && !big, "picture: several places at once, each time right, no piece larger than its buffer", std::to_string(bad) + " " + std::to_string(big));
+}
+
 // ── The resistive panel ─────────────────────────────────────────────────────
 static struct Sheets {
     enum { OPEN, LOW_, NOISE, CHIP } wire = OPEN;                   // what is at MISO
@@ -99,8 +133,6 @@ static struct Sheets {
 } g_sheet;
 static spi_device_interface_config_t g_dev;
 static int g_devices = 0, g_pullup = -1;
-static uint32_t g_seed = 1;
-static int any(int n) { g_seed = g_seed * 1664525u + 1013904223u; return (int)((g_seed >> 12) % (uint32_t)n); }
 
 static int g_weak[50];                                              // the weak resistors in the chip: 1 up, -1 down
 esp_err_t gpio_pullup_en(gpio_num_t pin) { g_pullup = pin; g_weak[pin] = 1; return ESP_OK; }
@@ -354,4 +386,4 @@ static void resistive() {
     check(!g_sheet.wrong, "only commands that the chip knows, in pieces that the DMA takes", std::to_string(g_sheet.wrong));
 }
 
-int main() { panel(); touch(); resistive(); return fails ? 1 : 0; }
+int main() { panel(); frame(); touch(); resistive(); return fails ? 1 : 0; }

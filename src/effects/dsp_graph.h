@@ -236,6 +236,7 @@ bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* 
 #define GRAPH_FLAG_STEREO_SUB 1
 #define GRAPH_FLAG_COURSES    2      // written, never read: tells the app that this firmware keeps them
 #define GRAPH_FLAG_OUTPUTS    4      // the same: it has the crossover with several outputs
+#define GRAPH_FLAG_EQ_TYPES   8      // the same: EQ bands from Butterworth to all-pass, with slopes (helper/eq_band.h)
 #define GRAPH_BLOB_BARE    (8 + 5 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)      // without names and courses
 #define GRAPH_BLOB_MAX     (GRAPH_BLOB_BARE + GRAPH_NAMES_MAX + GRAPH_COURSES_MAX)
 size_t graphPack(const DspGraph& g, uint8_t* out);                       // returns the size, at most GRAPH_BLOB_MAX

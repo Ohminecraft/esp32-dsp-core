@@ -52,8 +52,10 @@ private:
 
     void layout(const MenuView& v);
     void showHome(const MenuHome& h, const MenuHome& was);
+    void nameTones(const MenuHome& h);
     void homeCurve(const MenuHome& h, int16_t* y) const;
     int  downOf(const MenuHome& h) const;                   // from the curve to the level of the music, 1/16 px
+    void musicCurve(const MenuHome& h, int16_t* y) const;   // the music over the frequency, below the curve as it is on the screen
     bool stepCurve(float part);                             // each: whether it has not arrived yet
     bool stepBox(float part);
     bool stepScroll(float part);
@@ -71,7 +73,8 @@ private:
     bool      _touch = false, _shown = false;
     // what glides, as it is on the screen
     static constexpr int NO_BOX = -1, NO_SCROLL = -1;
-    int16_t   _y[MenuCurve::POINTS] = {};                   // the curve of the home page, 1/16 px
+    struct { char s[32]; int left, w; } _names[3] = {};     // below the handles of the curve
+    int16_t   _y[MenuCurve::POINTS] = {}, _music[MenuCurve::POINTS] = {};      // the curve of the home page and the music below it, 1/16 px
     int       _box = NO_BOX, _scroll = NO_SCROLL;           // _scroll: where the list is going
     bool      _moving = false;
     uint32_t  _tickMs = 0;

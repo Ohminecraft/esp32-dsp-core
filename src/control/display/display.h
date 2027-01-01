@@ -5,6 +5,8 @@
  *   menu.*          pages, focus, edits. Knows no pixels and no pins, so the host tests run all of it
  *   menu_params.*   names, ranges and steps of the parameters; menu_curve.*  curves of the effects
  *   ui.*, ui_draw.* what the menu shows, drawn with LVGL; passes touches on to the menu
+ *   spectrum.*      the music over the frequency, for the home page
+ *   tft_frame.*     the picture on the panel, so that only what is different is sent, and all of it at once
  *   st7789.*, touch.*, encoder.*   the hardware; touch_setup.*  the crosses of a resistive panel
  *
  * Everything runs on the display task (core 0). The menu changes effects only through the queue of the audio task.
@@ -48,7 +50,8 @@ public:
     /** Before the power goes: the backlight fades, returns when it is off. */
     void dark();
     uint32_t stackFree() const;                             // bytes that its task never used
-    uint32_t takeMaxUs() { const uint32_t us = _maxUs; _maxUs = 0; return us; }       // longest pass since the last call
+    struct Pace { uint32_t perSecond, us, menuUs, sendUs, maxUs; };
+    Pace takePace();                                        // since the last call: pictures, time for one, of it until it is known what to show (with the music) and for sending; longest pass
 
 private:
     static void task(void* self);
@@ -57,7 +60,8 @@ private:
     DisplayLinks  _links;
     void*         _task = nullptr;
     volatile bool _app = false, _off = false, _lit = false;
-    volatile uint32_t _maxUs = 0;
+    volatile uint32_t _maxUs = 0, _busyUs = 0, _menuUs = 0, _pictures = 0;
+    uint32_t _paceMs = 0;
 };
 #endif
 

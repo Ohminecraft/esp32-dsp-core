@@ -48,6 +48,9 @@ static uint16_t iconOf(Symbol s) {
         case Symbol::DELAY:         return ICON_DELAY;
         case Symbol::MIXER:         return ICON_MIXER;
         case Symbol::TOUCH:         return ICON_TOUCH;
+        case Symbol::LEVELER:       return ICON_LEVELER;
+        case Symbol::WIDTH:         return ICON_WIDTH;
+        case Symbol::SPECTRUM:      return ICON_SPECTRUM;
         default:                    return 0;
     }
 }
@@ -164,6 +167,7 @@ void Ui::show(const MenuView& v, uint32_t) {
     const bool page = !_shown || v.page != was.page || v.depth != was.depth || strcmp(v.title, was.title);
     const bool parts = page || v.rows != was.rows || v.tiles != was.tiles || v.pane.kind != was.pane.kind || strcmp(v.code, was.code);
     const bool focus = v.focus != was.focus || v.editing != was.editing || v.byKnob != was.byKnob;
+    if (home && (parts || memcmp(v.home.tone, was.home.tone, sizeof(was.home.tone)) || memcmp(v.home.hz, was.home.hz, sizeof(was.home.hz)))) nameTones(v.home);
     if (parts) {
         layout(v);
         lv_obj_invalidate(lv_screen_active());
@@ -186,7 +190,7 @@ void Ui::show(const MenuView& v, uint32_t) {
     }
     const bool note = strcmp(v.note, was.note);
     const bool held = _drag != DRAG_NONE && _drag != DRAG_MENU;
-    if (home && (parts || held || v.home.off)) homeCurve(v.home, _y);          // else tick() brings it there
+    if (home && (parts || held || v.home.off)) { homeCurve(v.home, _y); musicCurve(v.home, _music); }      // else tick() brings it there
     const int box = boxAt(v);
     if (!parts && box != _box && (box == NO_BOX || boxWas == NO_BOX || !v.byKnob || !was.byKnob)) {
         for (int b : { _box, box }) if (b != NO_BOX) invalidateLines(b / 16, b / 16 + lineHeight(v));
@@ -275,6 +279,7 @@ void Ui::scrollTo(int row) {
 static constexpr int   ZERO_Y = 118, BOTTOM_Y = 239, NUMBER_BASE = 92, CURVE_TOP = 101;       // 0 dB and MENU_VOLUME_MIN_DB
 static constexpr float PX_PER_DB = (float)(BOTTOM_Y - ZERO_Y) / -MENU_VOLUME_MIN_DB;
 static const char* const KNOBS[] = { "Volume", "Bass", "Mid", "Treble" };
+static constexpr float DB_PER_STEP = -MENU_VOLUME_MIN_DB / 32.0f;                              // the volume is shown from 0 to 32
 
 void Ui::homeCurve(const MenuHome& h, int16_t* y) const {
     const float sink = h.off * (140.0f * 16.0f / 200.0f);
@@ -282,6 +287,12 @@ void Ui::homeCurve(const MenuHome& h, int16_t* y) const {
     for (int i = 0; i < MenuCurve::POINTS; i++) y[i] = (int16_t)clampInt((int)(base - h.curve[i] * (PX_PER_DB * 16.0f / Q6)), CURVE_TOP * 16, 260 * 16);
 }
 int Ui::downOf(const MenuHome& h) const { return (int)(-h.level * (PX_PER_DB * 16.0f / Q6)); }
+/** What was loudest in the last seconds is at the curve and 52 dB less at the lower edge, however loud the source is and wherever the
+ *  curve is: at a low volume the music is small, but all of it is there. */
+void Ui::musicCurve(const MenuHome& h, int16_t* y) const {
+    static constexpr int RANGE = 52 * Q6, EDGE = (H + 1) * 16;
+    for (int i = 0; i < MenuCurve::POINTS; i++) y[i] = _y[i] >= EDGE ? _y[i] : (int16_t)(_y[i] + (EDGE - _y[i]) * clampInt(h.loudest - h.music[i], 0, RANGE) / RANGE);
+}
 
 static void lowHigh(const int16_t* y, int& lo, int& hi) { lo = hi = y[0]; for (int i = 1; i < MenuCurve::POINTS; i++) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; } }
 
@@ -292,7 +303,18 @@ void Ui::showHome(const MenuHome& h, const MenuHome& was) {
     int lo, hi;
     if (h.off || h.off != was.off || _drag != DRAG_NONE || h.active != was.active || memcmp(h.tone, was.tone, sizeof(h.tone)) || memcmp(h.hz, was.hz, sizeof(h.hz)) || strcmp(h.offText, was.offText)) {
         rows(CURVE_TOP - 10, H - 1);
-    } else if (h.level != was.level) {                      // only where the music went up or down
+    } else if (h.spectrum) {                                // only where the music went up or down
+        int16_t to[MenuCurve::POINTS];
+        musicCurve(h, to);
+        static constexpr int PART = 20;                     // points, 40 px: where the line is steep a part of its width is far fewer rows
+        for (int from = 0; from < MenuCurve::POINTS - 1; from += PART) {
+            lo = H * 16, hi = 0;
+            for (int i = from; i <= from + PART; i++) if (to[i] != _music[i]) { lo = LV_MIN3(lo, to[i], _music[i]); hi = LV_MAX3(hi, to[i], _music[i]); }
+            const lv_area_t a = { 2 * from, lo / 16 - 1, 2 * (from + PART) - 1, LV_MIN(hi / 16 + 1, H - 1) };
+            if (a.y1 <= a.y2) lv_obj_invalidate_area(_home, &a);
+        }
+        memcpy(_music, to, sizeof(to));
+    } else if (h.level != was.level) {
         const int a = downOf(h), b = downOf(was);
         lowHigh(_y, lo, hi);
         rows((lo + LV_MIN(a, b)) / 16, (hi + LV_MAX(a, b)) / 16 + 1);
@@ -308,7 +330,13 @@ bool Ui::stepCurve(float part) {
     lowHigh(_y, lo, hi);
     for (int i = 0; i < MenuCurve::POINTS; i++) _y[i] = (int16_t)onTheWay(_y[i], to[i], part, 8);
     lowHigh(_y, low, high);
-    int top = LV_MIN(lo, low) / 16 - 10, bottom = (LV_MAX(hi, high) + LV_MAX(0, downOf(_s->home))) / 16 + 10;          // with the handles
+    int top = LV_MIN(lo, low) / 16 - 10, bottom = (LV_MAX(hi, high) + (_s->home.spectrum ? 0 : LV_MAX(0, downOf(_s->home)))) / 16 + 10;          // with the handles
+    if (_s->home.spectrum) {
+        lowHigh(_music, lo, hi);
+        musicCurve(_s->home, _music);
+        lowHigh(_music, low, high);
+        bottom = LV_MAX3(bottom, hi / 16 + 1, high / 16 + 1);
+    }
     if (bottom > 200) { top = LV_MIN(top, 180); bottom = H - 1; }              // the names make room for the curve
     const lv_area_t a = { 0, LV_MAX(top, CURVE_TOP - 10), W - 1, bottom };
     lv_obj_invalidate_area(_home, &a);
@@ -324,11 +352,27 @@ static void drawBattery(const Ink& k, int right, int cy, int pct, bool charging)
     k.text(ui_font_small, s, right - 30, cy + 5, PAPER, Ink::RIGHT);
 }
 
+/** Each name below its handle, but none over another one or over the edge. Not while it is drawn: that happens in many pieces. */
+void Ui::nameTones(const MenuHome& h) {
+    int end = W - 10;
+    for (int i = 0; i < 3; i++) {
+        char n[16];
+        menuNumber(h.tone[i], fabsf(h.tone[i] - roundf(h.tone[i])) < 0.05f ? 0 : 1, true, n, sizeof(n));
+        snprintf(_names[i].s, sizeof(_names[i].s), "%s %s", KNOBS[i + 1], n);
+        _names[i].w = textWidth(ui_font_small, _names[i].s);
+        _names[i].left = LV_MAX(xOf(h.hz[i], W) - _names[i].w / 2, i ? _names[i - 1].left + _names[i - 1].w + 10 : 10);
+    }
+    for (int i = 3; i-- > 0; end = _names[i].left - 10) _names[i].left = LV_MIN(_names[i].left, end - _names[i].w);
+}
+
 void Ui::drawHome(const Ink& k) {
     const MenuHome& h = _s->home;
     const lv_area_t& clip = k.layer->_clip_area;
     if (clip.y2 >= CURVE_TOP - 1) {
-        k.level(0, 0, H, _y, MenuCurve::POINTS, 2, downOf(h), SIGNAL, 90);
+        int top, low;
+        lowHigh(_y, top, low);
+        if (h.spectrum) k.level(0, 0, H, _music, MenuCurve::POINTS, 2, 0, SIGNAL, 50, 190, top / 16);
+        else            k.level(0, 0, H, _y, MenuCurve::POINTS, 2, downOf(h), SIGNAL, 90, 90, 0);
         k.curve(0, 0, H, { _y, MenuCurve::POINTS, 2, SIGNAL, 44, 40 });
         k.curve(0, 0, ZERO_Y - 1, { _y, MenuCurve::POINTS, 2, ALARM, 0, 40 });         // more than full scale is wanted there
     }
@@ -350,30 +394,21 @@ void Ui::drawHome(const Ink& k) {
             k.text(ui_font_title, "Silent", 68, 73, PAPER);
         } else {
             char s[16];
-            menuNumber(tone ? h.tone[h.active - 1] : h.volume, 1, tone, s, sizeof(s));
+            const float n = tone ? h.tone[h.active - 1] : (h.volume - MENU_VOLUME_MIN_DB) / DB_PER_STEP;
+            menuNumber(n, tone || fabsf(n - roundf(n)) >= 0.05f ? 1 : 0, tone, s, sizeof(s));
             const int x = 14 + k.text(ui_font_big, s, 14, NUMBER_BASE, tone ? KNOB : PAPER) + 10;
             k.text(ui_font_text, KNOBS[h.active], x, 52, dim);
-            k.text(ui_font_title, "dB", x, NUMBER_BASE, dim);
+            k.text(ui_font_title, tone ? "dB" : "/ 32", x, NUMBER_BASE, dim);
         }
         if (_touch) k.icon(ICON_MENU, 306, 60, PAPER, Ink::RIGHT);
     }
     if (clip.y2 < CURVE_TOP - 10) return;
-    // Each name below its handle, but none over another one or over the edge
-    char s[3][32];
-    int left[3], w[3], end = W - 10;
-    for (int i = 0; i < 3; i++) {
-        char n[16];
-        menuNumber(h.tone[i], fabsf(h.tone[i] - roundf(h.tone[i])) < 0.05f ? 0 : 1, true, n, sizeof(n));
-        snprintf(s[i], sizeof(s[i]), "%s %s", KNOBS[i + 1], n);
-        w[i] = textWidth(ui_font_small, s[i]);
-        left[i] = LV_MAX(xOf(h.hz[i], W) - w[i] / 2, i ? left[i - 1] + w[i - 1] + 10 : 10);
-    }
-    for (int i = 3; i-- > 0; end = left[i] - 10) left[i] = LV_MIN(left[i], end - w[i]);
     for (int i = 0; i < 3; i++) {
         const int x = clampInt(xOf(h.hz[i], W), 8, W - 9), at = (heightAt(_y, MenuCurve::POINTS, 2, x) + 8) / 16;
         const bool on = h.active == i + 1;
         if (at < H) { k.dot(x, at, on ? 8 : 5, on ? KNOB : at < ZERO_Y ? ALARM : SIGNAL); k.dot(x, at, 3, NIGHT); }
-        k.text(ui_font_small, s[i], left[i], at > 206 && at < H ? LV_MIN(at, 232) - 12 : 231, on ? KNOB : PAPER);
+        const int base = at > 206 && at < H ? LV_MIN(at, 232) - 12 : 231;
+        if (clip.y2 > base - 20 && clip.x1 < _names[i].left + _names[i].w + 4 && clip.x2 > _names[i].left - 4) k.text(ui_font_small, _names[i].s, _names[i].left, base, on ? KNOB : PAPER);
     }
 }
 
@@ -402,7 +437,7 @@ void Ui::onHome(lv_event_t* e) {
     if (what == LV_EVENT_PRESSING) {
         if (u._drag == DRAG_NONE || u._drag == DRAG_MENU) return;
         const bool tone = u._drag >= DRAG_TONE;
-        const float db = roundf((u._fromDb + (float)(u._from.y - p.y) / (tone ? 4.0f : PX_PER_DB)) * 2.0f) * 0.5f;     // the tone in finer steps
+        const float step = tone ? 0.5f : DB_PER_STEP, db = roundf((u._fromDb + (float)(u._from.y - p.y) / (tone ? 4.0f : PX_PER_DB)) / step) * step;      // the tone in finer steps
         if (db == u._lastDb || (u._lastDb == u._fromDb && abs(p.y - u._from.y) < 4)) return;
         u._lastDb = db;
         u._menu->setHome(tone ? (uint8_t)(1 + u._drag - DRAG_TONE) : 0, db, now);

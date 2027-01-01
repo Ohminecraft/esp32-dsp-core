@@ -3,10 +3,10 @@
  * @brief Interactive EQ frequency response graph — Canvas-based
  *
  * Log frequency axis (20 Hz – 20 kHz), ±3 to ±48 dB: chosen above the axis, one choice for all graphs, kept in this browser.
- * Bands are dragged by their nodes, the wheel sets Q, a double click adds a band or sets the gain of one to 0. A band beyond the
- * range is an arrow at the edge. What the graph shows and edits comes from a view, so it works for any EQ of any block:
+ * Bands are dragged by their nodes, the wheel sets Q or ripple, a double click adds a band or sets the gain of one to 0. A band beyond
+ * the range is an arrow at the edge, a band of a type without a gain stays at 0 dB. What the graph shows and edits comes from a view, so it works for any EQ of any block:
  *
- *   view.bands()       band slots that are edited here: [{ enabled, type, freq, gain, q }], every slot filled
+ *   view.bands()       band slots that are edited here: see eq-types.js, every slot filled
  *   view.pregain()     dB
  *   view.curves()      optional, total curves drawn instead of that of bands(): [{ bands, pregain, color, label, style }]
  *                      style: 'main' thick | 'edit' dashed | undefined = in the background
@@ -19,6 +19,7 @@
  */
 
 import { computeBandCurve, computeCombinedCurve, freqAtIndex } from './eq-designer.js';
+import { eqTypes } from './eq-types.js';
 
 const DSP_SAMPLE_RATE = 96000;
 const FREQ_MIN = 20;
@@ -54,7 +55,8 @@ export const BAND_COLORS = [
 
 let goneGraph = null;                       // the graph that was destroyed last: { key, at: time, shown, dots }
 
-const eqBandKey = (b) => `${b.type}|${b.freq}|${b.gain}|${b.q}`;
+const eqBandKey = (b) => `${eqTypes.byteOf(b)}|${b.freq}|${b.gain}|${eqTypes.qOf(b)}`;
+const eqNodeDb = (b) => eqTypes.has(b.type, 'gain') ? b.gain : 0;
 
 export class EQGraph {
     constructor(canvas, view) {
@@ -134,7 +136,7 @@ export class EQGraph {
     xToFreq(x)    { return FREQ_MIN * Math.pow(FREQ_MAX / FREQ_MIN, (x - this.gx) / this.gw); }
     dbToY(db)     { return this.gy + (1 - db / dbRange) / 2 * this.gh; }
     yToDb(y)      { return (1 - (y - this.gy) / this.gh * 2) * dbRange; }
-    nodeY(band)   { return Math.max(this.gy, Math.min(this.gy + this.gh, this.dbToY(band.gain))); }
+    nodeY(db)     { return Math.max(this.gy, Math.min(this.gy + this.gh, this.dbToY(db))); }
     /** Gain of a band whose node is put at y. */
     gainAt(y)     { const max = Math.min(dbRange, BAND_DB_MAX); return Math.round(Math.max(-max, Math.min(max, this.yToDb(y))) * 10) / 10; }
 
@@ -278,11 +280,11 @@ export class EQGraph {
         ctx.textAlign = 'center';
         this._dots = this.view.bands().map((b, i) => {
             const from = this._glide?.dots[i];
-            return !b.enabled ? null : !from ? { freq: b.freq, gain: b.gain } : { freq: from.freq * (b.freq / from.freq) ** this._way, gain: from.gain + (b.gain - from.gain) * this._way };
+            return !b.enabled ? null : !from ? { freq: b.freq, gain: eqNodeDb(b) } : { freq: from.freq * (b.freq / from.freq) ** this._way, gain: from.gain + (eqNodeDb(b) - from.gain) * this._way };
         });
         this._dots.forEach((band, i) => {
             if (!band) return;
-            const x = this.freqToX(band.freq), y = this.nodeY(band), beyond = Math.abs(band.gain) > dbRange ? Math.sign(band.gain) : 0;
+            const x = this.freqToX(band.freq), y = this.nodeY(band.gain), beyond = Math.abs(band.gain) > dbRange ? Math.sign(band.gain) : 0;
             const color = BAND_COLORS[i % BAND_COLORS.length], selected = i === this.selectedBand;
             if (selected) { ctx.shadowColor = color; ctx.shadowBlur = 16; }
             ctx.beginPath();
@@ -344,7 +346,7 @@ export class EQGraph {
         let closest = -1, min = NODE_REACH;
         this.view.bands().forEach((b, i) => {
             if (!b.enabled) return;
-            const dist = Math.hypot(x - this.freqToX(b.freq), y - this.nodeY(b));
+            const dist = Math.hypot(x - this.freqToX(b.freq), y - this.nodeY(eqNodeDb(b)));
             if (dist < min) { min = dist; closest = i; }
         });
         return closest;
@@ -357,7 +359,7 @@ export class EQGraph {
         this.selectBand(this.dragBand);
         if (this.dragBand < 0) return;
         const band = this.view.bands()[this.dragBand];
-        this._taken = { x: x - this.freqToX(band.freq), y: y - this.nodeY(band), gain: band.gain };
+        this._taken = { x: x - this.freqToX(band.freq), y: y - this.nodeY(eqNodeDb(band)), gain: band.gain };
         this.canvas.style.cursor = 'grabbing';
     }
 
@@ -367,9 +369,9 @@ export class EQGraph {
             const from = this._taken, nodeY = y - from.y;           // the node keeps its distance to the pointer
             const freq = Math.round(Math.max(FREQ_MIN, Math.min(FREQ_MAX, this.xToFreq(x - from.x))));
             // beyond the range: the gain stays until the node is clearly moved into the graph
-            const stays = Math.abs(from.gain) > dbRange && (nodeY - this.nodeY(from)) * Math.sign(from.gain) < NODE_REACH;
+            const stays = Math.abs(from.gain) > dbRange && (nodeY - this.nodeY(from.gain)) * Math.sign(from.gain) < NODE_REACH;
             const gain = stays ? from.gain : this.gainAt(nodeY);
-            this._change(this.dragBand, this.view.fixedGain ? { freq } : { freq, gain });
+            this._change(this.dragBand, this.view.fixedGain || !eqTypes.has(this.view.bands()[this.dragBand].type, 'gain') ? { freq } : { freq, gain });
             return;
         }
         const band = this._bandAt(x, y);
@@ -391,18 +393,20 @@ export class EQGraph {
         const band = this.view.bands()[i];
         if (!band?.enabled) return;             // the page scrolls
         e.preventDefault();
-        this._change(i, { q: Math.max(0.1, Math.min(20, Math.round((band.q + (e.deltaY > 0 ? -0.1 : 0.1)) * 100) / 100)) });
+        const step = (v, max) => Math.max(0.1, Math.min(max, Math.round((v + (e.deltaY > 0 ? -0.1 : 0.1)) * 100) / 100));
+        if (eqTypes.has(band.type, 'q')) this._change(i, { q: step(band.q, 20) });
+        else if (eqTypes.has(band.type, 'ripple')) this._change(i, { ripple: step(band.ripple, 3) });
     }
 
     _double(e) {
         const { x, y } = this._pos(e);
         if (this.view.fixedGain) return;
         const band = this._bandAt(x, y);
-        if (band >= 0) { this._change(band, { gain: 0 }); return; }
+        if (band >= 0) { if (eqTypes.has(this.view.bands()[band].type, 'gain')) this._change(band, { gain: 0 }); return; }
         if (x < this.gx || x > this.gx + this.gw || y < this.gy || y > this.gy + this.gh) return;
         const slot = this.view.bands().findIndex(b => !b.enabled);
         if (slot < 0) return;
-        this._change(slot, { enabled: 1, type: 0, freq: Math.round(this.xToFreq(x)), gain: this.gainAt(y), q: 0.707 });
+        this._change(slot, { ...eqTypes.empty(), enabled: 1, freq: Math.round(this.xToFreq(x)), gain: this.gainAt(y) });
         this.selectBand(slot);
     }
 

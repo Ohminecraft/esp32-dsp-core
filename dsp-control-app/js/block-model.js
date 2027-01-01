@@ -4,7 +4,7 @@
  *        No DOM. The CLI and the Schematic tab each keep a model of their own.
  *
  *   model.flat[id][param]      plain parameters, the form of the filters (PARAM_FILTER_FORM) and the hidden ones (from PARAM_HIDDEN on) of any block
- *                                      model.eq[`${id}:${side}`] = { pregain, bands[] }
+ *                                      model.eq[`${id}:${side}`] = { pregain, bands[] }, a band as in eq-types.js
  *   model.dyneq[id]            Dynamic EQ thresholds      model.drcG[id], model.drcB[id][band]     DRC
  *   model.isf[id]              { presets[], rms, ... }    model.graph, model.blocks[id]            graph, state and load
  *   side of an EQ: m = the only one or left, r = right, lo / hi = low and high of a Dynamic EQ
@@ -12,13 +12,14 @@
 
 import { CMD, MODULE, PARAM_FILTER_FORM, leToFloat, leToInt32 } from './protocol.js';
 import { graphCore } from './graph-core.js';
+import { eqTypes } from './eq-types.js';
 
 export const blockModel = (() => {
 const TYPE = graphCore.TYPE;
 const DRC_GLOBAL = ['mode', 'xover', 'fc1', 'q_lp', 'fc2', 'q_hp'];                              // order of the report
 const DRC_BAND = ['threshold', 'ratio', 'attack', 'release', 'pregain', 'lookahead'];
 
-const emptyBand = () => ({ enabled: 0, type: 0, freq: 1000, gain: 0, q: 0.707 });
+const emptyBand = eqTypes.empty;
 const emptyKnee = () => ({ enabled: 0, level: -40, gain: 0, width: 0 });                         // point of the curve of a Compander
 const emptyEq = () => ({ pregain: 0, bands: [] });
 
@@ -84,7 +85,7 @@ function update(model, frame) {
             else if (idx & 0x80) { side = 'r'; idx &= 0x7F; }
             const eq = (model.eq[`${mod}:${side}`] ||= emptyEq());
             eq.pregain = f(0);
-            eq.bands[idx] = { enabled: d[5] ? 1 : 0, type: d[6], freq: f(7), gain: f(11), q: f(15) };
+            eq.bands[idx] = { enabled: d[5] ? 1 : 0, freq: f(7), gain: f(11), ...eqTypes.read(d[6], f(15)) };
             return;
         }
         case CMD.SET_DYNEQ_THRESH:
@@ -102,7 +103,7 @@ function update(model, frame) {
             return;
         case CMD.REPORT_ISF_BAND_PER_PRESET:
             if (d.length >= 16)
-                (isf(mod).presets[d[0]] ||= { bands: [] }).bands[d[1]] = { enabled: d[2] ? 1 : 0, type: d[3], freq: f(4), gain: f(8), q: f(12) };
+                (isf(mod).presets[d[0]] ||= { bands: [] }).bands[d[1]] = { enabled: d[2] ? 1 : 0, freq: f(4), gain: f(8), ...eqTypes.read(d[3], f(12)) };
             return;
         case CMD.REPORT_ENABLE_MASK:
             if (mod === MODULE.SUB_GAIN && d.length === 1) model.subMask = d[0];

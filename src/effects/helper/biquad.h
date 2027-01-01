@@ -160,12 +160,8 @@ public:
      */
     void design(EQFilterType type, float f0, float Q, float gain_dB, float fs);
 
-    /**
-     * Design coefficients from MVSilicon parameter structure.
-     * @param params EQFilterParams structure containing filter parameters
-     * @param sampleRate Sample rate in Hz
-     */
-    void designFromParams(const EQFilterParams& params, int32_t sampleRate);
+    /** A low-pass that is put behind one that already runs: as if it had been there before, so that the level does not jump. */
+    void follow(const Biquad& before);
 
     /**
      * 2nd-order all-pass. With Q = 0.7071 it equals LR4 low-pass + high-pass at the same f0.

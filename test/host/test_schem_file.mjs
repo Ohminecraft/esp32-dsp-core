@@ -7,6 +7,7 @@ import { CMD, MODULE, PARAM_FILTER_FORM, PARAM_HIDDEN, buildFrame, buildSetParam
          buildSetIsfBandParams, buildEnableModule, buildDisableModule, buildGetAllState, buildLoadPreset, leToFloat } from '../../dsp-control-app/js/protocol.js';
 import { graphCore } from '../../dsp-control-app/js/graph-core.js';
 import { blockModel } from '../../dsp-control-app/js/block-model.js';
+import { eqTypes } from '../../dsp-control-app/js/eq-types.js';
 import { schemCore } from '../../dsp-control-app/js/schem-core.js';
 import { cliTables } from '../../dsp-control-app/js/cli-core.js';
 import { blockSettings } from '../../dsp-control-app/js/block-settings.js';
@@ -63,15 +64,18 @@ const values = (c) => c.dump.filter(b => ![CMD.SYS_REPORT, CMD.LOG_DATA, CMD.REP
 let seed = 7;
 const rand = () => (seed = seed * 48271 % 2147483647) / 2147483647;
 const real = (a, b) => a + (b - a) * rand(), whole = (a, b) => Math.floor(real(a, b + 1)), coin = () => whole(0, 1);
-const band = () => [coin(), whole(0, 8), whole(20, 20000), whole(-24 * 256, 24 * 256), whole(103, 20480)];     // as it goes over the wire
+const band = (steep) => {             // as it goes over the wire
+    const type = whole(0, eqTypes.NAMES.length - 1), ripple = eqTypes.has(type, 'ripple');
+    return [coin(), type | (steep && eqTypes.has(type, 'slope') ? whole(0, 3) << 5 : 0), whole(20, 20000), whole(-24 * 256, 24 * 256), whole(103, ripple ? 3072 : 20480)];
+};
 /** Other values for everything a block has, as the panels send them: numbers that the device has to round as well. */
 function scramble(n) {
     const id = n.id, p = (param, v) => buildSetParam(id, param, v), ten = Array.from({ length: 10 }, (_, i) => i);
     const plain = (params = cliTables.TYPE_GROUPS[n.kind].params) => Object.values(params).flatMap(s => typeof s.kind !== 'string' ? plain(s) : [p(s.id, s.kind === 'flag' ? coin() : s.kind === 'pick' ? whole(0, s.names.length - 1) : real(s.min, s.max) * (s.scale ?? 1))]);       // a type that is not in this list
     const frames = n.kind >= graphCore.KIND.IN ? [] : ({
         [TYPE.VOLUME]: () => [p(0, real(-90, 20)), p(2, coin()), ...(id === MODULE.PRE_GAIN || id === MODULE.POST_GAIN ? [] : [p(1, coin())]), ...(id >= 0x20 ? [p(3, coin())] : [])],
-        [TYPE.EQ]: () => { const g = real(-20, 20); return ten.slice(0, id === MODULE.PRE_EQ ? 3 : 10).map(b => buildSetEqBand(id, b, g, ...band())); },
-        [TYPE.LEFTRIGHT_EQ]: () => [0, 0x80].flatMap(side => { const g = real(-20, 20); return ten.map(b => buildSetEqBand(id, b | side, g, ...band())); }),
+        [TYPE.EQ]: () => { const g = real(-20, 20); return ten.slice(0, id === MODULE.PRE_EQ ? 3 : 10).map(b => buildSetEqBand(id, b, g, ...band(true))); },
+        [TYPE.LEFTRIGHT_EQ]: () => [0, 0x80].flatMap(side => { const g = real(-20, 20); return ten.map(b => buildSetEqBand(id, b | side, g, ...band(true))); }),
         [TYPE.DYNAMIC_EQ]: () => [buildSetDynEqThresholds(real(-60, -40), real(-39, -20), real(-19, 0), whole(1, 2000), whole(1, 2000), real(0, 10), id),
                                   ...[false, true].flatMap(high => { const g = real(-20, 20); return ten.map(b => buildSetDynEqBand(high, b, g, ...band(), id)); })],
         [TYPE.COMPANDER]: () => [p(0, real(-60, 0)), p(1, whole(10, 1000)), p(2, whole(100, 1000)), p(3, real(0.01, 5000)), p(4, real(0.01, 5000)), p(5, real(0.01, 7.99)), p(6, real(0, 10)),
@@ -82,7 +86,7 @@ function scramble(n) {
         [TYPE.ISF]: () => {
             const count = whole(1, 10);
             return [...ten.slice(0, count).flatMap(i => [buildSetIsfPreset(id, i, { thresholdDb: real(-96, 0), pregainDb: real(-20, 20) }),
-                        ...ten.map(b => { const [enabled, type, freq, gain, q] = band(); return buildSetIsfBandParams(id, i, b, { bands: { [b]: { enabled, type, freq, gain: gain / 256, q: q / 1024 } } }); })]),
+                        ...ten.map(b => { const [enabled, type, freq, gain, q] = band(); return buildSetIsfBandParams(id, i, b, { bands: { [b]: { enabled, freq, gain: gain / 256, ...eqTypes.read(type, q / 1024) } } }); })]),
                     buildSetIsfConfig(id, count, whole(10, 30000), whole(10, 30000), null, real(0, 10))];
         },
         [TYPE.DRC]: () => [p(0, 2), p(1, whole(0, 3)), p(2, whole(20, 20000)), p(3, whole(20, 20000)), p(4, real(0.1, 10)), p(5, real(0.1, 10)),
@@ -190,8 +194,8 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
 // ── Does a block keep the highs from the sub? ──
 {
     const lp = { enabled: 1, type: 3, freq: 80, gain: 0, q: 0.707 }, other = { ...lp, type: 4 }, off = { ...lp, enabled: 0 };
-    const yes = [{ enable: 1, pregain: 0, b1: other, b2: lp }, { enable: 1, b1: { ...lp, type: 7 } }, { pregain: 0, b1: lp }, { enable: 1, left: { b1: lp }, right: { b4: lp } }];
-    const no = [undefined, {}, { enable: 0, b1: lp }, { enable: 1, pregain: 0, b1: other, b2: off }, { enable: 1, left: { b1: lp }, right: { b1: other } }, { enable: 1, gain: 3 }, { enable: 1, p1: { threshold: -30, b1: lp } }];
+    const yes = [...[9, 11, 13].map(type => ({ enable: 1, b1: { ...lp, type, slope: 1 } })), { enable: 1, pregain: 0, b1: other, b2: lp }, { enable: 1, b1: { ...lp, type: 7 } }, { pregain: 0, b1: lp }, { enable: 1, left: { b1: lp }, right: { b4: lp } }];
+    const no = [...[10, 12, 14, 15].map(type => ({ enable: 1, b1: { ...lp, type, slope: 1 } })), undefined, {}, { enable: 0, b1: lp }, { enable: 1, pregain: 0, b1: other, b2: off }, { enable: 1, left: { b1: lp }, right: { b1: other } }, { enable: 1, gain: 3 }, { enable: 1, p1: { threshold: -30, b1: lp } }];
     yes.push({ enable: 1, type: 0, slope: 1, freq: 80 }); no.push({ enable: 1, type: 1, slope: 0, freq: 80 }, { enable: 0, type: 0, slope: 0, freq: 80 });       // a crossover of older firmware
     const low = blockSettings.hasLowPass, cross = { enable: 1, ways: 3, link: 1 };
     check(low(cross, 0) && low(cross, 1) && !low(cross, 2) && low(cross) && ![0, 1, 2].some(out => low({ ...cross, enable: 0 }, out)), 'a crossover: its low and middle band, not the high one');
@@ -231,6 +235,7 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
         const at = (s) => path.reduce((o, p) => o[p], s), v = at(now)[k];
         if (v === undefined) return;                    // a preset of an ISF that is not used
         if (!isParameter(spec)) { each(n, now, spec, [...path, k]); return; }
+        if (k === 'slope' || k === 'ripple') at(now).type = eqTypes.NAMES.indexOf('lp_cheb');        // only some filters have them
         const quarter = Math.max((spec.max - spec.min) / 4, spec.kind === 'int' ? 1 : 0), file = structuredClone(now);
         at(file)[k] = spec.kind === 'flag' ? 1 - v : spec.kind === 'pick' ? (v + 1) % spec.names.length : kept(spec, v > spec.min + 2 * quarter ? v - quarter : v + quarter);
         const r = changes(n, now, file);
@@ -290,7 +295,7 @@ text = await c.write();
 
     r = read(f => { f.blocks.eq1.settings = { b2: { enabled: true, freq: 50 } }; f.blocks.isf1.settings = { p1: { b1: { enabled: true } }, p2: {} }; f.blocks.comp.settings = { attack: 7, k3: { enabled: true, level: -50 } }; delete f.blocks.exciter.settings; });
     check(Object.keys(s('comp')).join() === 'attack,k1,k2,k3,k4,k5,adv' && s('comp').attack === 7 && s('exciter') === undefined && !('pregain' in s('eq1')) && !('rms' in s('isf1')), 'parameters that are not in the file are not made up', [s('comp'), s('eq1')]);
-    check(Object.keys(s('eq1')).length === 10 && JSON.stringify([s('eq1').b1, s('eq1').b2]) === '[{"enabled":0,"type":0,"freq":1000,"gain":0,"q":0.70703125},{"enabled":1,"type":0,"freq":50,"gain":0,"q":0.70703125}]', 'a band that is not in the file is an untouched one', s('eq1'));
+    check(Object.keys(s('eq1')).length === 10 && JSON.stringify([s('eq1').b1, s('eq1').b2]) === '[{"enabled":0,"type":0,"freq":1000,"gain":0,"q":0.70703125,"slope":0,"ripple":0.5},{"enabled":1,"type":0,"freq":50,"gain":0,"q":0.70703125,"slope":0,"ripple":0.5}]', 'a band that is not in the file is an untouched one', s('eq1'));
     check(JSON.stringify([s('comp').k1, s('comp').k2, s('comp').k3]) === '[{"gain":0,"width":0},{"enabled":0,"level":-40,"gain":0,"width":0},{"enabled":1,"level":-50,"gain":0,"width":0}]', 'nor a point of the curve of a Compander', s('comp'));
     check(Object.keys(s('isf1')).join() === 'p1,p2,adv' && s('isf1').p2.threshold === -96 && s('isf1').p1.b1.enabled === 1 && Object.keys(s('isf1').p2).length === 12, 'an ISF has the presets of the file', s('isf1'));
 
@@ -324,6 +329,20 @@ text = await c.write();
     check(/sub: pre_gain > mono > sub.dynbass/.test(graphCore.describe(r.graph).join()) && r.notes.length === 1 && /^mono: added/.test(r.notes[0]), 'version 1: a sub path without a Mono block gets one, and that is said', [graphCore.describe(r.graph), r.notes]);
     r = read(stereo);
     check(/sub: pre_gain > sub.dynbass/.test(graphCore.describe(r.graph).join()) && !r.notes.length, 'now it is stereo and stays as it is', [graphCore.describe(r.graph), r.notes]);
+
+    // Bands with a slope: a field that a filter does not have is not in the file
+    {
+        const bands = (f) => { f.blocks.eq1.settings = { b1: { enabled: true, type: 'hp_cheb', freq: 30, ripple: 1, slope: '36' }, b2: { enabled: true, type: 'lp_bw', freq: 90, slope: '24' }, b3: { enabled: true, type: 'ap', freq: 200 }, b4: { enabled: true, type: 'pk', freq: 60, gain: 2, q: 3, slope: '24' } }; };
+        r = read(bands);
+        const out = JSON.parse(schemFile.write(r.graph, r.settings)).blocks.eq1.settings;
+        check(!r.notes.length && JSON.stringify(out) === '{"b1":{"enabled":true,"type":"hp_cheb","freq":30,"gain":0,"slope":"36","ripple":1},"b2":{"enabled":true,"type":"lp_bw","freq":90,"gain":0,"q":0.707,"slope":"24"},"b3":{"enabled":true,"type":"ap","freq":200,"gain":0,"q":0.707},"b4":{"enabled":true,"type":"pk","freq":60,"gain":2,"q":3}}', 'slope: in the file where there is one', out);
+        const sent = blockSettings.changes(r.graph.nodes.find(n => nameOf(r.graph, n.id) === 'eq1'), blockSettings.of(c.device.model, base.nodes.find(n => nameOf(base, n.id) === 'eq1')), s('eq1')).frames.filter(f => f[2] === CMD.SET_EQ_BAND).map(f => [f[10], f[12] & 31, f[12] >> 5]);
+        check(sent.join(' ') === '0,14,2 1,9,1 2,15,0 3,0,0', 'slope: it is sent with the type, and only if the type has one', sent);
+        const old = { ...base, canSlope: false }, isf = (f) => { f.blocks.isf1.settings.p1.b2 = { enabled: true, type: 'ap' }; };
+        check(/^eq1: this firmware has no Butterworth/.test(why(bands, old)) && /^isf1: this firmware has no/.test(why(isf, old)) && why(isf) === '' && why(f => { f.blocks.eq1.settings = { b1: { type: 'lp1' } }; }, old) === '', 'slope: older firmware cannot have them', [why(bands, old), why(isf, old), why(isf)]);
+        const flat = read(f => { f.blocks.isf1.settings.p1.b2 = { enabled: true, type: 'lp_bw', slope: '24' }; });
+        check(flat.notes.join() === 'isf1.p1.b2: unknown "slope" left out', 'slope: not in an ISF', flat.notes);
+    }
 
     const into = (f, before, name, block = {}) => { f.blocks[name] = block; const i = f.wires.findIndex(w => w.to === before); f.wires.splice(i, 1, { from: f.wires[i].from, to: name }, { from: name, to: before }); };
     // A crossover, and files from when it was one side of it

@@ -51,7 +51,7 @@
 struct ISFPreset {
     int16_t      thresholdDb = -30 * 256;   // Q8.8 — RMS level to activate
     bool         valid       = false;
-    ParametricEQ filters;
+    ParametricEQ filters{ false };
 };
 
 // ── IndexSelectableFilter ─────────────────────────────────────────────────────

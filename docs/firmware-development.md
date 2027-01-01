@@ -158,6 +158,8 @@ The TFT menu is in `src/control/display/` and draws with [LVGL](https://lvgl.io)
 | `menu_params.*` | name, unit, range and step of every parameter |
 | `menu_curve.*` | the curves of the effects |
 | `ui.*`, `ui_draw.*` | draw a `MenuView`, only what differs from the one before |
+| `spectrum.*` | the music over the frequency, for the home page |
+| `tft_frame.*` | the picture as it is on the panel. When a change is drawn, only the pixels that are different are sent |
 | `st7789.*`, `touch.*`, `encoder.*` | the hardware |
 | `touch_setup.*` | the four crosses of a resistive touch panel, and from its readings to pixels |
 | `display.*` | the task that brings it together |

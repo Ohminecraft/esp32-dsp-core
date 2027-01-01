@@ -12,7 +12,7 @@
  *   ctx.changed()       an EQ or a crossover was changed
  *   poll                frame that asks for the live values, or null; meter() gets every answer
  *
- * Units on the wire: gain of a band dB * 256, its Q * 1024, ratios * 100. Reports are in real units (see block-model.js).
+ * Units on the wire: gain of a band dB * 256, its Q or ripple * 1024, ratios * 100. Reports are in real units (see block-model.js).
  */
 
 import { EQGraph, BAND_COLORS } from './eq-graph.js';
@@ -21,6 +21,7 @@ import { compGraph } from './comp-graph.js';
 import { xoverGraph } from './xover-graph.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
+import { eqTypes } from './eq-types.js';
 import { cliTables } from './cli-core.js';
 import { stretch } from './stretch.js';
 import {
@@ -31,7 +32,6 @@ import {
 export const blockPanels = (() => {
 const TYPE = graphCore.TYPE;
 const BANDS = 10, PRESETS = 10;
-const BAND_TYPES = ['PK', 'LS', 'HS', 'LP', 'HP', 'BP', 'Notch', 'LP1', 'HP1'];
 
 // ─── Plain parameters: [ID, label, min, max, step, unit, scale of the wire, smallest] or [ID, label] for a switch ──
 // smallest: value besides 0 where a logarithmic slider begins, for a range of several decades
@@ -224,7 +224,8 @@ function eqIn(model, key) {
 
 const clearBand = (b) => Object.assign(b, blockModel.emptyBand());
 
-/** Graph and band list. view: see eq-graph.js; bands(), pregain(), curves, fixedGain, and send(i) for a band that has changed. */
+/** Graph and band list. view: see eq-graph.js; bands(), pregain(), curves, fixedGain, and send(i) for a band that has changed.
+ *  newTypes: the device has all of eq-types.js; steep: a band can have more than 12 dB per octave. */
 function eqEditor(parent, view) {
     const canvas = graphBox(parent, 'eq-graph-container');
     const list = el(parent, 'div', 'eq-band-list');
@@ -252,12 +253,20 @@ function eqEditor(parent, view) {
         num.style.background = BAND_COLORS[i % BAND_COLORS.length];
         const type = el(r, 'select', 'band-type');
         type.setAttribute('aria-label', `Type of band ${i + 1}`);
-        BAND_TYPES.forEach((n, k) => { if (k < 7 || band().type === k) el(type, 'option', '', n).value = k; });
-        type.addEventListener('change', () => edit(i, { type: Number(type.value) }));
+        eqTypes.TITLES.forEach((n, k) => { if (view.newTypes || !eqTypes.isNew(k) || band().type === k) el(type, 'option', '', n).value = k; });
+        type.addEventListener('change', () => { edit(i, { type: Number(type.value) }); rows[i](); });
         const name = (what) => `${what} of band ${i + 1}`;
         const freq = number(r, 0, [20, 20000, 1], 'Hz', name('Frequency'), (v) => edit(i, { freq: Math.round(v) }), true);
         const gain = view.fixedGain ? null : number(r, 0, [-24, 24, 0.5], 'dB', name('Gain'), (v) => edit(i, { gain: v }), true);
+        const steep = view.steep && el(r, 'span', 'num-input-wrap band-slope'), slope = steep && el(steep, 'select', 'num-input');
+        if (slope) {
+            slope.setAttribute('aria-label', name('Slope'));
+            eqTypes.SLOPES.forEach((n, k) => { el(slope, 'option', '', n).value = k; });
+            slope.addEventListener('change', () => edit(i, { slope: Number(slope.value) }));
+            el(steep, 'span', 'num-unit', 'dB/oct');
+        }
         const q = number(r, 0, [0.1, 20, 0.1], 'Q', name('Q'), (v) => edit(i, { q: v }), true);
+        const ripple = number(r, 0, [0.1, 3, 0.1], 'dB', name('Ripple'), (v) => edit(i, { ripple: v }), true);
         if (!view.fixedGain) {
             const del = button(r, '×', () => { clearBand(band()); edit(i, {}); render(); }, 'btn-del');
             del.setAttribute('aria-label', `Remove band ${i + 1}`);
@@ -267,7 +276,15 @@ function eqEditor(parent, view) {
             set(type, band().type);
             set(freq, Math.round(band().freq));
             set(gain, Math.round(band().gain * 10) / 10);
+            set(slope, band().slope);
             set(q, Math.round(band().q * 100) / 100);
+            set(ripple, Math.round(band().ripple * 100) / 100);
+            // Gain and slope have one place, Q and ripple the other. It stays empty for a type that has neither
+            for (const [a, b, fa, fb] of [[gain, slope, 'gain', 'slope'], [q, ripple, 'q', 'ripple']]) {
+                const second = b && eqTypes.has(band().type, fb);
+                if (b) b.parentElement.style.display = second ? '' : 'none';
+                if (a) Object.assign(a.parentElement.style, { display: second ? 'none' : '', visibility: eqTypes.has(band().type, fa) ? '' : 'hidden' });
+            }
         };
         rows[i]();
     }
@@ -305,7 +322,7 @@ function eqPanel(body, ctx, sides, view = {}) {
     };
     if (sides.length > 1) tabs(body, sides.map(s => s.label), now, (k) => { now = ctx.ui.side = k; editor.render(); paint(); });
     const editor = eqEditor(body, {
-        ...view, send, key: () => `${ctx.id} ${now}`,
+        ...view, send, newTypes: ctx.model.graph?.canSlope, key: () => `${ctx.id} ${now}`,
         bands: () => view.count ? eq().bands.slice(0, view.count) : eq().bands,
         pregain: () => eq().pregain,
         curves: sides.length > 1 ? () => sides.map((s, k) => ({ bands: eq(k).bands, pregain: eq(k).pregain, color: s.color, label: s.label, style: k === now ? 'main' : undefined }))
@@ -324,8 +341,9 @@ function eqPanel(body, ctx, sides, view = {}) {
     return editor;
 }
 
-const eqFrame = (id, flag = 0) => (i, eq, b) => buildSetEqBand(id, i | flag, eq.pregain, b.enabled, b.type, b.freq, dbToQ88(b.gain), qToQ610(b.q));
-const dynEqFrame = (id, high) => (i, eq, b) => buildSetDynEqBand(high, i, eq.pregain, b.enabled, b.type, b.freq, dbToQ88(b.gain), qToQ610(b.q), id);
+const onWire = (b) => [b.enabled, eqTypes.byteOf(b), b.freq, dbToQ88(b.gain), qToQ610(eqTypes.qOf(b))];
+const eqFrame = (id, flag = 0) => (i, eq, b) => buildSetEqBand(id, i | flag, eq.pregain, ...onWire(b));
+const dynEqFrame = (id, high) => (i, eq, b) => buildSetDynEqBand(high, i, eq.pregain, ...onWire(b), id);
 
 // ─── Panels by type ──────────────────────────────────────────────────────────
 
@@ -654,7 +672,7 @@ function isfPanel(body, ctx) {
 
     const bar = el(body, 'div', 'isf-tab-bar'), meta = el(body, 'div', 'isf-preset-meta');
     const editor = eqEditor(body, {
-        key: () => `${ctx.id} ${now}`,
+        newTypes: ctx.model.graph?.canSlope, key: () => `${ctx.id} ${now}`,
         bands: () => preset(now).bands, pregain: () => preset(now).pregain,
         curves: () => Array.from({ length: count() }, (_, p) => ({
             bands: preset(p).bands, pregain: preset(p).pregain, color: BAND_COLORS[p % BAND_COLORS.length], label: `P${p + 1}: ${preset(p).threshold.toFixed(0)} dB`,
@@ -728,10 +746,10 @@ function panelOf(body, ctx) {
             plainParams(body, ctx, volumeParams(ctx.id));
             return {};
         case TYPE.EQ:
-            return eqPanel(body, ctx, [{ key: 'm', frame: eqFrame(ctx.id) }], ctx.id === MODULE.PRE_EQ ? { fixedGain: true, count: 3 } : {});
+            return eqPanel(body, ctx, [{ key: 'm', frame: eqFrame(ctx.id) }], { steep: true, ...(ctx.id === MODULE.PRE_EQ && { fixedGain: true, count: 3 }) });
         case TYPE.LEFTRIGHT_EQ:
             return eqPanel(body, ctx, [{ key: 'm', label: 'Left', color: '#64ffda', frame: eqFrame(ctx.id) },
-                                       { key: 'r', label: 'Right', color: '#ffa06b', frame: eqFrame(ctx.id, 0x80) }]);
+                                       { key: 'r', label: 'Right', color: '#ffa06b', frame: eqFrame(ctx.id, 0x80) }], { steep: true });
         case TYPE.COMPANDER:    return companderPanel(body, ctx);
         case TYPE.DYNAMIC_BASS: return dynBassPanel(body, ctx);
         case TYPE.BASS_ENHANCER: return bassEnhancerPanel(body, ctx);

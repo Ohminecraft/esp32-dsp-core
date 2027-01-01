@@ -12,7 +12,7 @@
  * its pieces by turns, see schem-core.js. A device that does not keep it gets the wire without.
  * Blocks have the names of the CLI and no ID: read() finds one that is free. What a block can have is in block-settings.js. Bands, points
  * of a curve (k1 to k5) and hidden parameters (adv) that are not in the file are untouched ones; any other parameter that is missing stays
- * as the device has it. A block without settings was never on a device, or has none. "name" is what the user calls a block, if anything. Version 1 is from before the sub output had two
+ * as the device has it. "slope" and "ripple" of a band are only there for the filters that have them, and "q" is not there with a ripple. A block without settings was never on a device, or has none. "name" is what the user calls a block, if anything. Version 1 is from before the sub output had two
  * channels, see graphCore.addSubMono(). A Virtual Bass, which there was until December 2026, is left out and the gap closed. Until January
  * 2027 a crossover was one side of it with a single output: see newCrossovers().
  */
@@ -21,6 +21,7 @@ import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
 import { blockModel } from './block-model.js';
 import { blockSettings } from './block-settings.js';
+import { eqTypes } from './eq-types.js';
 import { cliTables } from './cli-core.js';
 
 export const schemFile = (() => {
@@ -35,6 +36,9 @@ const isMixer = (n) => n?.kind === KIND.MIXER;
 const isGone = (name) => /^(sub\.)?vbass\d*(_x[0-9a-f]+)?$/.test(name);
 const isPart = (key) => /^([bk]\d+|adv)$/.test(key), isPreset = (key) => /^p\d+$/.test(key);          // a part that is left out while it is untouched
 const EMPTY = { ...blockModel.emptyKnee(), ...blockModel.emptyBand() };
+/** A field of a band that its filter does not have. */
+const isSpare = (tree, band, k) => !!tree.ripple && (k === 'q' ? eqTypes.has(band.type, 'ripple') : (k === 'slope' || k === 'ripple') && !eqTypes.has(band.type, k));
+const hasNewTypes = (s) => Object.entries(s).some(([k, v]) => typeof v === 'object' && (/^b\d+$/.test(k) ? eqTypes.isNew(v.type) : hasNewTypes(v)));
 const untouched = (tree) => Object.fromEntries(Object.entries(tree).map(([k, spec]) => [k, kept(spec, spec.usual ?? EMPTY[k])]));
 
 // ─── Writing ─────────────────────────────────────────────────────────────────
@@ -52,7 +56,7 @@ function toFile(tree, settings) {
     const out = {};
     for (const [k, spec] of Object.entries(tree)) {
         const v = settings[k];
-        if (v === undefined || isPart(k) && Object.entries(untouched(spec)).every(([f, u]) => v[f] === u)) continue;
+        if (v === undefined || isPart(k) && Object.entries(untouched(spec)).every(([f, u]) => v[f] === u) || isSpare(tree, settings, k)) continue;
         if (!isParameter(spec)) out[k] = toFile(spec, v);
         else out[k] = spec.kind === 'flag' ? !!v : spec.kind === 'pick' ? spec.names[v] : short(spec, v);
     }
@@ -180,13 +184,15 @@ function read(text, base) {
     const sides = newCrossovers(nodes, blocks, notes);
     for (const n of base.nodes) if (graphCore.isFixed(n) && ![...nodes.values()].some(b => b.id === n.id)) fail(`${nameOf(base, n.id)} is missing`);
 
-    const graph = { nodes: [], wires: [], canLay: base.canLay }, settings = {};
+    const graph = { nodes: [], wires: [], canLay: base.canLay, canSplit: base.canSplit, canSlope: base.canSlope }, settings = {};
     for (const [name, n] of nodes) {
         const b = blocks[name], tree = treeOf(n), called = Object.hasOwn(b, 'name') && label(b.name, `${name}.name`, notes), place = (k, max) => Math.round(number(b[k] ?? 0, `${name}.${k}`, [0, max]));
         graph.nodes.push({ ...n, x: place('x', LIMIT), y: place('y', LIMIT), flip: place('flip', 3), ...(called && hasLabel(n) ? { label: called } : {}) });
         if (called && !hasLabel(n)) notes.push(`${name}: it keeps its name, "${called}" was left out`);
-        if (tree && Object.hasOwn(b, 'settings')) settings[n.id] = fromFile(tree, b.settings, name, notes);
-        else if (Object.hasOwn(b, 'settings')) notes.push(`${name}: it has no settings, they were left out`);
+        if (tree && Object.hasOwn(b, 'settings')) {
+            settings[n.id] = fromFile(tree, b.settings, name, notes);
+            if (base.canSlope === false && hasNewTypes(settings[n.id])) fail(`${name}: this firmware has no Butterworth, Bessel, Chebyshev or all-pass in an EQ (update the firmware)`);
+        } else if (Object.hasOwn(b, 'settings')) notes.push(`${name}: it has no settings, they were left out`);
     }
     if (!Array.isArray(f.wires)) fail('wires: [ ... ] expected');
     // What feeds a block that was left out, or undefined

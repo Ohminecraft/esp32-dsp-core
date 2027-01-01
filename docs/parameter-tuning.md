@@ -56,15 +56,31 @@ Adds up to four signals (`mix1`, ...). Every connected input has:
 | Panel | CLI | Range | Factory |
 |---|---|---|---|
 | Pregain | `pregain` | ±24 dB | 0 |
-| type | `type` | `pk` peaking, `ls` low shelf, `hs` high shelf, `lp` low pass, `hp` high pass, `bp` band pass, `notch`, `lp1`, `hp1` first order | `pk` |
+| type | `type` | see the next table | `pk` |
 | Hz | `freq` | 20 to 20000 Hz | 1000 |
 | dB | `gain` | ±24 dB | 0 |
 | Q | `q` | 0.1 to 20 | 0.707 |
+| dB/oct | `slope` | `12`, `24`, `36`, `48` | `12` |
+| dB, behind the slope | `ripple` | 0.1 to 3 dB | 0.5 |
 
+| Filter | CLI | Has | For |
+|---|---|---|---|
+| PK, LS, HS | `pk`, `ls`, `hs` | gain, Q | peaking, low shelf and high shelf: raise or lower a range |
+| LP, HP | `lp`, `hp` | Q | low pass and high pass with 12 dB per octave; the Q decides how the corner looks |
+| BP, Notch | `bp`, `notch` | Q | band pass, and a narrow range taken out |
+| LP1, HP1 | `lp1`, `hp1` | | first order, 6 dB per octave |
+| LP / HP Butterworth | `lp_bw`, `hp_bw` | slope | flat up to the corner: the usual choice |
+| LP / HP Bessel | `lp_bessel`, `hp_bessel` | slope | the softest corner, hardly any ringing on a beat |
+| LP / HP Chebyshev | `lp_cheb`, `hp_cheb` | slope, ripple | the steepest corner, with waves up to there as high as the ripple |
+| All-pass | `ap` | Q | leaves the level and turns the phase around its frequency, for example to match sub and speakers |
+
+- Butterworth, Bessel and Chebyshev are 3 dB down at the frequency of the band, with every slope. One band is the whole filter.
+- Each 12 dB of slope takes as much CPU as another band, about 1 % of a core at 96 kHz (an estimate).
+- On a classic ESP32 an EQ has room for 6 steps of 12 dB besides the first one of each band, which is one low pass and one high pass with 48 dB. In a Left/Right EQ each side has that room. The device refuses what does not fit.
+- In the bands of a Dynamic EQ and an ISF these filters always have 12 dB per octave.
 - A high Q is narrow, a low Q is wide.
 - Lower the Pregain by about as much as the highest point of the curve, so that the EQ does not push the signal over full scale.
-- The panel offers `lp1` and `hp1` only for a band that already has them. Set them in the CLI.
-- Two low passes with Q 0.541 and 1.307 give a 4th-order Butterworth. That is the factory setting of the sub EQ (`sub.eq`), at 80 Hz.
+- The sub EQ (`sub.eq`) has two low passes with Q 0.541 and 1.307 at 80 Hz from the factory. Together they are a Butterworth with 24 dB per octave, the same as one band `lp_bw` with `slope` 24.
 - Pre EQ (`pre_eq`) is the tone control: low shelf 80 Hz, peaking 1 kHz, high shelf 8 kHz, all 0 dB. The display or the CLI sets its gains.
 
 ### Dynamic EQ
@@ -471,8 +487,16 @@ Các bảng ở phần tiếng Anh cho biết tên trên bảng chỉnh, tên tr
 
 - 10 band, Left/Right EQ có 10 band cho mỗi kênh. Q cao thì hẹp, Q thấp thì rộng.
 - Nên giảm Pregain một lượng xấp xỉ điểm cao nhất của đường cong để EQ không gây quá mức.
-- Bảng chỉnh chỉ hiện `lp1` và `hp1` khi band đã có loại đó, muốn dùng thì đặt bằng CLI.
-- Hai low pass với Q 0.541 và 1.307 tạo thành Butterworth bậc 4. Đó là giá trị xuất xưởng của EQ sub (`sub.eq`), ở 80 Hz.
+- Các loại filter nằm trong bảng ở phần tiếng Anh. Cách chọn:
+  - **Butterworth** (`lp_bw`, `hp_bw`): phẳng tới tận điểm cắt, dùng cho hầu hết trường hợp.
+  - **Bessel** (`lp_bessel`, `hp_bessel`): góc cắt mềm nhất, gần như không ngân khi có tiếng trống.
+  - **Chebyshev** (`lp_cheb`, `hp_cheb`): góc cắt gắt nhất, đổi lại dải giữ lại bị gợn sóng, cao bằng giá trị `ripple` (0.1 đến 3 dB).
+  - **All-pass** (`ap`): giữ nguyên độ lớn, chỉ xoay pha quanh tần số đã đặt, ví dụ để khớp pha giữa sub và loa chính.
+  - **LP1**, **HP1**: bậc 1, dốc 6 dB mỗi octave.
+- Butterworth, Bessel và Chebyshev chọn được độ dốc 12, 24, 36 hoặc 48 dB mỗi octave (`slope`) ngay trong một band, và luôn giảm 3 dB tại tần số đã đặt. Mỗi 12 dB tốn CPU bằng một band, khoảng 1 % một nhân ở 96 kHz (ước tính).
+- Trên ESP32 thường, mỗi EQ chỉ đủ chỗ cho thêm 6 nấc 12 dB ngoài nấc đầu của từng band, tức là một low pass và một high pass 48 dB. Left/Right EQ có chừng đó chỗ cho mỗi kênh. Quá mức đó thiết bị sẽ từ chối.
+- Trong Dynamic EQ và ISF, các filter này luôn là 12 dB mỗi octave.
+- EQ sub (`sub.eq`) xuất xưởng có hai low pass Q 0.541 và 1.307 ở 80 Hz. Hai band đó hợp thành Butterworth 24 dB mỗi octave, giống một band `lp_bw` với `slope` 24.
 - Pre EQ là bass, mid, treble của màn hình: low shelf 80 Hz, peaking 1 kHz, high shelf 8 kHz. Gain đặt trên màn hình hoặc bằng CLI.
 
 ### [Dynamic EQ](#dynamic-eq)

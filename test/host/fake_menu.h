@@ -33,6 +33,9 @@ static int g_lightWrites = 0;
 static bool g_wifiOn = false;
 uint8_t SettingsManager::getBrightness() { return g_light; }
 bool SettingsManager::getWifiEnabled() { return g_wifiOn; }
+static bool g_spectrumOn = true;
+bool SettingsManager::getSpectrum() { return g_spectrumOn; }
+void SettingsManager::setSpectrum(bool on) { g_spectrumOn = on; }
 void SettingsManager::setBrightness(uint8_t v) { g_light = v; g_lightWrites++; }
 void SettingsManager::setWifiEnabled(bool) {}
 static float g_peak = 0;

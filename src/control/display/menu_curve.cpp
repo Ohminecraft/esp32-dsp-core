@@ -47,7 +47,9 @@ void MenuCurve::eq(Response& r, DspPipeline& pl, Place at) const {
     for (int i = 0; i < POINTS; i++) r.re[i] = gain;
     for (at.item = 1; at.item <= MAX_EQ_BANDS; at.item++) {
         const EQFilterParams& b = MenuParams::band(pl, at);
-        if (b.enabled) filter(r, (EQFilterType)b.type, b.f0, Q_Q610_TO_FLOAT(b.Q), DB_Q8_TO_FLOAT(b.gain));
+        if (!b.enabled) continue;
+        EqSection s[EQ_BAND_SECTIONS];
+        for (int i = 0, n = eqSections(b, _rate, s); i < n; i++) filter(r, s[i].type, s[i].hz, s[i].q, s[i].db);
     }
 }
 

@@ -265,6 +265,27 @@ static void curve() {
     check(refused == 6, "compander: the first point is always on, its level is parameter 0", refused);
 }
 
+// ── Bands with a slope: bits 5 to 7 of the type. Where Q is for the others, a Chebyshev has its ripple in dB ──
+static void slopes() {
+    auto is = [](uint8_t id, uint8_t cmd, uint8_t band, uint8_t type, float q) {
+        for (const Frame& f : only(about(send(CMD_GET_ALL_STATE), id), cmd)) if (f.data[4] == band) { float v; memcpy(&v, &f.data[15], 4); return f.data[6] == type && fabsf(v - q) < 0.001f; }
+        return false;
+    };
+    const uint8_t eq = added(TWINS[1]), lr = added(TWINS[7]), dyn = added(TWINS[5]), isf = added(TWINS[6]);
+    auto take = [](uint8_t cmd, uint8_t id, uint8_t i, uint8_t type, float q) { return ackOf(send(cmd, id, eqBand(i, type, 100, 0, q)))[0]; };
+    const uint8_t lp48 = EQ_FILTER_TYPE_LOW_PASS_BUTTERWORTH | 3 << 5, ch24 = EQ_FILTER_TYPE_HIGH_PASS_CHEBYSHEV | 1 << 5;
+    check(take(CMD_SET_EQ_BAND, eq, 2, lp48, 1) == 0 && is(eq, CMD_SET_EQ_BAND, 2, lp48, 1), "a low-pass with 48 dB per octave: taken and reported");
+    check(take(CMD_SET_EQ_BAND, lr, 0x83, ch24, 9) == 0 && is(lr, CMD_SET_EQ_BAND, 0x83, ch24, 3), "a Chebyshev in the right EQ: its ripple is limited to 3 dB");
+    int refused = 0;
+    for (uint8_t type : { 16, 31, 1 << 5, EQ_FILTER_TYPE_ALL_PASS | 1 << 5, EQ_FILTER_TYPE_LOW_PASS_BESSEL | 4 << 5 }) refused += take(CMD_SET_EQ_BAND, eq, 2, type, 1) == 1;
+    check(refused == 5 && is(eq, CMD_SET_EQ_BAND, 2, lp48, 1), "no such type, a slope for a type without one, more than 48 dB: refused", refused);
+    const uint8_t bessel = EQ_FILTER_TYPE_LOW_PASS_BESSEL;
+    check(take(CMD_SET_DYNEQ_LOW_BAND, dyn, 1, bessel, 1) == 0 && take(CMD_SET_DYNEQ_LOW_BAND, dyn, 1, bessel | 1 << 5, 1) == 1 && is(dyn, CMD_SET_DYNEQ_LOW_BAND, 1, bessel, 1), "dynamic EQ: the new types, but only with 12 dB");
+    auto isfBand = [&](uint8_t type) { return ackOf(send(CMD_SET_ISF_BAND_PARAMS, isf, Bytes{ 0, 1, 1, type } + f32({ 100, 0, 1024 })))[0]; };
+    check(isfBand(bessel) == 0 && isfBand(bessel | 1 << 5) == 1 && isfBand(16) == 1, "ISF: the same");
+    for (uint8_t id : { eq, lr, dyn, isf }) resetBlock(*pl->getModuleById(id));
+}
+
 // ── Commands without a target ──
 static void wrongTargets() {
     param(MODULE_ID_DYNAMIC_EQ, 0, 0);
@@ -471,6 +492,7 @@ int main() {
     forms();
     hidden();
     curve();
+    slopes();
     wrongTargets();
     masks();
     blockList();

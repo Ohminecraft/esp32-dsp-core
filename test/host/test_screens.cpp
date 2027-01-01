@@ -12,6 +12,8 @@
 #include "control/display/ui.h"
 #undef private
 #include "control/display/ui_draw.h"
+#include "control/display/spectrum.h"
+#include "control/display/tft_frame.h"
 
 extern "C" {
 void  lv_mem_init(void) {}
@@ -40,10 +42,25 @@ static std::string g_dir;
 static Ui g_ui;
 static TouchSetup g_setup;                                  // of a resistive panel; the finger of the tests comes from another one
 
+// What the panel gets, as display.cpp does it: nothing before a change is complete, then what is different
+static TftFrame g_frame;
+static uint16_t g_panel[W * H];
+static uint32_t g_bytes = 0;                                // with 11 for each rectangle
+static int g_wrong = 0;                                     // pictures that were not what LVGL has drawn
 static void flush(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
     const uint16_t* q = (const uint16_t*)px;
     for (int y = a->y1; y <= a->y2; y++) for (int x = a->x1; x <= a->x2; x++) g_fb[y * W + x] = *q++;
     g_px += lv_area_get_size(a);
+    g_frame.put(a->x1, a->y1, a->x2, a->y2, (const uint16_t*)px);
+    if (lv_display_flush_is_last(d)) {
+        static uint16_t piece[W * 8];
+        for (TftFrame::Rect r; g_frame.next(r, piece, W * 8);) {
+            const uint16_t* p = piece;
+            for (int y = r.y0; y <= r.y1; y++) for (int x = r.x0; x <= r.x1; x++) g_panel[y * W + x] = *p++;
+            g_bytes += 11 + 2 * (uint32_t)(p - piece);
+        }
+        g_wrong += memcmp(g_panel, g_fb, sizeof(g_fb)) != 0;
+    }
     lv_display_flush_ready(d);
 }
 /** Lets what glides go on for so many steps of 16 ms, on a clock of its own. Returns those it took. */
@@ -124,6 +141,26 @@ static void music(int blocks, float level) {
     }
 }
 
+/** Something like a song, for the spectrum: a beat, a bass line, a chord with its harmonics and a hi-hat. The picture every 33 ms. */
+static float g_source = 0.8f;                                // how loud the source gives it
+static void song(int pictures, const std::function<void()>& each = [] { draw(); }) {
+    static double t = 0; static uint32_t seed = 7; static float hat = 0, a[2 * 1584];
+    for (int k = 0; k < pictures; k++) {
+        for (int i = 0; i < 1584; i++, t += 1.0 / 48000) {
+            const double beat = fmod(t, 0.5), off = fmod(t + 0.25, 0.5), note = fmod(t, 2.0) < 1 ? 55 : 73.4;
+            double x = 0.55 * exp(-beat / 0.12) * sin(2 * M_PI * (50 * beat + 3.5 * (1 - exp(-beat / 0.03)))), side = 0;
+            for (int h = 1; h < 12; h++) x += 0.13 / h * sin(2 * M_PI * note * h * t);
+            int c = 0;
+            for (double f : { 220.0, 277.2, 329.6, 440.0 }) { for (int h = 1; h < 24; h++) { const double p = 0.05 / pow(h, 1.1) * sin(2 * M_PI * f * h * t * (1 + 0.0003 * c)); x += p; side += c & 1 ? p : -p; } c++; }
+            seed = seed * 1664525u + 1013904223u;
+            const float w = (float)(int32_t)seed * 4.6566e-10f; const float high = w - hat; hat = w;
+            x += high * (0.10 * exp(-off / 0.04) + 0.004);
+            a[2 * i] = (float)(g_source * (x + 0.4 * side)); a[2 * i + 1] = (float)(g_source * (x - 0.4 * side));
+        }
+        g_spectrum.feed(a, nullptr, 1584, 48000);
+        g_ms += 33; menu.update(g_ms, false); each();
+    }
+}
 static void code(const char* name) {
     int dark = 0, light = 0;
     for (int y = 78; y < 202; y++) for (int x = 20; x < 144; x++) { dark += g_fb[y * W + x] == 0; light += g_fb[y * W + x] == 0xFFFF; }
@@ -131,9 +168,11 @@ static void code(const char* name) {
 }
 static void pages() {
     scene(); sound();
-    home(); turn(-9); g_peak = 0.4f; later(200); picture("home");
+    home(); turn(-9); g_peak = 0.4f; later(200); song(40); picture("home"); song(7); picture("home_beat"); song(6); picture("home_between");
+    act([] { menu.setHome(0, -44, g_ms); }); draw(); song(40); picture("home_low"); act([] { menu.setHome(1, 9, g_ms); menu.setHome(0, -10, g_ms); }); draw(); song(40); picture("home_bass"); act([] { menu.setHome(1, 2, g_ms); menu.setHome(0, -18, g_ms); });
+    draw(); song(40);
     click(); picture("home_tone");
-    turn(8); act([] { menu.setHome(0, -2, g_ms); }); click(); click(); click(); click(); later(100); picture("home_loud");
+    turn(8); act([] { menu.setHome(0, -2, g_ms); }); click(); click(); click(); click(); later(100); song(40); picture("home_loud");
     turn(-100); picture("home_silent");
     act([] { menu.setHome(0, -18, g_ms); }); later(200);
     g_shutdownCountdown = g_ms; g_shutdownButtonIsHolding = true; later(2500); picture("home_off");
@@ -144,6 +183,18 @@ static void pages() {
     home(); hold(); go("Effects"); focus(find("EQ 1")); later(1500); picture("effects");
     go("EQ 1"); picture("eq");
     go("2  Peak"); go("Gain"); turn(1); picture("eq_band");
+    {
+        ParametricEQ& eq = pl->getEqDsp_2();
+        const struct { uint8_t type, slope; int hz; float q; } B[] = { { EQ_FILTER_TYPE_HIGH_PASS_BUTTERWORTH, 3, 35, 0.7f }, { EQ_FILTER_TYPE_LOW_PASS_CHEBYSHEV, 2, 12000, 3 }, { EQ_FILTER_TYPE_ALL_PASS, 0, 90, 0.7f }, { EQ_FILTER_TYPE_HIGH_PASS_BESSEL, 1, 60, 0.7f } };
+        for (int i = 0; i < 4; i++) { EQFilterParams b = {}; b.enabled = 1; b.type = B[i].type; b.slope = B[i].slope; b.f0 = (uint16_t)B[i].hz; b.Q = FLOAT_TO_Q_Q610(B[i].q); eq.setBand((uint8_t)i, b); }
+        eq.setEnabled(true);
+        openPage("EQ 2"); picture("eq_slope");
+        go("2  Chebyshev LP"); go("Slope"); turn(1); picture("eq_slope_band");
+        check(eq.getBandParams(1).slope == 3, "the slope is turned on its page", where());
+        // The ripples of a Chebyshev are all as high, also the last one before the steep edge. 12 kHz is at x = 296
+        const auto topOf = [](int x0, int x1) { for (int y = 36; y < 128; y++) for (int x = x0; x < x1; x++) { const uint16_t p = g_fb[y * W + x]; if ((p >> 5 & 63) > 37 && (p >> 11) < 15) return y; } return 999; };
+        check(topOf(296, 300) >= topOf(200, 290) - 1, "a steep edge is not drawn above the curve", std::to_string(topOf(200, 290)) + " " + std::to_string(topOf(296, 300)));
+    }
     openPage("DRC"); music(400, 0.8f); later(300); picture("drc");
     go("Low band"); picture("drc_band");
     openPage("Compander"); music(100, 0.3f); later(300); picture("compander");
@@ -153,6 +204,15 @@ static void pages() {
     openPage("Exciter"); picture("exciter");
     openPage("Limiter 1"); picture("limiter");
     openPage("Mixer 1"); picture("mixer");
+    scene([](DspGraph& g) {
+        uint8_t id = 0x30;
+        for (uint8_t t : { BLOCK_LEVELER, BLOCK_STEREO_WIDTH, BLOCK_CROSSOVER, BLOCK_LOUDNESS, BLOCK_DELAY }) { insert(g, id++, t, MODULE_ID_PRE_GAIN); g.node[g.nNodes - 1].num = 1; }
+    });
+    home(); hold(); go("Effects"); later(1500); picture("effects_new");
+    std::string blank;
+    for (int i = 0; i < 5; i++) { int n = 0; for (int y = rowY(i) - 12; y < rowY(i) + 12; y++) for (int x = 30; x < 60; x++) n += g_fb[y * W + x] != g_fb[rowY(i) * W + 8]; if (n < 20) blank += std::string(" ") + v().row[i].name; }
+    check(blank.empty(), "the font has the icons of the effects", blank);
+    scene();
     home(); hold(); go("Bluetooth"); focus(1); picture("bluetooth");
     home(); hold(); go("Settings"); picture("settings");
     go("WiFi"); picture("wifi_off"); g_wifiOn = true;
@@ -212,16 +272,36 @@ static void room() {
 }
 
 // ── Only what changed is drawn, and all of it ───────────────────────────────
+static void spectrum(bool on) { home(); hold(); go("Settings"); if (v().row[find("Spectrum")].on != on) go("Spectrum"); home(); }
 static void cost() {
-    scene(); sound(); home(); g_peak = 0.5f; later(300); draw();
+    scene(); sound(); home(); act([] { menu.setHome(0, -18, g_ms); }); draw(); song(40);
     uint32_t most = 0, sum = 0; int n = 0; Rng r{ 3 };
+    std::string left;
+    g_bytes = 0;
+    song(120, [&] { const uint32_t p = draw(); most = std::max(most, p); sum += p; if (++n % 20 == 0) left += stale(); });
+    printf("      spectrum: %u pixels drawn for a picture, at most %u, %u bytes sent\n", (unsigned)(sum / n), (unsigned)most, (unsigned)(g_bytes / n));
+    check(left.empty() && most < 320 * 110, "the music over the frequency: what moved is drawn, nothing is left behind", left + std::to_string(most));
+    // The source gives the same song 30 dB lower: as high as before a few seconds later, but for the 2 dB (4 rows) that the scale does not follow
+    const auto highest = [] { int y = 9999; song(60, [&] { draw(); y = std::min(y, (int)*std::min_element(g_ui._music, g_ui._music + MenuCurve::POINTS)); }); return y / 16; };
+    const int loud = highest(), edge = *std::max_element(g_ui._y, g_ui._y + MenuCurve::POINTS) / 16;
+    g_source *= 0.0316f; song(400); const int quiet = highest(); picture("home_quiet");
+    g_source /= 0.0316f; const int again = highest();
+    check(loud <= edge + 2 && abs(quiet - loud) <= 4 && abs(again - loud) <= 4, "the music is as high with a quiet source", "rows " + std::to_string(loud) + " " + std::to_string(quiet) + " " + std::to_string(again) + ", curve " + std::to_string(edge));
+    spectrum(false);
+    g_peak = 0.5f; later(300); draw();
+    most = sum = 0; n = 0;
     for (int i = 0; i < 100; i++) { g_peak = 0.2f + 0.01f * (float)r.pick(60); g_ms += 33; menu.update(g_ms, false); const uint32_t p = draw(); most = std::max(most, p); sum += p; n++; }
     check(most < 13000 && sum / n < 10000, "home page: the moving level is a small part of the picture, even with jumps of 6 dB", std::to_string(sum / n) + " pixels, at most " + std::to_string(most));
     check(stale().empty(), "and leaves nothing behind", stale());
     g_peak = 0; later(8000); draw(); later(500);
     check(draw() == 0, "nothing moves: nothing is drawn", std::to_string(g_px));
-    turn(1);
-    const uint32_t volume = draw();
+    g_bytes = 0; turn(1);
+    const uint32_t volume = draw(), volumeSent = g_bytes;
+    hold(); g_bytes = 0; draw();
+    const uint32_t menuSent = g_bytes;
+    printf("      sent: volume %u of %u bytes, another page %u of %u\n", (unsigned)volumeSent, (unsigned)volume * 2, (unsigned)menuSent, (unsigned)g_px * 2);
+    check(volumeSent < volume, "what is the same is not sent again", std::to_string(volumeSent) + " of " + std::to_string(2 * volume));
+    spectrum(true);
     openPage("EQ 1"); draw();
     focus(v().rows - 2); draw(); turn(1);
     const uint32_t focused = draw();
@@ -370,7 +450,9 @@ int main(int argc, char** argv) {
     startMenu(&wifi, &battery);
     menu.setTouch(&g_setup);
 
-    static uint16_t buf[W * 8];
+    static uint16_t buf[W * 16];
+    memset(g_panel, 0x5A, sizeof(g_panel));                 // whatever it shows when it is switched on
+    g_frame.begin();
     lv_init();
     lv_tick_set_cb([]() -> uint32_t { return g_ms; });
     lv_display_t* d = lv_display_create(W, H);
@@ -389,5 +471,6 @@ int main(int argc, char** argv) {
     glides();
     finger();
     anything(1500);
+    check(!g_wrong, "after each change the panel shows what was drawn", std::to_string(g_wrong));
     return fails ? 1 : 0;
 }

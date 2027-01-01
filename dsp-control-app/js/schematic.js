@@ -18,7 +18,7 @@
  */
 
 import {
-    CMD, MODULE, buildFrame, buildEnableModule, buildDisableModule, buildSetParam, floatToLE
+    CMD, MODULE, buildFrame, buildGetAllState, buildEnableModule, buildDisableModule, buildSetParam, floatToLE
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { schemCore } from './schem-core.js';
@@ -66,6 +66,7 @@ let exporting = false;
 let working = false;                                    // see task()
 let changing = null;                                    // 0 or 1: A or B is on its way to the device, see inComparison()
 let refused = null;                                     // { text, block }
+let readAgain = 0;                                      // when a refused change had the settings read again
 let lit = null;                                         // { ids, at: time }: what the last Apply has changed
 let glide = 0;                                          // animation frame, 0: every block is at its place
 let overloaded = [];                                    // cores with almost no time left
@@ -143,7 +144,11 @@ function onFrame(frame) {
     else if (frame.cmd === CMD.SYS_REPORT) showSource();
     else if (frame.cmd === CMD.COMPARE_REPORT) showCompare();
     else panel?.meter?.(frame);
-    if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) api.status(`The device refused a change of ${labelOf(frame.moduleId)}`, 'error');
+    if (ofBlock && frame.cmd === CMD.ACK_RESPONSE && frame.data[0] !== 0 && nodeOf(frame.moduleId)) {
+        api.status(`The device refused a change of ${labelOf(frame.moduleId)}`, 'error');
+        // The panel shows what was wanted: it is read again, but not without end if the dump itself leads to a refusal
+        if (Date.now() - readAgain > 2000) { readAgain = Date.now(); clearTimeout(debounce.again); debounce.again = setTimeout(() => { if (api.connected()) api.sendFrame(buildGetAllState()); }, 200); }
+    }
     return ofBlock || OWN_FRAMES.has(frame.cmd);
 }
 const OWN_FRAMES = new Set([CMD.REPORT_GRAPH, CMD.REPORT_BLOCKS, CMD.REPORT_CORE_LOAD, CMD.REPORT_CHAIN_ORDER, CMD.REPORT_ENABLE_MASK, CMD.REPORT_ISF, CMD.COMPARE_REPORT]);
@@ -153,7 +158,7 @@ function onGraph(isDump) {
     if (isDump) {
         synced = true;
         api.synced?.();
-        if (!applying && !exporting && !working && changing === null) api.status('State synchronized successfully!', 'ok');
+        if (!applying && !exporting && !working && changing === null && Date.now() - readAgain > 1500) api.status('State synchronized successfully!', 'ok');
         for (const id of ALWAYS_ON) {                   // a preset of the display left it off
             const b = device.model.blocks[id];
             if (b && !b.on && id !== MODULE.MMPARAMGAIN) { b.on = 1; api.sendFrame(buildEnableModule(id)); }
