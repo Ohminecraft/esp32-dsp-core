@@ -2,6 +2,7 @@
 //   node test_backup.mjs <cli_device.exe>
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
 import { CMD, MODULE, buildGetAllState, buildLoadPreset, buildSavePreset, buildSetParam } from '../../dsp-control-app/js/protocol.js';
 import { blockModel } from '../../dsp-control-app/js/block-model.js';
 import { graphTransfer } from '../../dsp-control-app/js/graph-transfer.js';
@@ -53,7 +54,8 @@ check(file.presets[1].blocks.limiter1.settings.ceiling === -2 && file.presets[1]
       && file.presets[3].wires.find(w => w.from === 'aux').gain === -3 && !file.presets[4].blocks.limiter1, 'each with its own graph and settings', file.presets[1].blocks);
 check(file.preset === 2 && file.current.blocks.eq1.settings.b1.freq === 77 && file.current.blocks.pre_gain.settings.gain === -4.5, 'what runs and is not saved, too', [file.preset, file.current?.blocks.eq1]);
 check(file.settings.mute_source === 'level' && file.settings.mute_db === -61.5 && file.settings.step_volume === 0.7 && file.settings.at1 === 'AT+Hello x=1' && file.settings.guard === !!a.device.model.sys[SYS.GUARD], 'the settings, with the names of the CLI', file.settings);
-check(/^2\.0/.test(file.firmware) && Date.parse(file.made) > 0, 'and what it was made with', [file.firmware, file.made]);
+const version = readFileSync(new URL('../../include/config.h', import.meta.url), 'utf8').match(/FIRMWARE_VERSION "(.+?)"/)[1];
+check(file.firmware.startsWith(version + ',') && Date.parse(file.made) > 0, 'and what it was made with', [file.firmware, file.made]);
 check(await a.read() === was, 'afterwards the device is as it was, with what was not saved');
 check(!a.loud.slice(1, -2).some(Boolean), 'the output was muted while the presets were loaded', a.loud);
 await a.cli('load 2');

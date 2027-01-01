@@ -2,7 +2,7 @@
 
 Real-time stereo audio DSP firmware for ESP32-S3 (PlatformIO, Arduino framework on pioarduino, ESP-IDF APIs used directly) plus an Electron/browser control app. Owner: Nagumo.
 
-State described here: version 2.0 of firmware and app (2026-12-28), with the effect graph. The number stands in `FIRMWARE_VERSION` (`include/config.h`), `dsp-control-app/package.json` and twice in `package-lock.json`. "v20" in this file, the docs and the tests is not 2.0: it is the last firmware before the effect graph, commit `a91c573`. The source is the authority: if this file and the code disagree, trust the code, say so, and fix this file.
+State described here: version 2.1 of firmware and app (2027-01-01). 2.0 (2026-12-28) was the first with the effect graph; its release on GitHub is build 69. The number stands in `FIRMWARE_VERSION` (`include/config.h`), `dsp-control-app/package.json` and twice in `package-lock.json`. "v20" in this file, the docs and the tests is not 2.0: it is the last firmware before the effect graph, commit `a91c573`. The source is the authority: if this file and the code disagree, trust the code, say so, and fix this file.
 
 ## How to work here
 

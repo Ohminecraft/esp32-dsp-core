@@ -1,6 +1,6 @@
 {
   "name": "dsp-control-app",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "ESP32 DSP Core Control Application — Professional DSP tuning tool",
   "main": "main.js",
   "scripts": {
