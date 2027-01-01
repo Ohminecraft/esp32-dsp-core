@@ -9,8 +9,6 @@
 
 #include "../../effects/dsp_pipeline.h"
 
-static constexpr float BUTTERWORTH = 0.70711f;
-
 float MenuCurve::freqAt(int i) { return 20.0f * powf(1000.0f, (float)i / (POINTS - 1)); }
 
 void MenuCurve::setRate(float sampleRate) {
@@ -115,15 +113,19 @@ bool MenuCurve::response(DspPipeline& pl, Place at, bool live, float* db) {
             break;
         }
         case BLOCK_CROSSOVER: {
+            // At each frequency the band that is the loudest there
             const Crossover& x = static_cast<const Crossover&>(*m);
-            const EQFilterType type = x.getType() ? EQ_FILTER_TYPE_HIGH_PASS : EQ_FILTER_TYPE_LOW_PASS;
-            one(r);
-            for (int i = 0; i < 2; i++) {
-                if (!x.getSlope()) { filter(r, type, (float)x.getFreq(), BUTTERWORTH, 0.0f); continue; }
-                filter(r, type, (float)x.getFreq(), 0.54120f, 0.0f);
-                filter(r, type, (float)x.getFreq(), 1.30656f, 0.0f);
+            static const EQFilterType TYPES[] = { EQ_FILTER_TYPE_LOW_PASS, EQ_FILTER_TYPE_HIGH_PASS, EQ_FILTER_TYPE_LOW_PASS_ORDER1, EQ_FILTER_TYPE_HIGH_PASS_ORDER1 };
+            for (int i = 0; i < POINTS; i++) db[i] = -120.0f;
+            for (int b = 0; b < XOVER_BANDS; b++) {
+                CrossoverBand::Section s[CrossoverBand::MAX_SECTIONS];
+                const float   gain = fabsf(x.factor(b));
+                const uint8_t n    = gain > 0.0f ? x.sections(b, s) : 0;
+                one(r);
+                for (uint8_t i = 0; i < n; i++) if (s[i].kind <= CrossoverBand::HIGH_PASS1) filter(r, TYPES[s[i].kind], s[i].hz, s[i].q, 0.0f);      // not the all-passes
+                for (int i = 0; n && i < POINTS; i++) db[i] = fmaxf(db[i], 10.0f * log10f(gain * gain * (r.re[i] * r.re[i] + r.im[i] * r.im[i]) + 1e-12f));
             }
-            break;
+            return true;
         }
         case BLOCK_DC_BLOCKER:
             one(r);

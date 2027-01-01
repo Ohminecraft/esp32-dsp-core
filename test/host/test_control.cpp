@@ -180,16 +180,18 @@ static void limiter() {
 // ── Delay and Crossover ──
 static void speakers() {
     const uint8_t d = 0x55, x = 0x56;
-    edit([](DspGraph& g) { insert(g, d, BLOCK_DELAY, MODULE_ID_EQ_DSP_2); insert(g, x, BLOCK_CROSSOVER, MODULE_ID_EQ_DSP_2); });
+    edit([](DspGraph& g) { insert(g, d, BLOCK_DELAY, MODULE_ID_EQ_DSP_2); insert(g, x, BLOCK_CROSSOVER, MODULE_ID_EQ_DSP_2, 2); });
     const auto told = [](uint8_t id) { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float n; memcpy(&n, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] < PARAM_HIDDEN) v.push_back(n); } return v; };
-    check(told(d) == std::vector<float>{ 0, 0 } && told(x) == std::vector<float>{ 0, 0, 80, 0 }, "delay and crossover: new ones, as they are reported");
+    check(told(d) == std::vector<float>{ 0, 0 } && told(x) == std::vector<float>{ 2, 1, 80, 1, 80, 1, 3000, 1, 3000, 1, 0, 0, 0, 0, 0, 0, 0 }, "delay and crossover: new ones, as they are reported");
     int taken = 0; const auto set = [&](uint8_t id, uint8_t p, float v) { taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ v }))) == Bytes{ 0 }; };
-    set(d, 0, 1.25f); set(d, 1, 3.5f); set(x, 0, 1); set(x, 1, 1); set(x, 2, 2500); set(x, PARAM_FILTER_FORM, 1);
-    check(taken == 6 && told(d) == std::vector<float>{ 1.25f, 3.5f } && told(x) == std::vector<float>{ 1, 1, 2500, 1 }, "delay and crossover: every parameter", taken);
-    for (uint8_t p = 0; p < 3; p++) { param(d, p, 9999); param(x, p, 99999); }
-    const bool most = told(d) == std::vector<float>{ 20, 20 } && told(x) == std::vector<float>{ 1, 1, 20000, 1 };
-    for (uint8_t p = 0; p < 3; p++) { param(d, p, -9999); param(x, p, -9999); }
-    check(most && told(d) == std::vector<float>{ 0, 0 } && told(x) == std::vector<float>{ 0, 0, 20, 1 }, "delay and crossover: the largest and the smallest values");
+    set(d, 0, 1.25f); set(d, 1, 3.5f); const float one[16] = { 3, 0, 120, 130, 2500, 2600, 2, 3, 4, 7, -3.5f, 1.25f, 6, 1, 0, 1 }; for (uint8_t p = 0; p < 16; p++) set(x, p, one[p]); set(x, PARAM_FILTER_FORM, 1);
+    check(taken == 19 && told(d) == std::vector<float>{ 1.25f, 3.5f } && told(x) == std::vector<float>{ 3, 0, 120, 2, 130, 3, 2500, 4, 2600, 7, -3.5f, 1, 1.25f, 0, 6, 1, 1 }, "delay and crossover: every parameter", taken);
+    for (uint8_t p = 0; p < 17; p++) { param(d, p, 9999); param(x, p, 99999); }
+    const bool most = told(d) == std::vector<float>{ 20, 20 } && told(x) == std::vector<float>{ 3, 1, 20000, 7, 20000, 7, 20000, 7, 20000, 7, 24, 1, 24, 1, 24, 1, 1 };
+    for (uint8_t p = 0; p < 17; p++) { param(d, p, -9999); param(x, p, -9999); }
+    check(most && told(d) == std::vector<float>{ 0, 0 } && told(x) == std::vector<float>{ 2, 1, 20, 0, 20, 0, 20, 0, 20, 0, -24, 1, -24, 1, -24, 1, 1 }, "delay and crossover: the largest and the smallest values");
+    param(x, 1, 0); param(x, 2, 90); param(x, 5, 700); param(x, 1, 1);
+    check(told(x) == std::vector<float>{ 2, 1, 90, 0, 90, 0, 20, 0, 20, 0, -24, 1, -24, 1, -24, 1, 1 }, "crossover: linked again, both edges of a point like the lower one");
     send(CMD_SET_GRAPH);
 }
 

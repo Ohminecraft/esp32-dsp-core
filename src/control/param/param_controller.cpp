@@ -691,9 +691,10 @@ void ParamController::sendBlock(uint8_t id) {
             break;
         case BLOCK_CROSSOVER: {
             const Crossover& c = static_cast<const Crossover&>(*m);
-            sendParam(id, 0, (float)c.getType());
-            sendParam(id, 1, (float)c.getSlope());
-            sendParam(id, 2, (float)c.getFreq());
+            sendParam(id, 0, (float)c.getWays());
+            sendParam(id, 1, (float)c.getLink());
+            for (uint8_t e = 0; e < XOVER_EDGES; e++) { sendParam(id, 2 + e, (float)c.getFreq(e)); sendParam(id, 6 + e, (float)c.getFilter(e)); }
+            for (uint8_t b = 0; b < XOVER_BANDS; b++) { sendParam(id, 10 + b, c.getGain(b)); sendParam(id, 13 + b, (float)c.getInvert(b)); }
             break;
         }
         case BLOCK_LOUDNESS: {
@@ -1182,11 +1183,12 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
             break;
         case BLOCK_CROSSOVER: {
             Crossover& c = static_cast<Crossover&>(*m);
-            switch (paramId) {
-                case 0: c.setType(iValue);  break; // 0 low-pass, 1 high-pass
-                case 1: c.setSlope(iValue); break; // 0 = 24, 1 = 48 dB per octave
-                case 2: c.setFreq(iValue);  break; // Hz
-            }
+            if (paramId == 0)      c.setWays(iValue);                           // 2 or 3
+            else if (paramId == 1) c.setLink(iValue);                           // 0, 1
+            else if (paramId < 6)  c.setFreq(paramId - 2, iValue);              // Hz, edge 0 to 3
+            else if (paramId < 10) c.setFilter(paramId - 6, iValue);            // XoverFilter
+            else if (paramId < 13) c.setGain(paramId - 10, fValue);             // dB, low, mid, high
+            else if (paramId < 16) c.setInvert(paramId - 13, iValue);           // 0, 1
             break;
         }
         case BLOCK_LOUDNESS: {

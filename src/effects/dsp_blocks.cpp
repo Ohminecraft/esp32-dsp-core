@@ -220,14 +220,21 @@ struct BlockParams {
 
     // ── Crossover ──
     template <class F> static void head(F& f, Crossover& c) {
-        f.u8 ((uint8_t)c.getType(),  0, [&](uint8_t v) { c.setType(v); });
-        f.u8 ((uint8_t)c.getSlope(), 0, [&](uint8_t v) { c.setSlope(v); });
-        f.i32(c.getFreq(),          80, [&](int32_t v) { c.setFreq(v); });
+        f.u8((uint8_t)c.getWays(), 2, [&](uint8_t v) { c.setWays(v); });
+        f.u8((uint8_t)c.getLink(), 1, [&](uint8_t v) { c.setLink(v); });             // before the edges: with it, one sets two
+        for (int e = 0; e < XOVER_EDGES; e++) {
+            f.i16((int16_t)c.getFreq(e), e < 2 ? 80 : 3000,   [&](int16_t v) { c.setFreq(e, v); });
+            f.u8 ((uint8_t)c.getFilter(e), XOVER_LR24,        [&](uint8_t v) { c.setFilter(e, v); });
+        }
+        for (int b = 0; b < XOVER_BANDS; b++) {
+            f.f32(c.getGain(b), 0.0f,                         [&](float v)   { c.setGain(b, v); });
+            f.u8 ((uint8_t)c.getInvert(b), 0,                 [&](uint8_t v) { c.setInvert(b, v); });
+        }
         f.hidden(c._q4,  0.3f, 4, 0.70711f);
         f.hidden(c._q8a, 0.3f, 4, 0.54120f);
         f.hidden(c._q8b, 0.3f, 4, 1.30656f);
     }
-    static void changed(Crossover& c) { c.changeQ(); }
+    static void changed(Crossover& c) { c.update(); }
 
     // ── Loudness ──
     template <class F> static void head(F& f, Loudness& l) {
@@ -406,9 +413,43 @@ size_t packBlock(DspModule& m, uint8_t* out, size_t cap) {
     return (size_t)(w.p - out);
 }
 
+const uint8_t* findRecord(const uint8_t* records, size_t size, uint8_t id, uint8_t type, size_t& len) {
+    for (size_t at = 0; size - at >= BLOCK_RECORD_HEADER; at += len) {
+        const uint8_t* q = records + at;
+        len = BLOCK_RECORD_HEADER + q[3] + (size_t)q[4] * q[5];
+        if (len > size - at) break;
+        if (q[0] == id && q[1] == type) return q;
+    }
+    return type == BLOCK_CROSSOVER ? findRecord(records, size, id, BLOCK_OLD_CROSSOVER, len) : nullptr;
+}
+
+// One side of a crossover per block. Its record: [0 low-pass, 1 high-pass][0 LR4, 1 LR8][Hz int32], then the three hidden ones
+void newCrossovers(DspGraph& g, const uint8_t* records, size_t size) {
+    for (size_t i = 0; i < g.nNodes; i++) {
+        GraphNode& n = g.node[i];
+        if (n.kind != BLOCK_OLD_CROSSOVER) continue;
+        n.kind = BLOCK_CROSSOVER;
+        size_t len;
+        const uint8_t* r = findRecord(records, size, n.id, BLOCK_OLD_CROSSOVER, len);
+        const uint8_t out = r && r[3] && r[BLOCK_RECORD_HEADER] ? XOVER_HIGH : XOVER_LOW;
+        for (size_t w = 0; w < g.nWires; w++) if (g.wire[w].src == n.id) g.wire[w].out = out;
+    }
+}
+static void applyOldCrossover(Crossover& c, const uint8_t* rec, size_t len) {
+    applyBlock(c, nullptr, 0);
+    RecordReader h = { rec + BLOCK_RECORD_HEADER, rec + len };
+    h.take<uint8_t>(0);                                         // which side: now in the wire
+    c.setFilter(0, h.take<uint8_t>(0) ? XOVER_LR48 : XOVER_LR24);
+    c.setFreq(0, h.take<int32_t>(80));
+    for (int i = 0; i < 3; i++) { float q = 0.0f; getHidden(c, i, q); setHidden(c, i, h.take(q)); }
+    c.setFilterForm((rec[2] >> 1) & 1);
+    c.setEnabled(rec[2] & 1);
+}
+
 void applyBlock(DspModule& m, const uint8_t* rec, size_t len) {
     static const uint8_t EMPTY[BLOCK_RECORD_HEADER] = {};
     if (len < BLOCK_RECORD_HEADER) { rec = EMPTY; len = sizeof(EMPTY); }
+    if (rec[1] == BLOCK_OLD_CROSSOVER && m.getBlockType() == BLOCK_CROSSOVER) { applyOldCrossover(static_cast<Crossover&>(m), rec, len); return; }
     const uint8_t* const end   = rec + len;
     const uint8_t* const start = rec + BLOCK_RECORD_HEADER;
     const uint8_t* const items = (size_t)(end - start) < rec[3] ? end : start + rec[3];
@@ -493,8 +534,8 @@ void resetBlock(DspModule& m) {
             }
             break;
         }
-        default:
-            on = m.getBlockType() == BLOCK_VOLUME && m.getModuleId() >= BLOCK_ID_ADDED;
+        default:                                    // a crossover that is off gives everything to every output
+            on = (m.getBlockType() == BLOCK_VOLUME || m.getBlockType() == BLOCK_CROSSOVER) && m.getModuleId() >= BLOCK_ID_ADDED;
             break;
     }
     m.setEnabled(on);

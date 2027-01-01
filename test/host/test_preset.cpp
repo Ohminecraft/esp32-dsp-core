@@ -308,6 +308,40 @@ static void virtualBass() {
     check(slot(1)["preset"].size() == mine.size() && equal(sound(), heard) && about(state(), 0x25) == about(told, 0x25), "virtual bass in a preset: saved again without it", (int)slot(1)["preset"].size());
 }
 
+// A preset with crossovers from before January 2027: type 15, a block for each side of one
+static void oldCrossover() {
+    g_nvs.clear(); startDevice();
+    Rng r{ 33 }; change(r);
+    const auto set = [](uint8_t id, uint8_t p, float v) { send(CMD_SET_PARAM, id, Bytes{ p } + f32({ v })); };
+    DspGraph g = factory(); insert(g, 0x25, BLOCK_CROSSOVER, MODULE_ID_DRC, 2); setName(g, 0x25, "tops");
+#ifdef USING_SUB_OUT
+    insert(g, 0x26, BLOCK_CROSSOVER, MODULE_ID_SUB_EQ, 0);
+#endif
+    use(g);
+    set(0x25, 2, 95); set(0x25, 6, 2); set(0x25, PARAM_HIDDEN + 1, 0.6f); set(0x26, 2, 70); set(0x26, PARAM_FILTER_FORM, 1); set(MODULE_ID_SUB_GAIN, 0, 0); send(CMD_ENABLE_MODULE, MODULE_ID_SUB_GAIN);
+    save(1); load(1);
+    const DspGraph want = now(); const Frames told = state(); const std::vector<float> heard = sound();
+    const Bytes mine = slot(1)["preset"];
+
+    DspGraph old = want; for (int i = 0; i < old.nWires; i++) old.wire[i].out = 0;
+    for (int i = 0; i < old.nNodes; i++) if (old.node[i].kind == BLOCK_CROSSOVER) old.node[i].kind = 15;
+    Bytes blob(GRAPH_BLOB_MAX); blob.resize(graphPack(old, blob.data()));
+    Bytes data = Bytes{ 1, 0, 0, 0, (uint8_t)blob.size(), (uint8_t)(blob.size() >> 8) } + blob;
+    for (size_t at = 6 + (mine[4] | mine[5] << 8), len; at < mine.size(); at += len) {
+        const uint8_t* q = &mine[at]; len = 6 + q[3] + (size_t)q[4] * q[5];
+        if (q[1] != BLOCK_CROSSOVER) { data = data + Bytes(q, q + len); continue; }
+        const bool high = q[0] == 0x25;
+        data = data + Bytes{ q[0], 15, q[2], (uint8_t)(high ? 18 : 6), 0, 0, high, high, (uint8_t)(high ? 95 : 70), 0, 0, 0 };
+        if (high) data = data + f32({ 0.70711f, 0.6f, 1.30656f });             // the hidden ones came later
+    }
+    const uint16_t c = crc(data.data() + 4, data.size() - 4, crc(data.data(), 2)); data[2] = (uint8_t)c; data[3] = (uint8_t)(c >> 8);
+    change(r); slot(1)["preset"] = data;
+    check(load(1) && same(now(), want), "old crossovers in a preset: new ones, each wired from the output that it was");
+    check(equal(sound(), heard) && equal(state(), told), "old crossovers in a preset: frequency, slope, form and hidden Q are kept");
+    save(1); check(slot(1)["preset"] == mine, "old crossovers in a preset: saved as new ones");
+    data[data.size() - 1] ^= 1; slot(1)["preset"] = data; load(1); check(same(now(), factory()), "old crossovers in a preset: damaged, factory");
+}
+
 static void noRoom() {
     g_nvs.clear(); startDevice();
     Rng r{ 21 }; change(r); save(1); load(1); const Frames s = state();
@@ -398,6 +432,7 @@ int main(int argc, char** argv) {
     older(argc > 1 ? argv[1] : "");
     damaged();
     virtualBass();
+    oldCrossover();
     noRoom();
     memory();
     rates();

@@ -309,6 +309,25 @@ void Biquad::designAllPass(float f0, float Q, float fs) {
     if (carry) giveRing(ring);
 }
 
+void Biquad::designAllPass1(float f0, float fs) {
+    const bool carry = _svf || _form == FILTER_SVF;
+    Ring ring;
+    if (carry) takeRing(ring);
+    const float g = tanf((float)M_PI * f0 / fs);
+    if (_form == FILTER_SVF) {
+        setSvf(g, 1.0f, -1.0f, 0.0f, 2.0f);         // twice the low-pass of 1st order minus the input, see designSvf()
+        _coeffs[0] = 0.0f;
+        _coeffs[1] = 2.0f * g / (1.0f + g);
+        _coeffs[2] = 1.0f;
+    } else {
+        _svf = false;
+        _coeffs[0] = _coeffs[3] = (g - 1.0f) / (g + 1.0f);
+        _coeffs[1] = 1.0f;
+        _coeffs[2] = _coeffs[4] = 0.0f;
+    }
+    if (carry) giveRing(ring);
+}
+
 void Biquad::designHighPassFloor(float f0, float Q, float floor, float fs) {
     const bool carry = _svf || _form == FILTER_SVF;
     Ring ring;

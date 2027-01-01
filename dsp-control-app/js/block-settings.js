@@ -4,6 +4,7 @@
  *
  *   eq1:  { enable, pregain, b1: { enabled, type, freq, gain, q }, ... b10 }        lreq: { enable, left: { pregain, b1... }, right }
  *   comp: { enable, threshold, ..., k1: { gain, width }, k2: { enabled, level, gain, width }, k3 to k5 }                drc:  { enable, mode, ..., full: { ... }, band1, band2, band3 }
+ *   xover1: { enable, ways, link, f1, type1, ..., low: { gain, invert }, mid, high }
  *   isf1: { enable, rms, slew, lookahead, p1: { threshold, pregain, b1... }, ... }  as many presets as are used
  *   Blocks with filters also have `filter`, the form in which those are calculated, and some have hidden parameters in `adv`.
  *
@@ -113,11 +114,13 @@ function of(model, n) {
     return clean(tree, { ...values, ...(g.adv && { adv: flatOf(g.adv, model.flat[id]) }), enable: model.blocks[id]?.on, filter: model.flat[id]?.[FILTER_PARAM.id] });
 }
 
-/** `now` with the settings of a file over it. What those do not mention stays; presets of an ISF are a list, there are as many as the file has. */
+/** `now` with the settings of a file over it. What those do not mention stays; presets of an ISF are a list, there are as many as the file has.
+ *  With `link` the device keeps both ends of a point of a crossover alike. */
 function merged(now, file) {
     const out = { ...now };
     if (file?.p1) Object.keys(out).filter(isPreset).forEach(k => { delete out[k]; });
     for (const k in file) out[k] = typeof file[k] === 'object' ? merged(out[k], file[k]) : file[k];
+    if (out.link) for (const k of ['f1', 'type1', 'f2', 'type2']) if (out[k] !== undefined) out[`${k}_hi`] = out[k];
     return out;
 }
 
@@ -131,8 +134,9 @@ function ofGraph(model, g, file = {}) {
     return out;
 }
 
-/** Do they take the highs away: an EQ that is on, with a low-pass that is on, or a crossover? */
-function hasLowPass(settings) {
+/** Do they take the highs away: an EQ that is on, with a low-pass that is on, or a crossover? out: the output of it that is meant. */
+function hasLowPass(settings, out = 0) {
+    if (settings?.ways !== undefined) return settings.enable !== 0 && graphCore.OUTS[out] !== 'high';
     if (settings?.slope !== undefined) return settings.enable !== 0 && settings.type === 0;
     const sides = settings?.left ? [settings.left, settings.right ?? {}] : [settings ?? {}];
     return settings?.enable !== 0 && sides.every(e => Object.values(e).some(b => b.enabled && LOW_PASS.includes(b.type)));
@@ -143,7 +147,7 @@ function hasLowPass(settings) {
 function shiftsPhase(n, settings) {
     if (!settings?.enable) return false;
     if (n.kind === TYPE.EQ || n.kind === TYPE.LEFTRIGHT_EQ) return [settings, settings.left, settings.right].some(bandOn);
-    return n.kind === TYPE.DRC ? settings.mode > 0 : n.kind === TYPE.STEREO_WIDTH ? settings.mono_bass > 0 || settings['3d'] > 0 : [TYPE.DYNAMIC_EQ, TYPE.ISF, TYPE.DYNAMIC_BASS, TYPE.BASS_ENHANCER, TYPE.CROSSOVER, TYPE.LOUDNESS].includes(n.kind);
+    return n.kind === TYPE.DRC ? settings.mode > 0 : n.kind === TYPE.STEREO_WIDTH ? settings.mono_bass > 0 || settings['3d'] > 0 : [TYPE.DYNAMIC_EQ, TYPE.ISF, TYPE.DYNAMIC_BASS, TYPE.BASS_ENHANCER, TYPE.CROSSOVER, TYPE.OLD_CROSSOVER, TYPE.LOUDNESS].includes(n.kind);
 }
 const bandOn = (eq) => Object.values(eq ?? {}).some(b => b?.enabled);
 

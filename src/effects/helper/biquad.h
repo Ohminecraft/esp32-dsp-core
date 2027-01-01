@@ -171,6 +171,8 @@ public:
      * 2nd-order all-pass. With Q = 0.7071 it equals LR4 low-pass + high-pass at the same f0.
      */
     void designAllPass(float f0, float Q, float fs);
+    /** All-pass of 1st order: what the low-pass and the inverted high-pass of LR2 at the same f0 add up to. */
+    void designAllPass1(float f0, float fs);
 
     /**
      * 2nd-order high-pass that lets `floor` (0..1, linear) through far below f0. Nothing is left at f0 * sqrt(floor), so below

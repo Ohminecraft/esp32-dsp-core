@@ -100,6 +100,10 @@ public:
      */
     virtual void reset() = 0;
 
+    /** What the pipeline runs for an output of the block (GraphStep::pin). Only a block with several outputs, the crossover, has
+     *  more than itself. */
+    virtual DspModule* part(uint8_t pin) { (void)pin; return this; }
+
     /**
      * Delay (in frames) this module currently adds to the audio, e.g. by lookahead.
      * The pipeline uses it to keep the sub output time-aligned with the mains.

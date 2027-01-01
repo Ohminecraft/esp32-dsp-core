@@ -101,7 +101,7 @@ const value = (spec) => {
 };
 const paths = (l) => {
     const m = l.match(/^(\S+(?:, \S+)*) {3}(\S.*)$/);
-    return !m || m[2].startsWith('(') ? [] : m[1].split(', ').map(p => [p.replace(/<full\|low\|mid\|high>/, 'mid').replace(/p1\.\.p10/, 'p1').replace(/b(\d)\.\.b\d+/, 'b2').replace(/k2\.\.k5/, 'k5').replace(/in1\.\.in4/, 'in2'), value(m[2])]);
+    return !m || m[2].startsWith('(') ? [] : m[1].split(', ').map(p => [p.replace(/<(full\|)?low\|mid\|high>/, 'mid').replace(/p1\.\.p10/, 'p1').replace(/b(\d)\.\.b\d+/, 'b2').replace(/k2\.\.k5/, 'k5').replace(/in1\.\.in4/, 'in2'), value(m[2])]);
 };
 async function everyParameter(name, title) {
     const all = (await run(`help ${name}`)).flatMap(paths);
@@ -116,7 +116,7 @@ async function everyParameter(name, title) {
 await run('graph factory');
 const TYPES = { gain: 'gain1', eq: 'eq3', comp: 'comp2', exciter: 'exciter2', dynbass: 'dynbass2', dyneq: 'dyneq2', isf: 'isf3', lreq: 'lreq2', drc: 'drc2', bassenh: 'bassenh1', dcblock: 'dcblock1', limiter: 'limiter1', delay: 'delay1', xover: 'xover1', loudness: 'loudness1', leveler: 'leveler1', width: 'width1' };
 o = await run(...Object.keys(TYPES).map(t => `graph add ${t} before drc`), 'graph apply');
-check(has(o, 'ok', 'lreq > ' + Object.values(TYPES).join(' > ') + ' > drc'), 'one of every type', o);
+check(has(o, 'ok', 'lreq > ' + Object.values(TYPES).join(' > ').replace('xover1', 'xover1.high') + ' > drc'), 'one of every type', o);
 for (const [t, name] of Object.entries(TYPES)) await everyParameter(name, `new ${t}`);
 for (const name of ['pre_gain', 'pre_eq', 'comp', 'exciter', 'dynbass', 'dyneq', 'isf1', 'eq2', 'lreq', 'eq_left', 'eq_right', 'drc', 'post_gain',
                     'sub', 'sub.dynbass', 'sub.eq', 'sub.dyneq', 'sub.isf', 'sub.drc']) await everyParameter(name, name);
@@ -179,7 +179,7 @@ o = await run('set drc.adv factory', 'set comp.adv factory', 'get drc'); check(!
     o = await c.run('set bassenh1.adv.raise_time 5'); check(o[0]?.startsWith('warning: bassenh1.adv.raise_time ') && !has(o, 'ok  '), 'constant: another one has its own warning', o);
     o = await c.run('set bassenh1.adv factory', 'set bassenh1.adv.change 10', 'set bassenh1.adv.gate -95'); check(!has(o, 'warning') && o.filter(l => l.startsWith('ok  ')).length === 15, 'constant: no warning on the way back, nor for the other hidden parameters', o);
     o = await c.run('set bassenh1.adv.change 5000', 'set bassenh1.adv.change x', 'set bassenh1.adv change=5 foo=1', 'yes'); check(o.length === 4 && !has(o, 'warning') && has(o, 'is outside', 'is not a number', 'unknown parameter'), 'constant: a wrong value is refused before the warning', o);
-    o = await c.run('set xover.adv.lr4_q 1', 'graph add xover before drc', 'graph apply', 'set xover1.adv.lr4_q 1', 'YES', 'get xover1'); check(has(o, 'warning: xover1.adv.lr4_q', 'ok  xover1.adv.lr4_q = 1', 'xover1.adv.lr4_q = 1   (factory 0.707)'), 'constant: Q of a crossover', o);
+    o = await c.run('set xover.adv.lr24_q 1', 'graph add xover before drc', 'graph apply', 'set xover1.adv.lr24_q 1', 'YES', 'get xover1'); check(has(o, 'warning: xover1.adv.lr24_q', 'ok  xover1.adv.lr24_q = 1', 'xover1.adv.lr24_q = 1   (factory 0.707)'), 'constant: Q of a crossover', o);
     o = await c.run('help'); check(has(o, 'yes  '), 'constant: help', o);
     c.close();
     const old = connect({ filter: (f) => !(f.cmd === CMD.SET_PARAM && f.data[0] >= 0x58) });     // firmware 2.0
@@ -187,6 +187,20 @@ o = await run('set drc.adv factory', 'set comp.adv factory', 'get drc'); check(!
     o = await old.run('get dynbass.adv.zone_gap', 'set dynbass.adv.zone_gap 2'); check(o.length === 2 && o.every(l => l.startsWith('this firmware has no dynbass.adv.zone_gap')), 'constant: older firmware has none', o);
     old.close();
 }
+
+// A crossover: an output for each band
+await run('graph factory');
+o = await run('graph add xover before post_gain'); check(has(o, 'drc > xover1.high > [post_gain]'), 'crossover: in front of the main output it gives the highs', o);
+o = await run('graph connect xover1.low sub', 'graph apply', 'graph'); check(has(o, 'sub: xover1.low > [sub]', 'ok  graph in use', 'drc > xover1.high > [post_gain]'), 'crossover: the low band goes to the sub', o);
+o = await run('graph connect xover1 sub', 'graph connect xover1.foo sub', 'graph connect comp.low sub', 'graph connect xover2.low sub', 'graph cut xover1.mid sub'); check(o.length === 5 && /^xover1 has several outputs: xover1\.low, xover1\.mid, xover1\.high$/.test(o[0]) && /unknown block "xover1\.foo"/.test(o[1]) && /unknown block "comp\.low"/.test(o[2]) && /xover2 is not in the graph/.test(o[3]) && /no wire from xover1\.mid/.test(o[4]), 'crossover: wrong lines are refused, and say what it has', o);
+o = await run('graph add mix before post_gain', 'graph connect xover1.mid mix1', 'graph connect xover1.high mix1', 'graph connect xover1.low mix1'); check(has(o, 'mix1.in2: xover1.mid > mix1', 'mix1.in3: xover1.low > mix1') && !has(o, 'mix1.in4'), 'crossover: into a mixer, each output once', o);
+o = await run('graph cut xover1 mix1', 'graph revert'); check(has(o, 'mix1: (open)') || has(o, '(open) > mix1') || !has(o, 'there is no wire'), 'crossover: cut without the name of an output takes any of its wires', o);
+o = await run('get xover1'); check(has(o, 'ENABLED', 'xover1.ways = 2', 'xover1.link = on', 'xover1.f1 = 80 Hz', 'xover1.type1 = lr24', 'xover1.low  gain=0 invert=off'), 'crossover: how a new one is set', o);
+o = await run('set xover1 f1=100 type1=lr48', 'get xover1.f1_hi', 'get xover1.type1_hi', 'set xover1.low gain=-3 invert=on', 'get xover1.low', 'set xover1.low on', 'set xover1.filter svf'); check(has(o, 'xover1.f1_hi = 100 Hz', 'xover1.type1_hi = lr48', 'ok  xover1.low.gain = -3 dB', 'ok  xover1.low.invert = on', 'xover1.low  gain=-3 invert=on', 'unknown parameter xover1.low', 'ok  xover1.filter = svf'), 'crossover: with link both edges of a point are one, and the bands have a gain', o);
+o = await run('set xover1 ways=3 link=off f1=200 f1_hi=300 f2=2500 type2=bessel24', 'get xover1'); check(has(o, 'xover1.ways = 3', 'xover1.f1 = 200 Hz', 'xover1.f1_hi = 300 Hz', 'xover1.f2 = 2500 Hz', 'xover1.type2 = bessel24', 'xover1.f2_hi = 3000 Hz') && !has(o, '!!'), 'crossover: without link every edge has its own', o);
+check(cli.complete('graph connect xover1.').join() === 'xover1.low,xover1.mid,xover1.high' && cli.complete('get xover1.low.').join() === 'xover1.low.gain,xover1.low.invert', 'crossover: completion', [cli.complete('graph connect xover1.').join(), cli.complete('get xover1.low.').join()]);
+o = await run('help xover1', 'help graph'); check(has(o, 'xover1.type1   lr12|lr24|lr48|bw12|bw18|bw24|bessel12|bessel24', 'xover1.<low|mid|high>.gain   -24..24 dB', 'graph connect <crossover>.<low|mid|high>'), 'crossover: help', o);
+o = await run('graph remove xover1', 'graph apply'); check(has(o, 'drc > [post_gain]', 'sub: drc > [sub]'), 'crossover: taken out, what fed it goes to where its bands went', o);
 
 // Names
 await run('graph factory');

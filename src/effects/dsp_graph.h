@@ -21,6 +21,9 @@
  * A mixer adds up its inputs as they are finished, so any number of parallel branches needs three buffers. An input that can be
  * earlier than another one, because of blocks with a lookahead, has a delay line: graphPlanDelays() sets them for every block.
  *
+ * A crossover has an output for each of its bands (GRAPH_MAX_OUTPUTS). Each one that leads somewhere becomes a step of its own, as
+ * if it were a block with the same input, so the bands can go to different outputs and run on different cores.
+ *
  * Dual core: the steps form two lanes, "main" (everything the main output needs, plus what must come before it) and
  * "sub". Any prefix of the main lane together with a prefix of the sub lane can run on core 0 with the rest one block
  * later on core 1, as long as graphClampCut() accepts the pair.
@@ -55,10 +58,11 @@ enum BlockType : uint8_t {
     BLOCK_DC_BLOCKER,
     BLOCK_LIMITER,
     BLOCK_DELAY,
-    BLOCK_CROSSOVER,
+    BLOCK_OLD_CROSSOVER,               // one side of a crossover per block, until January 2027: see newCrossovers() in dsp_blocks.h
     BLOCK_LOUDNESS,
     BLOCK_LEVELER,
     BLOCK_STEREO_WIDTH,
+    BLOCK_CROSSOVER,
     BLOCK_TYPES                        // one past the last
 };
 
@@ -79,11 +83,12 @@ uint8_t builtinType(uint8_t id);
 #define GRAPH_KIND_IN_AUX    0x85      // the second input
 
 #define GRAPH_MAX_PINS       4         // inputs of a mixer
+#define GRAPH_MAX_OUTPUTS    3         // outputs of a crossover: low, mid, high. Every other block has one.
 #define GRAPH_NAME_MAX       32        // bytes of a name
 #ifdef CONFIG_IDF_TARGET_ESP32         // static RAM is nearly full there
   #define GRAPH_MAX_NODES    32
   #define GRAPH_MAX_WIRES    40
-  #define GRAPH_MAX_MODULES  22        // effects (every node but ports, Mono and mixers)
+  #define GRAPH_MAX_MODULES  22        // effects (every node but ports, Mono and mixers); each output of a crossover that is used counts
   #define GRAPH_MAX_STEPS    32
 #else
   #define GRAPH_MAX_NODES    48
@@ -118,7 +123,8 @@ uint8_t builtinType(uint8_t id);
 
 // x, y: place in the drawing, in steps of its grid. num: bits 0-5 the 3 of "eq3", 0 = none; bits 6, 7 how the app has turned the block
 struct GraphNode { uint8_t id, kind, x, y, num; };
-struct GraphWire { uint8_t src, dst, pin, flags; int16_t gainQ88; };    // node IDs; flags and gain (dB*256): mixer inputs only
+// src, dst: node IDs; flags and gain (dB*256): mixer inputs only; out: which output of a crossover, else 0
+struct GraphWire { uint8_t src, dst, pin, flags; int16_t gainQ88; uint8_t out = 0; };
 #define GRAPH_WIRE_INVERT 1
 #define GRAPH_WIRE_OFF    2
 #define GRAPH_WIRE_EARLY  4             // does not wait for the inputs that come later because of a lookahead
@@ -141,11 +147,11 @@ struct DspGraph {
 
 enum GraphError : uint8_t {
     GRAPH_OK = 0,
-    GRAPH_ERR_LIMIT,             // too many nodes, wires or effects
+    GRAPH_ERR_LIMIT,             // too many nodes, wires or effects (or outputs of crossovers)
     GRAPH_ERR_NODE,              // unknown kind, ID used twice, or an ID that does not fit the kind
     GRAPH_ERR_MODULE,            // not in this firmware: unknown type or built-in ID, or no second input
     GRAPH_ERR_PORT,              // IN / OUT / OUT_SUB missing, a port used twice, or no sub output in this firmware
-    GRAPH_ERR_WIRE,              // wire to a node or pin that does not exist
+    GRAPH_ERR_WIRE,              // wire to a node or pin, or from an output, that does not exist
     GRAPH_ERR_PIN_USED,          // two wires on one input
     GRAPH_ERR_OPEN_INPUT,
     GRAPH_ERR_LOOP,
@@ -181,7 +187,7 @@ struct GraphStep {
     uint8_t    use;              // GRAPH_USE_*: which outputs need this step
     uint8_t    block;            // block ID (GRAPH_OP_MODULE), or that of the mixer (GRAPH_OP_GAIN, GRAPH_OP_ADD)
     uint8_t    align;            // GRAPH_OP_MONO or GRAPH_OP_COPY: the sub alignment delay sits here
-    uint8_t    pin;              // mixer: its input
+    uint8_t    pin;              // mixer: its input; GRAPH_OP_MODULE: the output of the block that this step makes, see DspModule::part()
     uint8_t    late;             // mixer: another input can have up to this many blocks with a lookahead more; 0: no delay line
     uint8_t    line;             // number of the delay line, if late
     float      gain;
@@ -218,7 +224,7 @@ bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* 
 // Storage and transfer format, little-endian:
 //   header 8 bytes  [version][nodes][wires][flags][size of the courses u16][CRC-16 of all other bytes]
 //   node   5 bytes  [id][kind][x][y][num]
-//   wire   5 bytes  [source][destination][input pin, bit 7 = inverted, bit 6 = off, bit 5 = early][gain int16, dB*256]
+//   wire   5 bytes  [source][destination][input pin, bits 3-4 = output of the source, bit 7 = inverted, bit 6 = off, bit 5 = early][gain int16, dB*256]
 //   names           see DspGraph, up to the courses or the end: version 3. A graph without names is written as version 2, which has none.
 //   courses         see DspGraph, up to the end: version 4, only written if there are any
 // A Virtual Bass, which older firmware had, is left out by graphUnpack(): what fed it feeds what it fed.
@@ -229,6 +235,7 @@ bool graphToChains(const DspGraph& g, uint8_t* mainIds, size_t& nMain, uint8_t* 
 #define GRAPH_BLOB_VERSION 4
 #define GRAPH_FLAG_STEREO_SUB 1
 #define GRAPH_FLAG_COURSES    2      // written, never read: tells the app that this firmware keeps them
+#define GRAPH_FLAG_OUTPUTS    4      // the same: it has the crossover with several outputs
 #define GRAPH_BLOB_BARE    (8 + 5 * GRAPH_MAX_NODES + 5 * GRAPH_MAX_WIRES)      // without names and courses
 #define GRAPH_BLOB_MAX     (GRAPH_BLOB_BARE + GRAPH_NAMES_MAX + GRAPH_COURSES_MAX)
 size_t graphPack(const DspGraph& g, uint8_t* out);                       // returns the size, at most GRAPH_BLOB_MAX

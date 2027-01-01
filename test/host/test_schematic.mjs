@@ -7,6 +7,7 @@ import { graphCore } from '../../dsp-control-app/js/graph-core.js';
 import { blockModel } from '../../dsp-control-app/js/block-model.js';
 import { schemCore } from '../../dsp-control-app/js/schem-core.js';
 import { compGraph } from '../../dsp-control-app/js/comp-graph.js';
+import { xoverGraph } from '../../dsp-control-app/js/xover-graph.js';
 
 let fails = 0;
 const check = (ok, name, more) => { console.log(`${ok ? 'PASS' : 'FAIL'}  schematic: ${name}`); if (!ok) { fails++; if (more !== undefined) console.log('      ' + (typeof more === 'string' ? more : JSON.stringify(more))); } };
@@ -344,6 +345,56 @@ const refusedBy = (g, fn) => throws(() => edited(g, fn));
     check(/low-pass/.test(warn(muted, () => false)) && /mono/i.test(warn(edited(muted, c => graphCore.connect(c, 'sub.eq', 'post_gain')))), 'warning: the same while only aux is on', warn(muted, () => false));
 }
 
+// ── A crossover: one input, and an output for each band ──
+{
+    const x = (g, n = 1) => byName(g, `xover${n}`), from = (g, name) => { const w = graphCore.inputsOf(g, byName(g, name).id)[0]; return graphCore.sourceName(g, w); };
+    const two = edited(factory, g => { graphCore.add(g, 'xover', 'post_gain'); graphCore.connect(g, 'xover1.low', 'sub'); });
+    const three = edited(two, g => { graphCore.add(g, 'mix', 'post_gain'); graphCore.connect(g, 'xover1.mid', 'mix1'); });
+    check(from(two, 'post_gain') === 'xover1.high' && from(two, 'sub') === 'xover1.low' && from(edited(factory, g => graphCore.add(g, 'xover', 'sub')), 'sub') === 'xover1.low', 'crossover: put into the main path it gives the highs, into the sub path the lows');
+    sendGraph(three); await settle();
+    check(ack[0] === 0 && graphCore.same(m().graph, three) && m().graph.canSplit === true && m().graph.wires.map(w => w.out).join('') === three.wires.map(w => w.out ?? 0).join(''), 'crossover: the device runs it, and reports which output a wire comes from', [...ack]);
+    check(m().blocks[x(three).id]?.runs && m().blocks[x(three).id].on && m().flat[x(three).id]?.[2] === 80, 'crossover: and its settings', [m().blocks[x(three).id], m().flat[x(three).id]]);
+    sendGraph(edited(three, g => { g.wires.find(w => w.src === x(g).id).out = 3; })); last = Date.now(); await settle(0);
+    check(/begins or ends/.test(graphCore.errorText(three, ack)), 'crossover: an output that it does not have is refused', [...ack]);
+    send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
+    const packed = graphCore.pack(factory), before = graphCore.unpack(packed);          // without the flag of the device
+    check(before.canSplit === false && !graphCore.addNames(before).includes('xover') && graphCore.addNames(factory).includes('xover') && /update the firmware/.test(throws(() => edited(before, g => graphCore.add(g, 'xover', 'drc')))) && graphCore.clone(before).canSplit === false, 'crossover: not offered for older firmware');
+    const old = edited(before, g => { graphCore.add(g, 'delay', 'drc'); byName(g, 'delay1').kind = graphCore.TYPE.OLD_CROSSOVER; });
+    check(x(old) && schemCore.titleOf(old, x(old).id) === 'Crossover 1' && from(old, 'drc') === 'xover1' && schemCore.sides(x(old)).out.length === 2, 'crossover: the one of older firmware keeps its name and has one output');
+    const gone = edited(three, g => graphCore.remove(g, 'xover1'));
+    check(from(gone, 'sub') === 'drc' && graphCore.inputsOf(gone, byName(gone, 'mix1').id).every(w => graphCore.sourceName(gone, w) === 'drc'), 'crossover: taken out, what fed it feeds what its bands fed');
+    const row = edited(factory, g => { graphCore.add(g, 'xover', 'post_gain'); graphCore.add(g, 'xover', 'post_gain'); graphCore.connect(g, 'xover1.mid', 'sub'); graphCore.remove(g, 'xover2'); });
+    check(from(row, 'post_gain') === 'xover1.high' && from(row, 'sub') === 'xover1.mid', 'crossover: one behind another gives back its output when it is taken out', from(row, 'post_gain'));
+    check(schemCore.changed(edited(two, g => graphCore.connect(g, 'xover1.mid', 'sub')), two).join() === String(byName(two, 'sub').id), 'crossover: another output is a change');
+    check(graphCore.same(edited(two, g => graphCore.connect(g, 'xover1.low', 'sub')), two) && schemCore.sourceLabel(two, graphCore.inputsOf(two, byName(two, 'sub').id)[0]) === 'Low of Crossover 1' && schemCore.sourceLabel(two, graphCore.inputsOf(two, byName(two, 'drc').id)[0]) === 'Left/Right EQ', 'crossover: what a wire comes from, in words');
+
+    // Its outputs are on one side
+    const box = (flip, X = 10, Y = 10) => schemCore.rect({ kind: graphCore.TYPE.CROSSOVER, x: X, y: Y, flip }), pins = (r) => [0, 1, 2].map(out => { const p = schemCore.pinAt(schemCore.outOf(r, out), r.out[0]); return `${p.x - 200},${p.y - 200}`; }).join(' ');
+    check(pins(box(0)) === '34,48 84,48 134,48' && pins(box(1)) === '134,48 84,48 34,48' && pins(box(2)) === '168,4 168,24 168,44' && pins(box(3)) === '168,44 168,24 168,4', 'crossover: a pin for each output, in order', [0, 1, 2, 3].map(f => pins(box(f))));
+    check([0, 1, 2, 3].every(f => { const r = box(f), p = r.in.map(s => schemCore.pinAt(r, s)); return p.every(q => (q.x - 200) % 10 === 4 || q.x === 200) && p.every(q => (q.y - 200) % 10 === 4 || q.y === r.y); }) && box(0).in.join() === 'top,left' && box(2).in.join() === 'left,top', 'crossover: its input is at two sides, in the middle');
+    const turned = (flip, side) => { const n = { kind: graphCore.TYPE.CROSSOVER, flip }; schemCore.turn(n, side); return n.flip; };
+    check(turned(0, 'bottom') === 1 && turned(1, 'bottom') === 0 && turned(0, 'top') === 2 && turned(2, 'right') === 3 && turned(3, 'left') === 1, 'crossover: an output that is held turns the order round, an input the whole block');
+    let g = edited(shuffled(three), schemCore.arrange);
+    check(free(g) && x(g).flip === 1 && byName(g, 'sub').x > x(g).x && byName(g, 'mix1').x === x(g).x, 'crossover: arranged, its outputs are in the order of the blocks behind them', g.nodes.map(n => [graphCore.nameOf(g, n.id), n.x, n.y, n.flip]));
+
+    // Wires of several outputs do not lie on each other
+    const pieces = (way) => way.slice(1).map((q, i) => [way[i], q]), lie = ([a, b], [c, d]) => ['x', 'y'].some(k => { const l = k === 'x' ? 'y' : 'x'; return a[k] === b[k] && c[k] === d[k] && a[k] === c[k] && Math.min(Math.max(a[l], b[l]), Math.max(c[l], d[l])) - Math.max(Math.min(a[l], b[l]), Math.min(c[l], d[l])) > 1; });
+    const onEach = (g) => { const at = new Map(g.nodes.map(n => [n.id, schemCore.rect(n)])), r = [...schemCore.routes(g, at)].filter(([w]) => w.src === x(g).id).map(([, r]) => r.way); return r.some((a, i) => r.slice(i + 1).some(b => pieces(a).some(p => pieces(b).some(q => lie(p, q))))); };
+    const drawn = (flip, ...places) => edited({ nodes: [], wires: [] }, g => { g.nodes.push({ id: 32, kind: graphCore.TYPE.CROSSOVER, x: 60, y: 60, num: 1, flip }); places.forEach(([px, py], i) => { g.nodes.push({ id: 33 + i, kind: graphCore.TYPE.EQ, x: px, y: py, num: 3 + i, flip: 0 }); g.wires.push({ src: 32, out: i, dst: 33 + i, pin: 0 }); }); });
+    check(!onEach(g) && !onEach(drawn(0, [70, 64], [80, 64], [90, 64])) && !onEach(drawn(0, [30, 64], [40, 64], [50, 64])) && !onEach(drawn(0, [50, 64], [60, 64], [70, 64])) && !onEach(drawn(1, [70, 64], [60, 64], [50, 64])) && !onEach(drawn(2, [72, 56], [72, 60], [72, 64])), 'crossover: its wires run beside each other');
+
+    // Warnings
+    const low = (on, ways) => (id, out) => id === MODULE.SUB_EQ || id === x(three).id && on && out !== 2, say = (g, on = true, ways = 3, lp = low(on), phase = (id) => id === x(g).id && on) => schemCore.warnings(g, lp, phase, () => false, () => ({ on, ways })).join(' | ');
+    check(say(three) === '' && say(two) === '' && /No low-pass/.test(say(edited(two, g => graphCore.connect(g, 'xover1.high', 'sub')))), 'warning: the high band goes to the sub', [say(three), say(edited(two, g => graphCore.connect(g, 'xover1.high', 'sub')))]);
+    check(/DRC is not the last/.test(schemCore.warnings(two, low(true), () => false, (id) => id === x(two).id).join()), 'warning: a crossover that raises a band behind the DRC');
+    check(/Crossover 1 is off: each of its outputs gets the full range/.test(say(two, false)) && /No low-pass/.test(say(two, false)), 'warning: a crossover that is off', say(two, false));
+    check(/Crossover 1 has two ways: its output Mid is silent/.test(say(three, true, 2)) && say(two, true, 2) === '', 'warning: the middle band of two ways', say(three, true, 2));
+    const eqs = edited(three, g => { graphCore.add(g, 'eq', 'mix1.in1'); }), phase = (...on) => (id) => on.some(name => byName(eqs, name)?.id === id);
+    check(!/Mixer/.test(say(eqs, true, 3, undefined, phase('xover1', 'eq3'))), 'warning: filters behind one band cancel nothing, the other band has little of what they change', say(eqs, true, 3, undefined, phase('xover1', 'eq3')));
+    const past = edited(three, g => { graphCore.connect(g, 'comp', 'mix1'); });
+    check(/Mixer 1 adds/.test(say(past)), 'warning: a band and the music that did not go through the crossover', say(past));
+}
+
 // ── Wires that are laid by hand ──
 {
     const box = (x, y, flip) => schemCore.rect({ kind: 2, x, y, flip }), text = (r) => r ? r.way.map(q => `${q.x},${q.y}`).join(' ') : r;
@@ -537,6 +588,26 @@ send(CMD.SET_GRAPH, MODULE.SYSTEM); await settle();
         Math.abs(compGraph.gain({ points: points.map(([level, gain, width]) => ({ level, gain, width })), below, above, limits }, l) - Math.max(limits[0], Math.min(limits[1], gains[i])))))));
     check(Math.max(...off) < 1e-3, 'compander: the curve of the firmware', off);
     check(['4:1', '1:2', '1:1', '∞:1', '1:10', '20:1', '2.5:1'].join() === [0.25, 2, 1, 0.01, 10, 0.05, 0.4].map(compGraph.ratioText).join() && compGraph.ratioText(-1) === '∞:1', 'compander: ratios as text', [0.25, 2, 1, 0.01, 10, 0.05, 0.4].map(compGraph.ratioText));
+}
+
+// ── Curves of a Crossover: the graph calculates them by itself, the numbers are what the firmware did with tones ──
+{
+    const at = [50, 200, 500, 2000, 3000, 9000], floor = (x) => Math.max(-60, x);
+    const off = [
+        [{ ways: 3, link: false, freq: [200, 260, 2400, 3100], type: [3, 1, 7, 4], gain: [-3, 2, 4.5], invert: [0, 1, 0] },
+            [[-3.017, -6.01, -19.029, -43.025, -50.099, -60], [-55.294, -9.742, 1.267, -0.032, -2.953, -31.205], [-60, -60, -43.131, -7.271, 1.038, 4.494], [-3.037, -7.244, 2.013, 0.79, 2.087, 4.378]]],
+        [{ ways: 3, link: true, freq: [250, 250, 3000, 3000], type: [1, 1, 1, 1], gain: [0, 0, 0], invert: [0, 0, 0] },
+            [[-0.014, -2.982, -24.611, -60, -60, -60], [-55.932, -10.735, -0.533, -1.558, -6.021, -39.179], [-60, -60, -60, -15.707, -6.021, -0.096], [0, 0, 0, 0, 0, 0]]],
+        [{ ways: 3, link: true, freq: [120, 120, 2000, 2000], type: [2, 2, 0, 0], gain: [0, 1, 0], invert: [0, 0, 1] },
+            [[-0.008, -35.641, -60, -60, -60, -60], [-59.847, 0.769, 0.475, -5.021, -9.259, -26.013], [-60, -40.255, -24.631, -6.021, -3.184, -0.396], [0.001, 0.975, 0.944, 0.514, 0.319, 0.047]]],
+        [{ ways: 3, link: true, freq: [400, 400, 900, 900], type: [5, 5, 2, 2], gain: [0, 0, -6], invert: [0, 0, 0] },
+            [[0, -0.017, -8.427, -55.965, -60, -60], [-60, -24.101, -0.752, -55.58, -60, -60], [-60, -60, -47.609, -6.014, -6.001, -6], [0.002, 0.51, 2.281, -5.958, -5.994, -6]]],
+        [{ ways: 2, link: true, freq: [500, 500, 3000, 3000], type: [6, 6, 1, 1], gain: [0, 0, 0], invert: [0, 0, 1] },
+            [[-0.027, -0.448, -3.01, -20.383, -27.199, -46.563], [-60, -60, -60, -60, -60, -60], [-35.893, -12.964, -3.01, -0.17, -0.075, -0.008], [0.111, 1.325, 2.681, 0.623, 0.296, 0.033]]],
+        [{ ways: 2, link: false, freq: [80, 110, 3000, 3000], type: [0, 7, 1, 1], gain: [6, 0, 0], invert: [0, 0, 0] },
+            [[3.136, -11.207, -26.056, -49.956, -57.023, -60], [-60, -60, -60, -60, -60, -60], [-15.893, -0.857, -0.135, -0.008, -0.004, 0], [3.595, -3.588, -0.58, -0.036, -0.016, -0.002]]]
+    ].map(([set, want]) => { const { bands, sum } = xoverGraph.response({ ...set, q: [0.70711, 0.5412, 1.30656] }, at); return Math.max(...[...bands, sum].flatMap((got, b) => got.map((db, i) => Math.abs(floor(db) - want[b][i])))); });
+    check(Math.max(...off) < 0.03, 'crossover: the curves of the firmware, for every filter', off);
 }
 
 // ── Load of the cores ──

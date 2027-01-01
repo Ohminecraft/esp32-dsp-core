@@ -4,18 +4,18 @@
 #include <array>
 #include "effects/dsp_graph.h"
 
-// The types of effects there are: all but 6, which was Virtual Bass
+// The types of effects there are: all but 6, which was Virtual Bass, and 15, one side of a crossover
 static constexpr auto TYPES = [] {
-    std::array<uint8_t, BLOCK_TYPES - 2> all{};
+    std::array<uint8_t, BLOCK_TYPES - 3> all{};
     size_t n = 0;
-    for (uint8_t t = 1; t < BLOCK_TYPES; t++) if (t != BLOCK_OLD_VIRTUAL_BASS) all[n++] = t;
+    for (uint8_t t = 1; t < BLOCK_TYPES; t++) if (t != BLOCK_OLD_VIRTUAL_BASS && t != BLOCK_OLD_CROSSOVER) all[n++] = t;
     return all;
 }();
 
-// A new effect on the wire that feeds `before`
-static void insert(DspGraph& g, uint8_t id, uint8_t type, uint8_t before) {
+// A new effect on the wire that feeds `before`; `out`: the output of a crossover that goes on
+static void insert(DspGraph& g, uint8_t id, uint8_t type, uint8_t before, uint8_t out = 0) {
     g.node[g.nNodes++] = { id, type, 0, 0, 2 };
-    for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == before) { g.wire[g.nWires++] = { id, before, 0, 0, 0 }; g.wire[i].dst = id; return; }
+    for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == before) { g.wire[g.nWires++] = { id, before, 0, 0, 0, out }; g.wire[i].dst = id; return; }
 }
 // A mixer on the wire that feeds `before`: what came there on input 0, `dry` on input 1
 static void insertMixer(DspGraph& g, uint8_t id, uint8_t before, uint8_t dry, int16_t gain = 0, uint8_t flags = 0) {
@@ -32,9 +32,9 @@ static void setName(DspGraph& g, uint8_t id, const char* name) {
 }
 // Closes the gap
 static void removeNode(DspGraph& g, uint8_t id) {
-    uint8_t src = 0xFF;
-    for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == id) { src = g.wire[i].src; g.wire[i] = g.wire[--g.nWires]; break; }
-    for (int i = 0; i < g.nWires; i++) if (g.wire[i].src == id) g.wire[i].src = src;
+    uint8_t src = 0xFF, out = 0;
+    for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == id) { src = g.wire[i].src; out = g.wire[i].out; g.wire[i] = g.wire[--g.nWires]; break; }
+    for (int i = 0; i < g.nWires; i++) if (g.wire[i].src == id) { g.wire[i].src = src; g.wire[i].out = out; }
     for (int i = 0; i < g.nNodes; i++) if (g.node[i].id == id) { g.node[i] = g.node[--g.nNodes]; break; }
     g.node[g.nNodes] = {}; g.wire[g.nWires] = {};
 }

@@ -26,9 +26,10 @@ struct Draw {
     uint8_t add(uint8_t what) { return what >= 0x80 ? put((uint8_t)(0xC0 + g.nNodes + left), what) : put(what, builtinType(what)); }
     uint8_t more(uint8_t type) { return put((uint8_t)(BLOCK_ID_ADDED + nMore++), type); }                       // an added block
     int nMore = 0, left = 0;            // left: blocks that another drawing has more, for the same IDs in both
-    void wire(uint8_t a, uint8_t b, uint8_t pin = 0, bool inv = false, float db = 0) {
-        g.wire[g.nWires++] = { a, b, pin, (uint8_t)inv, (int16_t)lroundf(db * 256) };
+    void wire(uint8_t a, uint8_t b, uint8_t pin = 0, bool inv = false, float db = 0, uint8_t out = 0) {
+        g.wire[g.nWires++] = { a, b, pin, (uint8_t)inv, (int16_t)lroundf(db * 256), out };
     }
+    void output(uint8_t a, uint8_t out, uint8_t b, uint8_t pin = 0) { wire(a, b, pin, false, 0, out); }         // from one of a crossover
     uint8_t after(uint8_t src, uint8_t what) { const uint8_t n = add(what); wire(src, n); return n; }
     uint8_t moreAfter(uint8_t src, uint8_t type) { const uint8_t n = more(type); wire(src, n); return n; }
     uint8_t between(uint8_t a, uint8_t b, uint8_t type) {                                                       // an added block into the wire a -> b
@@ -67,28 +68,30 @@ static void expect(const Draw& d, GraphError err, uint8_t node, const char* name
 // ── A tiny world to run programs in: whole numbers and halves, so sums are exact in any order ───────────────
 static const int N = 4, BLOCKS = 3;
 typedef std::vector<float> Block;       // N stereo frames
-struct States { float s[128] = {}; };
-static void moduleRun(uint8_t id, float* b, States& st) {
-    for (int i = 0; i < 2 * N; i++) { st.s[id] = fmodf(b[i] * (float)(1 + id % 5) + (float)id + st.s[id], 1024.0f); b[i] = st.s[id]; }
+struct States { float s[GRAPH_MAX_OUTPUTS][128] = {}; };
+static void moduleRun(uint8_t id, uint8_t part, float* b, States& st) {                // part: a crossover makes another sound at each of its outputs
+    float& s = st.s[part][id];
+    for (int i = 0; i < 2 * N; i++) { s = fmodf(b[i] * (float)(1 + (id + part) % 5) + (float)(id + 7 * part) + s, 1024.0f); b[i] = s; }
 }
 static Block input(int blk) { Block b(2 * N); for (int i = 0; i < 2 * N; i++) b[i] = (float)((blk * 37 + i * 11) % 64); return b; }
 static Block second(int blk) { Block b(2 * N); for (int i = 0; i < 2 * N; i++) b[i] = (float)((blk * 23 + i * 7 + 5) % 32); return b; }
 static int g_blk = 0;                   // the block that is evaluated
 
 // Direct evaluation of the drawing: every node computed once from its inputs
-static Block evalNode(const DspGraph& g, uint8_t id, const Block& in, States& st, std::vector<int>& done, std::vector<Block>& val) {
-    int i = 0; while (g.node[i].id != id) i++;
+static Block evalNode(const DspGraph& g, uint8_t id, const Block& in, States& st, std::vector<int>& done, std::vector<Block>& val, uint8_t part = 0) {
+    int n = 0; while (g.node[n].id != id) n++;
+    const int i = n * GRAPH_MAX_OUTPUTS + part;
     if (done[i]) return val[i];
     Block out(2 * N, 0.0f);
-    const uint8_t kind = g.node[i].kind;
+    const uint8_t kind = g.node[n].kind;
     if (kind == GRAPH_KIND_IN) out = in;
     if (kind == GRAPH_KIND_IN_AUX) out = second(g_blk);
     for (int w = 0; w < g.nWires; w++) if (g.wire[w].dst == id) {
-        const Block a = evalNode(g, g.wire[w].src, in, st, done, val);
+        const Block a = evalNode(g, g.wire[w].src, in, st, done, val, g.wire[w].out);
         for (int k = 0; k < 2 * N; k++) out[k] += kind != GRAPH_KIND_MIXER ? a[k] : g.wire[w].flags & GRAPH_WIRE_OFF ? 0.0f : g.wire[w].flags & GRAPH_WIRE_INVERT ? -a[k] : a[k];
     }
     if (kind == GRAPH_KIND_MONO) for (int k = 0; k < N; k++) out[2 * k] = out[2 * k + 1] = 0.5f * (out[2 * k] + out[2 * k + 1]);
-    if (kind < 0x80) moduleRun(id, out.data(), st);
+    if (kind < 0x80) moduleRun(id, part, out.data(), st);
     done[i] = 1; val[i] = out;
     return out;
 }
@@ -97,7 +100,7 @@ static Result evaluate(const DspGraph& g, bool subOn) {
     Result r; States st; uint8_t out = 0, sout = 0;
     for (int i = 0; i < g.nNodes; i++) { if (g.node[i].kind == GRAPH_KIND_OUT) out = g.node[i].id; if (g.node[i].kind == GRAPH_KIND_OUT_SUB) sout = g.node[i].id; }
     for (int b = 0; b < BLOCKS; b++) {
-        std::vector<int> done(g.nNodes); std::vector<Block> val(g.nNodes);
+        std::vector<int> done(g.nNodes * GRAPH_MAX_OUTPUTS); std::vector<Block> val(g.nNodes * GRAPH_MAX_OUTPUTS);
         g_blk = b;
         const Block in = input(b), m = evalNode(g, out, in, st, done, val);
         r.main.insert(r.main.end(), m.begin(), m.end());
@@ -107,7 +110,7 @@ static Result evaluate(const DspGraph& g, bool subOn) {
 }
 static void runMask(const GraphProgram& p, uint64_t mask, float* const* buf, States& st) {
     for (int i = 0; i < p.nSteps; i++) if ((mask >> i) & 1) {
-        if (p.step[i].op == GRAPH_OP_MODULE) moduleRun(p.step[i].block, buf[p.step[i].dst], st);
+        if (p.step[i].op == GRAPH_OP_MODULE) moduleRun(p.step[i].block, p.step[i].pin, buf[p.step[i].dst], st);
         else graphRunUtility(p.step[i], buf, N);
     }
 }
@@ -145,6 +148,7 @@ static DspGraph randomGraph() {
     if (!rnd(3)) d.between(d.sgain, d.sout, BLOCK_LIMITER);
     for (int id = 1; id <= 0x15; id++) if (builtinType(id) && id != MODULE_ID_MMPARAM_GAIN && id != MODULE_ID_PRE_EQ && id != MODULE_ID_POST_GAIN && id != MODULE_ID_SUB_GAIN) mods.push_back(id);
     for (int i = 0; i < 12; i++) mods.push_back((uint8_t)(0x80 + TYPES[rnd(sizeof(TYPES))]));
+    for (int i = rnd(4); i > 0; i--) mods.push_back(0x80 + BLOCK_CROSSOVER);
     for (size_t i = mods.size(); i > 1; i--) std::swap(mods[i - 1], mods[rnd((int)i)]);
     auto grow = [&](int count, std::vector<uint8_t>& src) {
         for (int i = 0; i < count && d.g.nNodes < GRAPH_MAX_NODES - 1 && d.g.nWires < GRAPH_MAX_WIRES - 7; i++) {
@@ -162,6 +166,7 @@ static DspGraph randomGraph() {
     if (aux && rnd(2)) sub.insert(sub.begin(), in2);
     grow(rnd(8), sub);
     d.wire(sub.back(), d.sgain);
+    for (int i = 0; i < d.g.nWires; i++) if (graphFindNode(d.g, d.g.wire[i].src)->kind == BLOCK_CROSSOVER) d.g.wire[i].out = (uint8_t)rnd(3);
     for (int i = d.g.nNodes; i > 1; i--) std::swap(d.g.node[i - 1], d.g.node[rnd(i)]);       // the order of the lists means nothing
     for (int i = d.g.nWires; i > 1; i--) std::swap(d.g.wire[i - 1], d.g.wire[rnd(i)]);
     return d.g;
@@ -175,7 +180,7 @@ static void testBlob() {
     graphFromChains(MAIN, sizeof(MAIN), SUB, sizeof(SUB), 3, g);
     uint8_t b[GRAPH_BLOB_MAX];
     size_t n = graphPack(g, b);
-    check(n == 233 && b[0] == 2 && b[3] == 3 && b[4] == 0 && b[5] == 0 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
+    check(n == 233 && b[0] == 2 && b[3] == 7 && b[4] == 0 && b[5] == 0 && graphUnpack(b, n, back) && sameGraph(g, back), "blob: factory graph in 233 bytes, read back equal");
     bool ok = true;
     for (int i = 0; i < 300; i++) { const DspGraph r = randomGraph(); const size_t m = graphPack(r, b); ok = ok && m <= GRAPH_BLOB_MAX && graphUnpack(b, m, back) && sameGraph(r, back); }
     check(ok, "blob: random graphs with mixers, gains, polarity and inputs that are off read back equal");
@@ -444,6 +449,57 @@ static void testChains() {
     { DspGraph e{}; check(!graphToChains(e, m, nm, s, ns, tap), "chains: an empty drawing"); }
 }
 
+// ── A block with several outputs ────────────────────────────────────────────
+static int countSteps(uint8_t op, uint8_t block = 0) { int n = 0; for (int i = 0; i < prog.nSteps; i++) n += prog.step[i].op == op && (!block || prog.step[i].block == block); return n; }
+/** Compiles, and every split gives what the drawing says. */
+static bool runsLikeDrawn(const DspGraph& g, int buffers = 4, bool monoSub = false) {
+    const GraphResult q = build(g, buffers, true, monoSub);
+    if (q.err != GRAPH_OK) { printf("      got error %d at node %d\n", q.err, q.node); return false; }
+    const Result on = evaluate(g, true), off = evaluate(g, false); bool same = true;
+    for (size_t k = 2; k <= prog.nMain; k++) for (size_t j = 0; j <= prog.nSub; j++) {
+        size_t kk = k, jj = j; graphClampCut(prog, kk, jj); if (kk != k || jj != j) continue;
+        const Result a = execute(prog, true, k, j), b = execute(prog, false, k, j);
+        same = same && a.main == on.main && a.sub == on.sub && b.main == off.main;
+    }
+    return same;
+}
+static void testOutputs() {
+    enum { LO, MI, HI };
+    { Base d; const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER); d.output(x, LO, d.sgain); d.output(x, HI, d.post);
+      check(runsLikeDrawn(d.g, 2) && countSteps(GRAPH_OP_MODULE, x) == 2, "outputs: low to the sub, high to the main output, in two buffers");
+      int at = -1, low = -1; for (int i = 0; i < prog.nSteps; i++) { if (prog.step[i].align) at = i; if (prog.step[i].block == x && prog.step[i].pin == LO) low = i; }
+      check(at >= 0 && prog.step[at].op == GRAPH_OP_COPY && at < low && prog.step[low].use == GRAPH_USE_SUB, "outputs: the sub is delayed in front of its side of the crossover");
+      check(build(d.g, 2, true, true).err == GRAPH_OK && countSteps(GRAPH_OP_MONO) == 1 && countSteps(GRAPH_OP_COPY) == 0, "outputs: a sub with one channel, as on the classic ESP32"); }
+    { Base d; const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER), m = d.add(GRAPH_KIND_MIXER); d.output(x, LO, d.sgain); d.output(x, MI, m, 0); d.output(x, HI, m, 1); d.wire(m, d.post);
+      check(runsLikeDrawn(d.g, 3) && countSteps(GRAPH_OP_MODULE, x) == 3, "outputs: three ways, two of them into a mixer, in three buffers"); }
+    { Base d; d.plainSub(); const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER), m = d.add(GRAPH_KIND_MIXER); for (int o = 0; o < 3; o++) d.output(x, (uint8_t)o, d.moreAfter(d.pre, BLOCK_EQ) ? m : m, (uint8_t)o); d.wire(m, d.post);
+      check(runsLikeDrawn(d.g, 4), "outputs: all three into one mixer, as a multi-band path"); }
+    { Base d; d.plainSub(); const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER); d.output(x, HI, d.post); d.after(x, MODULE_ID_DRC);
+      check(runsLikeDrawn(d.g, 2) && countSteps(GRAPH_OP_MODULE, x) == 1 && prog.step[prog.laneMain[2]].pin == HI, "outputs: one that leads nowhere is not calculated"); }
+    { Base d; d.plainSub(); const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER), m = d.add(GRAPH_KIND_MIXER); d.output(x, MI, m, 0); d.output(x, MI, d.moreAfter(d.pre, BLOCK_EQ), 0); d.g.nWires--; const uint8_t e = d.more(BLOCK_EQ); d.output(x, MI, e); d.wire(e, m, 1); d.wire(m, d.post);
+      check(runsLikeDrawn(d.g) && countSteps(GRAPH_OP_MODULE, x) == 1, "outputs: one that leads to two places is calculated once"); }
+    { Base d; d.plainSub(); const uint8_t x = d.more(BLOCK_CROSSOVER); d.output(x, LO, d.sgain == 0 ? d.sgain : d.moreAfter(d.pre, BLOCK_EQ)); d.g.nWires -= 2; d.output(x, HI, d.post); expect(d, GRAPH_ERR_OPEN_INPUT, x, "outputs: a crossover without an input"); }
+    { Base d; d.plainSub(); const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER); d.output(x, 3, d.post); expect(d, GRAPH_ERR_WIRE, x, "outputs: a fourth one"); }
+    for (uint8_t t : TYPES) if (t != BLOCK_CROSSOVER) { Base d; d.plainSub(); const uint8_t e = d.moreAfter(d.pre, t); d.output(e, 1, d.post); if (build(d.g).err != GRAPH_ERR_WIRE) check(false, "outputs: a second one of another effect"); }
+    { Base d; d.plainSub(); const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER), e = d.more(BLOCK_EQ), m = d.add(GRAPH_KIND_MIXER); d.output(x, LO, e); d.output(x, HI, m, 1); d.wire(e, m, 0); d.wire(m, d.post); d.g.wire[d.g.nWires - 5].src = e; expect(d, GRAPH_ERR_LOOP, 0xFF, "outputs: a loop through one of them"); }
+    // One behind the other: the order of the list means nothing
+    for (bool turned : { false, true }) { Base d; d.plainSub(); const uint8_t a = d.moreAfter(d.pre, BLOCK_CROSSOVER), b = d.more(BLOCK_CROSSOVER), m = d.add(GRAPH_KIND_MIXER);
+      d.output(a, MI, b); for (int o = 0; o < 3; o++) d.output(b, (uint8_t)o, m, (uint8_t)o); d.output(a, LO, m, 3); d.wire(m, d.post); if (turned) for (int i = 0; i < d.g.nNodes / 2; i++) std::swap(d.g.node[i], d.g.node[d.g.nNodes - 1 - i]);
+      check(runsLikeDrawn(d.g, 5) && countSteps(GRAPH_OP_MODULE, a) == 2 && countSteps(GRAPH_OP_MODULE, b) == 3, turned ? "outputs: a crossover behind another one, turned round" : "outputs: a crossover behind another one"); }
+    // Each output that is used counts as an effect: there is a limit of what one pass can have
+    for (int n : { 8, 20 }) {
+        Base d; d.plainSub(); uint8_t at = d.pre;
+        for (int i = 0; i < n && d.g.nNodes + 2 < GRAPH_MAX_NODES && d.g.nWires + 5 < GRAPH_MAX_WIRES; i++) { const uint8_t x = d.moreAfter(at, BLOCK_CROSSOVER), m = d.add(GRAPH_KIND_MIXER); for (int o = 0; o < 3; o++) d.output(x, (uint8_t)o, m, (uint8_t)o); at = m; }
+        d.wire(at, d.post); const GraphError e = build(d.g).err;
+        check(n == 8 ? e == GRAPH_OK || e == GRAPH_ERR_STEPS : e == GRAPH_ERR_LIMIT, n == 8 ? "outputs: eight crossovers with three ways in a row" : "outputs: more than one pass can have are refused"); }
+    // Stored in the wire, next to the input of a mixer
+    { Base d; d.plainSub(); const uint8_t x = d.moreAfter(d.pre, BLOCK_CROSSOVER), m = d.add(GRAPH_KIND_MIXER); d.output(x, MI, m, 3); d.output(x, HI, m, 1); d.g.wire[d.g.nWires - 1].flags = GRAPH_WIRE_INVERT | GRAPH_WIRE_EARLY; d.wire(m, d.post);
+      static uint8_t b[GRAPH_BLOB_MAX]; DspGraph back{}; const size_t n = graphPack(d.g, b); const uint8_t* w = b + 8 + 5 * d.g.nNodes + 5 * (d.g.nWires - 3);
+      check(b[0] == 2 && (b[3] & GRAPH_FLAG_OUTPUTS) && w[2] == (3 | 1 << 3) && w[7] == (1 | 2 << 3 | 0x80 | 0x20) && graphUnpack(b, n, back) && sameGraph(d.g, back), "outputs: bits 3 and 4 of the pin in the blob"); }
+    // The crossover of older firmware, one side of it per block, is a type of its own, see newCrossovers()
+    { Base d; d.wire(d.pre, d.post); d.plainSub(); d.put(0x20, BLOCK_OLD_CROSSOVER); expect(d, GRAPH_ERR_MODULE, 0x20, "outputs: the type of the old crossover is not used again"); }
+}
+
 // ── Delay compensation ──────────────────────────────────────────────────────
 // What each block adds, by its ID; only effects that can have a lookahead have one
 static int ownDelay(const DspGraph& g, uint8_t id, const std::vector<int>& d) {
@@ -694,6 +750,7 @@ int main() {
     { const GraphWire off = { 1, 2, 0, GRAPH_WIRE_OFF, 256 }, loud = { 1, 2, 0, 0, 32767 }, one = { 1, 2, 0, 0, 0 };
       check(graphWireGain(off) == 0.0f && fabsf(graphWireGain(loud) - 15.8489f) < 1e-3f && graphWireGain(one) == 1.0f, "mixer input: off, at most +24 dB, 0 dB is exactly 1"); }
     testAux();
+    testOutputs();
     testDelays();
 
     // ── Random graphs ──
@@ -701,7 +758,7 @@ int main() {
     for (int n = 0; n < 20000; n++) {
         const DspGraph rg = randomGraph();
         const GraphResult q = build(rg, 4);
-        if (q.err != GRAPH_OK) { if (q.err == GRAPH_ERR_BUFFERS || q.err == GRAPH_ERR_STEPS) refused++; else { if (!other++) printf("      first unexpected error %d at node %d\n", q.err, q.node); } continue; }
+        if (q.err != GRAPH_OK) { if (q.err == GRAPH_ERR_BUFFERS || q.err == GRAPH_ERR_STEPS || q.err == GRAPH_ERR_LIMIT) refused++; else { if (!other++) printf("      first unexpected error %d at node %d\n", q.err, q.node); } continue; }
         compiled++;
         for (int i = 0; i < prog.nSteps; i++) { copies += prog.step[i].op == GRAPH_OP_COPY; mixes += prog.step[i].op == GRAPH_OP_ADD; }
         const Result on = evaluate(rg, true), off = evaluate(rg, false);

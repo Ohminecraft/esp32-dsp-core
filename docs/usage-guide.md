@@ -51,15 +51,17 @@ The drawing is what the device runs: every block is one effect, the wires are th
 | save the drawing as a file, open one | **Export**, **Import**, see [Files](#files) |
 | hear two settings in turn | **Compare**, see [A and B](#a-and-b) |
 
-New blocks start switched off, so that you can set them up first. Only the gain block starts switched on.
+New blocks start switched off, so that you can set them up first. Only Gain, Crossover and Mixer are on from the start.
 
 **Wires laid by hand** keep their way when you move a block, only their ends follow. Move the blocks at both ends together, and the way moves along. If the way no longer fits, for example because a block was turned, the app routes that wire itself. Laid by hand, a wire may also run behind other blocks. The way belongs to the drawing: **Apply** sends it to the device, presets and files hold it. A preset with such a wire cannot be read by firmware that is older than this feature. **Arrange** and **Factory** route all wires anew.
 
 Blocks glide to their new place after Undo, Redo and Arrange, and the blocks that changed light up after **Apply**. If your system is set to reduce motion, all this happens at once.
 
-**The way to the sub** can leave the main path after any block. Put an EQ with a low pass or a Crossover into it, otherwise the sub gets the full range. The app warns if there is none.
+**The way to the sub** can leave the main path after any block. Put an EQ with a low pass into it, or feed it from the output Low of a Crossover, otherwise the sub gets the full range. The app warns if there is none.
 
 The sub output has two channels. The factory drawing has a **Mono** block on the way there, so both carry (L+R)/2. Remove it, and the sub output is stereo: left on one channel of the second DAC, right on the other. The classic ESP32 has only one channel there and mixes to mono by itself.
+
+**Crossover** has an output for each band, **Low**, **Mid** and **High**. Drag a wire from the one you need; if you drop a wire on the block, it takes the nearest output. Put into the main path, the block hands on High, in the path to the sub it hands on Low. An output without a wire is heard nowhere. Mid is only shown with [three ways](./parameter-tuning.md#crossover); if you connect it before the first **Apply**, the block starts with three. Hold an output for half a second to change the places of Low and High, hold the input to have the outputs at the other side of the block. For a 2.1 system with three ways, connect Low to **Mono**, and Mid and High to a Mixer in front of Post Gain. Set both inputs of that Mixer to 0 dB.
 
 **Mixer** adds signals, so that a part of the music can take another way, for example a strongly compressed branch next to the original. Put the Mixer into a wire, then draw further wires to it, up to four. Its panel has a switch, gain, phase and [Sync delay](./parameter-tuning.md#mixer) for each input. A new input starts at -6 dB. What you set there is heard at once if the input is on the device already, otherwise after **Apply**. The classic ESP32 cannot run mixers.
 
@@ -90,6 +92,7 @@ The numbers beside the zoom buttons are the load of the two cores. The load of a
 | no low-pass on the way to the sub | the sub gets the full range |
 | a main output that is mono | its signal comes from a Mono block |
 | a Mixer | it adds a signal with filters to one without, and parts of the range can cancel out |
+| a Crossover | it is switched off, and each of its outputs carries the full range, or Mid has a wire while the block has only two ways |
 | a core with almost no time left | its load is above 90 %, the sound can drop out |
 
 <a name="a-and-b"></a>
@@ -231,6 +234,7 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `graph add eq before drc`, then `graph apply` | add a block |
 | `graph connect eq1 mono` | take the signal of the sub after EQ 1 |
 | `graph remove mono` | make the sub output stereo |
+| `graph add xover before post_gain`, `graph connect xover1.low mono` | a [crossover](./parameter-tuning.md#crossover): High goes on to Post Gain, Low to the sub |
 | `graph add mix before drc`, `graph connect comp mix1` | a mixer in front of the DRC, and a second signal into it |
 | `graph add comp before mix1.in2` | a block into the wire of its second input |
 | `set mix1.in2 gain=-3 invert=on` | set an input of the mixer that is in use |
@@ -509,15 +513,17 @@ Hình vẽ là đúng những gì thiết bị đang chạy: mỗi khối là m�
 | lưu hình vẽ thành file, mở file | **Export**, **Import**, xem [File](#file) |
 | nghe lần lượt hai bộ thiết lập | **Compare**, xem [A và B](#a-va-b) |
 
-Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng khối Gain bật sẵn.
+Khối mới thêm ở trạng thái tắt để chỉnh xong rồi mới bật. Riêng Gain, Crossover và Mixer bật sẵn.
 
 **Dây tự đi** giữ nguyên đường khi bạn di chuyển khối, chỉ hai đầu dây chạy theo. Di chuyển cả hai khối ở hai đầu cùng lúc thì đường đi theo luôn. Nếu đường đó không còn hợp, ví dụ vì khối đã bị đổi chiều, app tự đi dây đó. Dây tự đi cũng có thể chạy phía sau khối khác. Đường đi thuộc về hình vẽ: **Apply** gửi nó đến thiết bị, preset và file đều lưu. Preset có dây như vậy thì firmware cũ hơn không đọc được. **Arrange** và **Factory** đi lại toàn bộ dây.
 
 Các khối trượt đến chỗ mới sau Undo, Redo và Arrange, và khối nào vừa đổi thì sáng lên sau **Apply**. Nếu hệ điều hành đang đặt giảm chuyển động thì mọi thứ đổi ngay lập tức.
 
-**Đường ra sub** có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass hoặc một Crossover trên đường này, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
+**Đường ra sub** có thể lấy tín hiệu sau bất kỳ khối nào của đường chính. Nên có một EQ low pass trên đường này, hoặc lấy tín hiệu từ ngõ ra Low của một Crossover, nếu không sub nhận cả dải tần. App sẽ cảnh báo khi thiếu.
 
 Ngõ ra sub có hai kênh. Sơ đồ xuất xưởng có khối **Mono** trên đường này nên cả hai kênh đều là (L+R)/2. Xoá khối đó thì ngõ ra sub thành stereo: trái ra một kênh của DAC thứ hai, phải ra kênh kia. ESP32 đời cũ chỉ có một kênh ở đây và tự trộn thành mono.
+
+**Crossover** có một ngõ ra cho mỗi dải: **Low**, **Mid** và **High**. Cần dải nào thì kéo dây từ ngõ ra đó; nếu kéo dây thả lên khối thì dây lấy ngõ ra gần nhất. Khi đặt khối vào đường chính thì High đi tiếp, đặt vào đường sub thì Low đi tiếp. Ngõ ra không có dây thì không nghe thấy ở đâu cả. Mid chỉ hiện khi chia [ba đường](./parameter-tuning.md#crossover-1); nếu bạn nối dây từ Mid trước lần **Apply** đầu tiên thì khối tự bắt đầu với ba đường. Giữ một ngõ ra nửa giây để đổi chỗ Low và High, giữ ngõ vào để chuyển các ngõ ra sang cạnh khác của khối. Với hệ 2.1 chia ba đường: nối Low vào **Mono**, còn Mid và High vào một Mixer đặt trước Post Gain. Hai ngõ vào của Mixer đó đặt 0 dB.
 
 **Mixer** cộng các tín hiệu lại, để một phần nhạc đi theo đường khác, ví dụ một nhánh nén mạnh chạy song song với tín hiệu gốc. Đặt Mixer vào một dây rồi kéo thêm dây đến nó, tối đa bốn dây. Bảng chỉnh có công tắc, gain, đảo pha và [Sync delay](./parameter-tuning.md#mixer) cho từng ngõ vào, ngõ mới để sẵn -6 dB. Ngõ nào đã có trên thiết bị thì chỉnh là nghe thấy ngay, ngõ mới vẽ thì phải bấm **Apply**. ESP32 đời cũ không chạy được Mixer.
 
@@ -548,6 +554,7 @@ Hai con số cạnh nút zoom là tải của hai nhân. Tải của từng kh�
 | đường ra sub không có low-pass | sub nhận cả dải tần |
 | ngõ ra chính là mono | tín hiệu của nó lấy từ một khối Mono |
 | Mixer | cộng tín hiệu đã qua filter với tín hiệu chưa qua, một phần dải tần có thể triệt nhau |
+| Crossover | khối đang tắt nên ngõ ra nào cũng mang cả dải tần, hoặc Mid có dây trong khi khối chỉ chia hai đường |
 | một nhân gần hết thời gian xử lý | tải trên 90 %, tiếng có thể bị ngắt |
 
 <a name="a-va-b"></a>
@@ -679,6 +686,7 @@ Nếu app báo chip không trả lời: giữ **BOOT**, nhấn **RESET**, thả 
 Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `help eq1` cho biết tham số của khối và phạm vi. Các lệnh thường dùng nằm trong [bảng ở phần tiếng Anh](#6-cli-tab).
 
 - `graph add`, `graph connect`... chỉ là bản nháp, phải có `graph apply`.
+- `graph add xover before post_gain` rồi `graph connect xover1.low mono` để [chia tần](./parameter-tuning.md#crossover-1): High đi tiếp vào Post Gain, Low ra sub.
 - `graph add mix before drc` rồi `graph connect comp mix1` để trộn thêm tín hiệu sau Compander, `set mix1.in2 gain=-3` chỉnh ngõ vào thứ hai, `graph add comp before mix1.in2` đặt thêm khối vào nhánh đó.
 - `graph add mix before menu_gain`, `graph add aux` rồi `graph connect aux mix1` để trộn [ngõ vào thứ hai](#khoi-aux-in) với ngõ thứ nhất, `set sys.source aux` để chỉ nghe ngõ thứ hai.
 - `graph remove mono` cho ngõ ra sub thành stereo, `graph name eq3 Loa trước` đặt tên cho khối.

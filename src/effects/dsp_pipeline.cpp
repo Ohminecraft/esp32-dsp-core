@@ -156,6 +156,9 @@ void DspPipeline::init(int32_t sampleRate, int32_t numChannels) {
 // A step that brings one input into a mixer; its module is a MixInput
 static inline bool isMix(const GraphStep& s) { return s.op == GRAPH_OP_GAIN || s.op == GRAPH_OP_ADD; }
 
+// Does this step run block m, or one of its outputs?
+static inline bool isStepOf(const GraphStep& s, const DspModule& m) { return s.m && s.m == const_cast<DspModule&>(m).part(s.pin); }
+
 static DspModule* findBlock(DspModule* list, uint8_t id) {
     while (list && list->getModuleId() != id) list = list->nextBlock;
     return list;
@@ -201,8 +204,8 @@ GraphResult DspPipeline::prepareGraph(GraphUpdate& u) const {
             u.freshMix = s.m;
         }
         if (s.op != GRAPH_OP_MODULE) continue;
-        s.m = findBlock(u.fresh, s.block);
-        if (!s.m) s.m = getModuleById(s.block);
+        DspModule* m = findBlock(u.fresh, s.block);
+        s.m = (m ? m : getModuleById(s.block))->part(s.pin);
     }
     for (size_t i = 0; !_hasAux && i < u.graph.nNodes; i++) {           // the port of the second input is opened when the graph is in use
         const GraphNode& n = u.graph.node[i];
@@ -309,7 +312,7 @@ bool DspPipeline::setMixerInput(uint8_t mixer, uint8_t pin, uint8_t what, float 
 }
 
 static bool usesBlock(const GraphProgram& p, const DspModule* m) {
-    for (size_t i = 0; i < p.nSteps; i++) if (p.step[i].m == m) return true;
+    for (size_t i = 0; i < p.nSteps; i++) if (isStepOf(p.step[i], *m)) return true;
     return false;
 }
 
@@ -365,12 +368,15 @@ bool DspPipeline::runs(const DspModule& m) const {
     const uint8_t on = GRAPH_USE_MAIN;
 #endif
     const GraphProgram& p = _prog[_next];
-    for (size_t i = 0; i < p.nSteps; i++) if (p.step[i].m == &m) return (p.step[i].use & on) != 0;
+    for (size_t i = 0; i < p.nSteps; i++) if (isStepOf(p.step[i], m) && (p.step[i].use & on)) return true;
     return false;
 }
 
 uint16_t DspPipeline::getLoad(const DspModule& m) const {
-    const float load = _cycPerSample > 0.0f ? 1000.0f * (float)m.loadCyc / (_cycPerSample * DSP_FRAME_SIZE) : 0.0f;
+    uint32_t cycles = m.loadCyc;
+    const GraphProgram& p = _prog[_next];
+    for (size_t i = 0; i < p.nSteps; i++) if (p.step[i].m != &m && isStepOf(p.step[i], m)) cycles += p.step[i].m->loadCyc;      // its outputs
+    const float load = _cycPerSample > 0.0f ? 1000.0f * (float)cycles / (_cycPerSample * DSP_FRAME_SIZE) : 0.0f;
     return load < 65535.0f ? (uint16_t)(load + 0.5f) : 65535;
 }
 

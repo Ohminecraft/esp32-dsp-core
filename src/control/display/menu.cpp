@@ -639,7 +639,9 @@ void Menu::buildEffects() {
         const size_t n = pl.getLane(sub, m);
         for (size_t i = 0; i < n; i++) {
             const uint8_t id = m[i]->getModuleId();
-            if (id != MODULE_ID_MMPARAM_GAIN && id != MODULE_ID_PRE_EQ) add(id, m[i], sub);       // volume and tone: home page
+            bool there = id == MODULE_ID_MMPARAM_GAIN || id == MODULE_ID_PRE_EQ;                  // volume and tone: home page
+            for (int k = 0; k < _v->rows; k++) there |= _line[k].id == id;                        // another output of a crossover
+            if (!there) add(id, pl.getModuleById(id), sub);
         }
     }
     const DspGraph* g = pl.getGraph();
@@ -717,7 +719,7 @@ void Menu::buildPane(Place at) {
     const bool eq = type == BLOCK_EQ || ((type == BLOCK_LEFTRIGHT_EQ || type == BLOCK_DYNAMIC_EQ || type == BLOCK_ISF) && at.group);
     p.on = m->isEnabled();
     DspModule* lane[GRAPH_MAX_MODULES];
-    for (size_t i = pl.getLane(true, lane); i-- > 0;) if (lane[i] == m) p.sub = true;
+    for (int sub = 1; sub >= 0; sub--) for (size_t i = pl.getLane(sub, lane); i-- > 0;) if (lane[i]->getModuleId() == at.id) p.sub = sub;
     float top = -96.0f;
     auto keep = [&](int points) { for (int i = 0; i < points; i++) { p.db[p.curves][i] = toQ6(_db[i]); top = fmaxf(top, _db[i]); } p.curves++; };
 

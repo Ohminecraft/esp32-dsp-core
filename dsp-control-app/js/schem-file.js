@@ -4,7 +4,7 @@
  *
  *   { "format": "esp32-dsp-core schematic", "version": 2,
  *     "blocks": { "eq1": { "x": 30, "y": 36, "settings": { "enable": true, "pregain": 0, "b1": { "enabled": true, "type": "hp", ... } } }, ... },
- *     "wires": [ { "from": "in", "to": "menu_gain" }, { "from": "eq3", "to": "mix1", "input": 2, "enabled": true, "gain": -6, "invert": false, "sync": true }, ... ] }
+ *     "wires": [ { "from": "in", "to": "menu_gain" }, { "from": "xover1.low", "to": "sub" }, { "from": "eq3", "to": "mix1", "input": 2, "enabled": true, "gain": -6, "invert": false, "sync": true }, ... ] }
  *
  * Only a wire to a mixer has more than its ends; what is missing there is the next free input, -6 dB, not inverted, on, with
  * sync (it waits for the inputs that come later because of a lookahead).
@@ -13,7 +13,8 @@
  * Blocks have the names of the CLI and no ID: read() finds one that is free. What a block can have is in block-settings.js. Bands, points
  * of a curve (k1 to k5) and hidden parameters (adv) that are not in the file are untouched ones; any other parameter that is missing stays
  * as the device has it. A block without settings was never on a device, or has none. "name" is what the user calls a block, if anything. Version 1 is from before the sub output had two
- * channels, see graphCore.addSubMono(). A Virtual Bass, which there was until December 2026, is left out and the gap closed.
+ * channels, see graphCore.addSubMono(). A Virtual Bass, which there was until December 2026, is left out and the gap closed. Until January
+ * 2027 a crossover was one side of it with a single output: see newCrossovers().
  */
 
 import { graphCore } from './graph-core.js';
@@ -23,7 +24,7 @@ import { blockSettings } from './block-settings.js';
 import { cliTables } from './cli-core.js';
 
 export const schemFile = (() => {
-const { KIND, MIX_INPUTS, MIX_GAIN, nameOf, hasLabel, cleanLabel } = graphCore;
+const { KIND, TYPE, OUTS, MIX_INPUTS, MIX_GAIN, nameOf, hasLabel, cleanLabel, isSplit } = graphCore;
 const { treeOf, isParameter, kept } = blockSettings;
 const FORMAT = 'esp32-dsp-core schematic', VERSION = 2;
 const MAX_SIZE = 1 << 20;                               // a full drawing has less than 200 000 characters
@@ -74,7 +75,7 @@ function write(g, settings) {
         const s = settings[n.id];
         blocks[name(n.id)] = { ...(n.label ? { name: n.label } : {}), x: n.x, y: n.y, ...(n.flip ? { flip: n.flip } : {}), ...(s ? { settings: toFile(treeOf(n), s) } : {}) };
     }
-    const wires = g.wires.map(w => ({ from: name(w.src), to: name(w.dst),
+    const wires = g.wires.map(w => ({ from: graphCore.sourceName(g, w), to: name(w.dst),
         ...(isMixer(g.nodes.find(n => n.id === w.dst)) ? { input: w.pin + 1, ...toFile(cliTables.MIX_PARAMS, { gain: w.gain, invert: w.invert, enabled: !w.off, sync: !w.early }) } : {}),
         ...(w.course ? { course: [w.course.from, ...w.course.at, w.course.to].join(' ') } : {}) }));
     return `${print({ format: FORMAT, version: VERSION, blocks, wires })}\n`;
@@ -126,6 +127,25 @@ function fromFile(tree, v, path, notes) {
     return out;
 }
 
+/** The crossovers of older files as one with two bands each, which sounds the same. Changes their settings in `blocks`.
+ *  Returns Map name -> number of the output that the block was. Without settings it was never on a device: as it came, a low-pass. */
+function newCrossovers(nodes, blocks, notes) {
+    const was = new Map();
+    for (const [name, n] of nodes) {
+        const s = blocks[name].settings, old = ['type', 'slope', 'freq'].filter(k => Object.hasOwn(s ?? {}, k));
+        if (n.kind === TYPE.OLD_CROSSOVER && s && !old.length) fail(`${name}: this firmware has no crossover with several outputs (update the firmware)`);
+        if (!isSplit(n) || s && !old.length) continue;
+        if (!s) { was.set(name, OUTS.indexOf('low')); continue; }
+        const { type = 'lp', slope = 'lr4', freq = 80, ...own } = s;
+        for (const [k, v, names] of [['type', type, ['lp', 'hp']], ['slope', slope, ['lr4', 'lr8']]]) if (!names.includes(v)) fail(`${name}.${k}: one of ${names.join(', ')} expected`);
+        const even = { gain: 0, invert: false };
+        blocks[name] = { ...blocks[name], settings: { ...own, ways: 2, link: true, f1: freq, type1: slope === 'lr8' ? 'lr48' : 'lr24', f2: 3000, type2: 'lr24', low: even, mid: even, high: even } };
+        was.set(name, OUTS.indexOf(type === 'hp' ? 'high' : 'low'));
+        notes.push(`${name}: was one side of a crossover, now it is the output ${OUTS[was.get(name)]} of one`);
+    }
+    return was;
+}
+
 const COURSE = new RegExp(`^(${graphCore.SIDES.join('|')})((?: -?\\d{1,4})*) (${graphCore.SIDES.join('|')})$`);
 /** How a wire is laid. It is only a matter of the drawing: what cannot be used is left out. */
 function course(v, path, notes) {
@@ -149,7 +169,7 @@ function read(text, base) {
     if (f.version !== 1 && f.version !== VERSION) fail(f.version > VERSION ? 'it was made by a later version of the app' : 'its version is unknown');
     object(f, 'file', ['blocks', 'wires'], ['format', 'version'], notes);
 
-    const blocks = object(f.blocks, 'blocks', [], Object.keys(f.blocks ?? {}), notes);
+    const blocks = { ...object(f.blocks, 'blocks', [], Object.keys(f.blocks ?? {}), notes) };
     const names = Object.keys(blocks).filter(name => !isGone(name)), gone = Object.keys(blocks).filter(isGone);
     gone.forEach(name => notes.push(`${name}: left out, there is no Virtual Bass any more`));
     if (names.length > graphCore.MAX_NODES) fail('too many blocks');
@@ -157,6 +177,7 @@ function read(text, base) {
     if (names.includes('out_sub') !== hasSub) fail(hasSub ? 'it was made for a device without a sub output' : 'it needs a sub output, and this device has none');
     for (const name of names) object(blocks[name], name, [], ['name', 'x', 'y', 'flip', 'settings'], notes);
     const nodes = graphCore.named(names, base, (name) => !Object.hasOwn(blocks[name], 'settings'));
+    const sides = newCrossovers(nodes, blocks, notes);
     for (const n of base.nodes) if (graphCore.isFixed(n) && ![...nodes.values()].some(b => b.id === n.id)) fail(`${nameOf(base, n.id)} is missing`);
 
     const graph = { nodes: [], wires: [], canLay: base.canLay }, settings = {};
@@ -177,21 +198,29 @@ function read(text, base) {
         catch (e) { delete wire.course; notes.push(`${at}.course: left out. ${e.message}`); }
     };
     if (!graph.canLay && f.wires.some(w => w?.course !== undefined)) notes.push('The device does not keep how wires are laid. The app looks for their way');
+    // A block and its output
+    const start = (name, at) => {
+        const m = typeof name === 'string' && name.match(/^(.+)\.(low|mid|high)$/);
+        if (m && isSplit(nodes.get(m[1]))) return [nodes.get(m[1]), OUTS.indexOf(m[2])];
+        const n = nodes.get(name) ?? fail(`${at}: there is no block ${JSON.stringify(name)}`);
+        if (isSplit(n) && !sides.has(name)) fail(`${at}: ${name} has several outputs, ${OUTS.map(o => `${name}.${o}`).join(', ')}`);
+        return [n, sides.get(name) ?? 0];
+    };
     f.wires.forEach((w, i) => {
         const mixer = isMixer(nodes.get(w?.to)), at = `wire ${i + 1}`;
         object(w, at, ['from', 'to'], ['course', ...(mixer ? ['input', ...Object.keys(cliTables.MIX_PARAMS)] : [])], notes);
         if (gone.includes(w.to) || gone.includes(w.from) && source(w.from) === undefined) return;
-        const [from, to] = [source(w.from), w.to].map(name => nodes.get(name) ?? fail(`wire ${i + 1}: there is no block ${JSON.stringify(name)}`));
+        const [from, out] = start(source(w.from), at), to = nodes.get(w.to) ?? fail(`${at}: there is no block ${JSON.stringify(w.to)}`);
         if (from === to || from.kind === KIND.OUT || from.kind === KIND.OUT_SUB || graphCore.isInput(to)) fail(`a wire from ${w.from} to ${w.to} is not possible`);
         if (mixer) {
             if (Object.hasOwn(w, 'input') && !(Number.isInteger(w.input) && w.input >= 1 && w.input <= MIX_INPUTS)) fail(`${at}.input: one of 1 to ${MIX_INPUTS} expected`);
             const set = (k, usual) => Object.hasOwn(w, k) ? parameter(cliTables.MIX_PARAMS[k], w[k], `${at}.${k}`, notes) : usual;
-            graph.wires.push({ src: from.id, dst: to.id, pin: w.input - 1, invert: set('invert', 0), gain: set('gain', MIX_GAIN), off: Number(!set('enabled', 1)), early: Number(!set('sync', 1)) });
+            graph.wires.push({ src: from.id, out, dst: to.id, pin: w.input - 1, invert: set('invert', 0), gain: set('gain', MIX_GAIN), off: Number(!set('enabled', 1)), early: Number(!set('sync', 1)) });
             lay(w, at);
             return;
         }
         if (graph.wires.some(v => v.dst === to.id)) fail(`${w.to}: two wires on one input`);
-        graph.wires.push({ src: from.id, dst: to.id, pin: 0, invert: 0, gain: 0, off: 0, early: 0 });
+        graph.wires.push({ src: from.id, out, dst: to.id, pin: 0, invert: 0, gain: 0, off: 0, early: 0 });
         lay(w, at);
     });
     for (const [name, n] of nodes) {

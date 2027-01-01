@@ -338,7 +338,7 @@ static void blocks(bool dual) {
     for (uint8_t i = 0x30; i < 0x70; i++) if (DspModule* m = p.getModuleById(i)) { m->enable(); have++; }
     calm(); a.run(300);
     int ran = 0;
-    for (uint8_t i = 0x30; i < 0x70; i++) if (DspModule* m = p.getModuleById(i)) ran += m->loadCyc > 0;
+    for (uint8_t i = 0x30; i < 0x70; i++) if (DspModule* m = p.getModuleById(i)) ran += m->part(0)->loadCyc > 0;
     Player::clear(); a.run(100);
     check(have >= (int)sizeof(TYPES) && ran == have && Player::step(0) > 0.2 * normal && Player::step(0) < 20 * normal && !p.getNanResets(), mode, "all types on every path: blocks that ran", ran);
     if (dual) { a.s->waitIdle(); a.s->flush(); }
@@ -611,6 +611,75 @@ static void alone() {
 }
 #endif
 
+// The bands of a crossover are steps of their own: into a mixer, to the sub, on either core
+static void crossovers(bool dual) {
+    const char* mode = modeName(dual);
+    Player a(dual);
+    DspPipeline& p = *a.p;
+    a.twoTones = true;
+#ifdef USING_SUB_OUT
+    p.getSubGain().enable(); p.getSubEq().disable();
+#endif
+    auto u = std::make_unique<Update>();
+    auto draw = [&](auto edit) { u->graph = *p.getGraph(); edit(u->graph); return p.prepareGraph(*u).err; };
+    auto use  = [&] { if (dual) a.s->waitIdle(); p.useGraph(*u); };
+    auto calm = [&] { int n = 0; while (p.graphBusy() && n++ < 1000) a.block(); a.run(30); p.freeRetired(); };
+    auto loudest = [&](size_t ch = 0) { for (FakeChannel* c : g_ch) c->dac.clear(); a.run(60); double most = 0; for (float x : g_ch[ch]->dac) most = std::max(most, (double)fabsf(x)); return most; };
+    a.run(100);
+    const HostHeap base = g_heap;
+    const double normal = loudest();
+    Player::clear(); a.run(100); const double step = Player::step(0);
+
+    const uint8_t x = 0x20, mix = 0x90;
+    const GraphError e = draw([&](DspGraph& g) {
+        insert(g, x, BLOCK_CROSSOVER, MODULE_ID_EQ_DSP_1); insertMixer(g, mix, MODULE_ID_EQ_DSP_1, x);
+        for (uint8_t o = 0, w = 0; w < g.nWires; w++) if (g.wire[w].src == x) g.wire[w].out = o++;
+        g.wire[g.nWires++] = { x, mix, 2, 0, 0, 2 };
+#ifdef USING_SUB_OUT
+        for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == 0x83) { g.wire[i].src = x; g.wire[i].out = 0; }
+#endif
+    });
+    check(e == GRAPH_OK, mode, "a crossover with all outputs is accepted", e); if (e) return;
+    Crossover* c = nullptr; for (DspModule* m = u->fresh; m; m = m->nextBlock) if (m->getModuleId() == x) c = static_cast<Crossover*>(m);
+    c->setWays(3); c->setFreq(0, 90); c->setFreq(2, 400);
+    Player::clear(); use(); calm();
+    check(Player::step(0) < 1.6 * step, mode, "a crossover comes in: largest step", Player::step(0) / step);
+    check(fabs(loudest() / normal - 1) < 2e-3, mode, "three bands into a mixer are what it was", loudest() / normal);
+    check(p.runs(*c) && p.getLoad(*c) >= 0 && c->part(0)->loadCyc && c->part(1)->loadCyc && c->part(2)->loadCyc && !c->loadCyc, mode, "all three ran", p.getLoad(*c));
+    const float cyc = p._cycPerSample; p._cycPerSample = 1000.0f * (c->part(0)->loadCyc + c->part(1)->loadCyc + c->part(2)->loadCyc) / (250.0f * N);
+    const uint16_t load = p.getLoad(*c); p._cycPerSample = cyc;
+    check(load == 250, mode, "the load of the block is that of its bands", load);
+#if DSP_DUAL_CORE
+    if (dual) { double worst = 0; Player::clear(); for (int k = 2; k <= 16; k++) { a.s->waitIdle(); p.setFixedSplit((size_t)k, (size_t)(k % 7)); worst = std::max(worst, fabs(loudest() / normal - 1)); } check(worst < 2e-3, mode, "wherever the split between the cores is", worst); a.s->waitIdle(); p.setFixedSplit(6, 2); }
+#endif
+#ifdef USING_SUB_OUT
+    const double low = loudest(2); if (dual) a.s->waitIdle(); c->setGain(0, -6.0206f); a.run(20);
+    check(fabs(loudest(2) / low - 0.5) < 2e-3, mode, "the sub gets the low band", loudest(2) / low);
+    if (dual) a.s->waitIdle(); c->setGain(0, 0);
+#endif
+    // While it plays: ways, filters, off and on
+    a.run(20); Player::clear();
+    const auto set = [&](auto f) { if (dual) a.s->waitIdle(); f(); a.run(20); };
+    set([&] { c->setWays(2); }); set([&] { c->setFilter(0, XOVER_LR48); }); set([&] { c->setFreq(0, 300); }); set([&] { c->setWays(3); }); set([&] { c->setInvert(1, 1); }); set([&] { c->setInvert(1, 0); });
+    check(Player::step(0) < 3.5 * step, mode, "ways, filters and polarity while it plays: largest step (a band turned round within a block has 2.5)", Player::step(0) / step);
+    set([&] { c->disable(); });
+    check(fabs(loudest() / normal - 3) < 2e-2, mode, "switched off: everything at each output, three times in the mixer", loudest() / normal);
+    set([&] { c->enable(); c->setFilter(0, XOVER_LR24); }); a.run(40);
+    check(fabs(loudest() / normal - 1) < 2e-3, mode, "on again", loudest() / normal);
+
+    // Another output on a wire is another graph
+    draw([&](DspGraph& g) { for (int i = 0; i < g.nWires; i++) if (g.wire[i].dst == mix && g.wire[i].pin == 2) g.wire[i].out = 1; });
+    const bool same = p.isRunning(*u);
+    Player::clear(); use(); calm();
+    check(!same && Player::step(0) < 1.6 * step, mode, "a wire from another output: faded, largest step", Player::step(0) / step);
+    // Taken out while it runs, straight from the mixer
+    draw([&](DspGraph& g) { p.factoryGraph(g); }); use();
+    for (int i = 0; i < 4; i++) { p.freeRetired(); a.block(); }
+    calm();
+    check(g_heap.blocks == base.blocks && g_heap.bytes == base.bytes, mode, "a crossover that is taken out gives its memory back", (double)(g_heap.bytes - base.bytes));
+    if (dual) { a.s->flush(); a.s->~DspSplit(); }
+}
+
 #ifdef USING_SUB_OUT
 // What the sub output plays without a Mono block on its way, next to a main path with lookahead
 static void stereoSub(bool dual) {
@@ -702,6 +771,8 @@ int main() {
     blocks(true);
     mixers(false);
     mixers(true);
+    crossovers(false);
+    crossovers(true);
 #ifdef USING_SUB_OUT
     stereoSub(false);
     stereoSub(true);

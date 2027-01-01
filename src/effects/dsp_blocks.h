@@ -40,8 +40,13 @@ void       destroyBlock(DspModule* m);
 
 /** Returns the length of the record, 0 when `cap` is too small. */
 size_t packBlock(DspModule& m, uint8_t* out, size_t cap);
-/** `rec` must come from a block of the same type. `m` in use: only on the audio task, between blocks. */
+/** `rec` must come from a block of the same type, see findRecord(). `m` in use: only on the audio task, between blocks. */
 void   applyBlock(DspModule& m, const uint8_t* rec, size_t len);
+/** The record of a block among those of a preset, nullptr: none. For a crossover also the one of an old crossover. */
+const uint8_t* findRecord(const uint8_t* records, size_t size, uint8_t id, uint8_t type, size_t& len);
+/** The graph of a preset from before January 2027: each BLOCK_OLD_CROSSOVER becomes a crossover with two ways of which only the output
+ *  that it was is wired. */
+void   newCrossovers(DspGraph& g, const uint8_t* records, size_t size);
 /** Factory values, including whether the block is on. */
 void   resetBlock(DspModule& m);
 

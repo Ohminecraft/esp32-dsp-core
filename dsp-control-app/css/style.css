@@ -1615,6 +1615,15 @@ body {
 .sc-block.sc-lane-none { border-style: dashed; }
 .sc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .sc-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A crossover: an output for each band, with its name in the block */
+.sc-split.sc-to-bottom { align-items: flex-start; padding-top: 8px; }
+.sc-to-bottom .sc-text { flex-direction: row; align-items: baseline; gap: 6px; }
+.sc-to-bottom .sc-kind { display: none; }
+.sc-split.sc-to-right { padding-right: 38px; }
+.sc-band { position: absolute; pointer-events: none; font: 600 10px/12px var(--font-ui); color: var(--text-secondary); }
+.sc-to-bottom .sc-band { bottom: 4px; transform: translateX(-50%); }
+.sc-to-right .sc-band { right: 9px; transform: translateY(-50%); }
+.sc-two [data-out="1"], .sc-two [data-band="1"] { display: none; }
 .sc-info { display: flex; gap: 8px; font: 10px/12px var(--font-mono); color: var(--text-secondary); white-space: nowrap; }
 .sc-info .sc-load:empty { display: none; }
 .sc-kind { font-family: var(--font-ui); overflow: hidden; text-overflow: ellipsis; }
@@ -1662,6 +1671,7 @@ body {
     padding: 0 0.4em; border-radius: 0.3em; background: var(--pin); color: #fff; font: 700 calc(11px / var(--zoom))/1.4 var(--font-ui);
 }
 .sc-out::after { content: 'OUT'; }
+.sc-out[data-name]::after { content: attr(data-name); }
 .sc-pin:hover::after, .sc-pin:focus-visible::after, .sc-hold::after, .sc-held::after { visibility: visible; opacity: 1; }
 .sc-top { left: calc(50% - 5px); top: -6px; }
 .sc-bottom { left: calc(50% - 5px); bottom: -6px; }
@@ -1675,7 +1685,7 @@ body {
 .sc-pin:not(.sc-used) { opacity: 0; pointer-events: none; }
 .sc-open-in .sc-in, .sc-open-out .sc-out, .sc-view:not(.sc-from, .sc-to) :is(.sc-block:hover, .sc-selected) .sc-pin,
 .sc-from :is(.sc-target .sc-in, .sc-source .sc-out), .sc-to :is(.sc-target .sc-out, .sc-source .sc-in),
-.sc-pin:is(:focus-visible, .sc-hold, .sc-held) { opacity: 1; pointer-events: auto; }
+.sc-pin:is(:focus-visible, .sc-hold, .sc-held, .sc-open-pin) { opacity: 1; pointer-events: auto; }
 @media (hover: hover) { .sc-view:not(.sc-from, .sc-to) .sc-pin { pointer-events: auto; } }       /* a pointer that comes near is on the block: see above */
 /* Held: a ring of the other colour closes around it, then it has changed */
 .sc-pin.sc-hold { animation: sc-hold 380ms 120ms linear both; }
@@ -1714,11 +1724,22 @@ body {
 .sc-panel-head .btn-del { margin-left: auto; font-size: 20px; line-height: 1; }
 .sc-panel-body { padding: 12px 14px; }
 .sc-panel-body[inert] { opacity: 0.5; }
+.xo-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 20px; }
+.xo-top .param-row { margin: 0; }
+.xo-top .param-label { width: auto; }
+.xo-bands { display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 8px; margin-top: 4px; }
+.xo-band { min-width: 0; padding: 8px 10px 10px; background: var(--bg-input); border-radius: var(--radius-sm); border-top: 3px solid var(--band); }
+.xo-band h3 { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+.xo-row, .xo-band .param-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+.xo-label, .xo-band .param-label { width: auto; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.xo-filter { display: block; width: 100%; min-width: 0; margin-bottom: 10px; background: #fff; }
 .mix-input + .mix-input { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .mix-input h3 { font-size: 13px; font-weight: 600; margin-bottom: 6px; overflow-wrap: anywhere; }
 
 @media (pointer: coarse) {
     .sc-pin::before { inset: -11px; }
+    .sc-to-bottom .sc-out::before { inset: -4px -12px -14px; }      /* three of them: most of the block stays free for a tap on it */
+    .sc-to-right .sc-out::before { inset: -5px -14px -5px -4px; }
     .sc-stretch-graph { height: 24px; }
     .eq-range { height: 36px; padding-bottom: 14px; }
     .sc-item { padding: 9px 12px; }

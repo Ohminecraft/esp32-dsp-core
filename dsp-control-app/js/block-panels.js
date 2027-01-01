@@ -9,7 +9,7 @@
  *   ctx.ui              an object of this block that keeps the open tab, band or preset until the panel is built again
  *   ctx.overrides       { ID: dB }, override of the ISFs (the device does not report it)
  *   ctx.send(key, frame)   the last frame of a key wins if several come at once
- *   ctx.changed()       an EQ was changed
+ *   ctx.changed()       an EQ or a crossover was changed
  *   poll                frame that asks for the live values, or null; meter() gets every answer
  *
  * Units on the wire: gain of a band dB * 256, its Q * 1024, ratios * 100. Reports are in real units (see block-model.js).
@@ -18,6 +18,7 @@
 import { EQGraph, BAND_COLORS } from './eq-graph.js';
 import { DRCGraph } from './drc-graph.js';
 import { compGraph } from './comp-graph.js';
+import { xoverGraph } from './xover-graph.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
 import { cliTables } from './cli-core.js';
@@ -49,7 +50,7 @@ const PLAIN = {
     [TYPE.DC_BLOCKER]: [[0, 'Cutoff', 1, 20, 0.1, 'Hz']],
     [TYPE.LIMITER]: [[0, 'Ceiling', -24, 0, 0.1, 'dBTP'], [1, 'Release', 10, 2000, 1, 'ms'], [2, 'Lookahead', 0.5, 5, 0.1, 'ms'], [3, 'Low battery cut', 0, 24, 0.5, 'dB']],
     [TYPE.DELAY]: [[0, 'Left', 0, 20, 0.01, 'ms'], [1, 'Right', 0, 20, 0.01, 'ms']],
-    [TYPE.CROSSOVER]: [[2, 'Frequency', 20, 20000, 1, 'Hz', 1, 20]],
+    [TYPE.OLD_CROSSOVER]: [[2, 'Frequency', 20, 20000, 1, 'Hz', 1, 20]],
     [TYPE.LOUDNESS]: [[0, 'Strength', 0, 100, 1, '%'], [1, 'SPL at 0 LUFS', 70, 120, 0.5, 'dB'], [2, 'Reference level', 60, 90, 0.5, 'phon'], [3, 'Max boost', 0, 20, 0.1, 'dB']],
     [TYPE.LEVELER]: [[0, 'Target', -40, -8, 0.5, 'LUFS'], [1, 'Max boost', 0, 20, 0.5, 'dB'], [2, 'Max cut', 0, 24, 0.5, 'dB'], [3, 'Response time', 1, 60, 1, 's']],
     [TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%'], [1, 'Mono bass', 0, 500, 1, 'Hz', 1, 20],
@@ -373,12 +374,70 @@ function levelerPanel(body, ctx) {
     return { meter(d) { const gain = leToFloat(d, 4); level(leToFloat(d, 0), []); boost([Math.max(0, gain)]); cut([Math.min(0, gain)]); } };
 }
 
-function crossoverPanel(body, ctx) {
+/** The crossover of firmware 2.0: one side for each block. */
+function oldCrossoverPanel(body, ctx) {
     const values = (ctx.model.flat[ctx.id] ||= {});
     for (const [id, label, names] of [[0, 'Type', ['Low-pass', 'High-pass']], [1, 'Slope', ['24 dB/oct', '48 dB/oct']]])
         select(body, label, names, () => values[id] ?? 0, (v) => { values[id] = v; ctx.send(`${ctx.id}:p${id}`, buildSetParam(ctx.id, id, v)); ctx.changed(); });
-    plainParams(body, ctx, PLAIN[TYPE.CROSSOVER]);
+    plainParams(body, ctx, PLAIN[TYPE.OLD_CROSSOVER]);
     return {};
+}
+
+// dB per octave behind the name; the order of the firmware
+const XOVER_FILTERS = ['Linkwitz-Riley 12', 'Linkwitz-Riley 24', 'Linkwitz-Riley 48', 'Butterworth 12', 'Butterworth 18', 'Butterworth 24', 'Bessel 12', 'Bessel 24'];
+const XOVER_NEW = [2, 1, 80, 80, 3000, 3000, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0];          // by parameter: ways, link, 4 x Hz, 4 x filter, 3 x gain, 3 x inverted
+
+function crossoverPanel(body, ctx) {
+    const v = (ctx.model.flat[ctx.id] ||= {}), hidden = [0.70711, 0.5412, 1.30656];
+    XOVER_NEW.forEach((x, id) => { v[id] ??= x; });
+    const four = (id) => [0, 1, 2, 3].map(i => v[id + i]), three = (id) => [0, 1, 2].map(i => v[id + i]);
+    const set = () => ({ ways: v[0], link: !!v[1], freq: four(2), type: four(6), gain: three(10), invert: three(13), q: hidden.map((q, i) => v[PARAM_HIDDEN + i] ?? q) });
+    let paints = [];
+    const send = (id, value) => { v[id] = value; ctx.send(`${ctx.id}:p${id}`, buildSetParam(ctx.id, id, value)); graph.markDirty(); ctx.changed(); };
+    /** With link the device gives both edges of a point the same. */
+    const sendEdge = (id, edge, value) => { if (v[1]) v[id + (edge ^ 1)] = value; send(id + edge, value); paints.forEach(paint => paint()); };
+    /** The middle band does not end below where it begins. */
+    const sendFreq = (edge, hz) => sendEdge(2, edge, v[0] < 3 ? hz : edge < 2 ? Math.min(hz, edge === 1 || v[1] ? v[4] : hz) : Math.max(hz, edge === 2 || v[1] ? v[3] : hz));
+
+    const graph = new xoverGraph.Graph(graphBox(body, 'eq-graph-container'), { set, onFreq: sendFreq });
+    const top = el(body, 'div', 'xo-top'), cards = el(body, 'div', 'xo-bands');
+    tabs(top, ['2-way', '3-way'], v[0] - 2, (i) => { send(0, i + 2); if (i && v[4] < v[3]) sendFreq(2, v[3]); render(); }, 'drc-tab');
+    toggle(top, 'Link', () => !!v[1], (on) => {
+        if (on) for (const id of [2, 4, 6, 8]) v[id + 1] = v[id];      // as the device does
+        send(1, on ? 1 : 0);
+        paints.forEach(paint => paint());
+    });
+
+    function render() {
+        cards.textContent = '';
+        paints = [];
+        for (const band of xoverGraph.bandsOf(set())) {
+            const name = ['Low', 'Mid', 'High'][band], card = el(cards, 'section', 'xo-band'), is = v[0] < 3;
+            card.style.setProperty('--band', xoverGraph.COLORS[band]);
+            el(card, 'h3', '', name);
+            const field = (label, value, range, unit, of, take) => {
+                const row = el(card, 'div', 'xo-row');
+                el(row, 'span', 'xo-label', label);
+                const f = number(row, value(), range, unit, `${of} of ${name}`, (x) => { take(x); if (f !== document.activeElement || Number(f.value) !== value()) f.value = value(); });
+                f.addEventListener('keydown', (e) => { if (e.key === 'Enter') f.blur(); });
+                paints.push(() => { if (f !== document.activeElement) f.value = value(); });
+            };
+            field('Gain', () => Number(v[10 + band].toFixed(1)), [-24, 24, 0.1], 'dB', 'Gain', (x) => send(10 + band, onStep(x, 0.1)));
+            toggle(card, 'Phase invert', () => !!v[13 + band], (on) => send(13 + band, on ? 1 : 0));
+            for (const [edge, label] of [[[0, 'To']], [[1, 'From'], [2, 'To']], [[is ? 1 : 3, 'From']]][band]) {
+                field(label, () => Math.round(v[2 + edge]), [20, 20000, 1], 'Hz', label === 'To' ? 'Upper end' : 'Lower end', (x) => sendFreq(edge, Math.round(x)));
+                const s = el(card, 'select', 'drc-select xo-filter');
+                s.setAttribute('aria-label', `Filter at the ${label === 'To' ? 'upper' : 'lower'} end of ${name}`);
+                XOVER_FILTERS.forEach((text, i) => { el(s, 'option', '', text).value = i; });
+                s.addEventListener('change', () => sendEdge(6, edge, Number(s.value)));
+                const paint = () => { s.value = v[6 + edge]; };
+                paint();
+                paints.push(paint);
+            }
+        }
+    }
+    render();
+    return { destroy: () => graph.destroy() };
 }
 
 const POINT_COLUMNS = [['level', 'Level', -90, 0], ['gain', 'Gain', -60, 24], ['width', 'Knee', 0, 24]];         // dB
@@ -680,6 +739,7 @@ function panelOf(body, ctx) {
         case TYPE.LOUDNESS:     return loudnessPanel(body, ctx);
         case TYPE.LEVELER:      return levelerPanel(body, ctx);
         case TYPE.CROSSOVER:    return crossoverPanel(body, ctx);
+        case TYPE.OLD_CROSSOVER: return oldCrossoverPanel(body, ctx);
         case TYPE.DYNAMIC_EQ:   return dynEqPanel(body, ctx);
         case TYPE.ISF:          return isfPanel(body, ctx);
         case TYPE.DRC:          return drcPanel(body, ctx);
@@ -705,7 +765,7 @@ function filterRow(body, ctx) {
         flat[PARAM_FILTER_FORM] = v;
         ctx.send(`${ctx.id}:p${PARAM_FILTER_FORM}`, buildSetParam(ctx.id, PARAM_FILTER_FORM, v));
     });
-    body.insertBefore(row, body.querySelector('.eq-band-list'));
+    body.insertBefore(row, body.querySelector('.eq-band-list, .xo-bands'));
 }
 
 const METERS = { [CMD.REPORT_DYNBASS]: 8, [CMD.REPORT_DYNEQ]: 12, [CMD.REPORT_COMPANDER]: 8, [CMD.REPORT_DRC]: 16, [CMD.REPORT_BASSENH]: 8, [CMD.REPORT_LIMITER]: 8, [CMD.REPORT_LOUDNESS]: 16, [CMD.REPORT_LEVELER]: 8 };      // shortest payload

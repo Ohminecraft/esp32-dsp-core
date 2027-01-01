@@ -11,9 +11,11 @@ import { MODULE } from './protocol.js';
 import { graphCore } from './graph-core.js';
 
 export const schemCore = (() => {
-const { KIND, TYPE, isInput, nameOf, clone, same } = graphCore;
+const { KIND, TYPE, isInput, isSplit, nameOf, clone, same } = graphCore;
 const UNIT = 20, WIDTH = 168, HEIGHT = 48;              // a block in the drawing
 const PORT_WIDTH = 96, PORT_HEIGHT = 32;                // IN, AUX IN, OUT, OUT SUB, Mono, Mixer: in the middle of the same place
+const TALL = 68;                                        // a crossover with its outputs at the right, in the middle of the same place
+const BANDS = ['Low', 'Mid', 'High'];                   // its outputs
 const MAX = 255;                                        // last step of the drawing
 const STUB = 16;                                        // pixels a wire goes straight on from a block, and its distance from one it passes
 const OUTWARD = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 } };
@@ -40,13 +42,16 @@ function labelOf(g, id) {
     return label ? `${label} (${titleOf(g, id)})` : titleOf(g, id);
 }
 
+/** The same for what a wire comes from. */
+const sourceLabel = (g, w) => `${isSplit(g.nodes.find(n => n.id === w.src)) ? `${BANDS[w.out ?? 0]} of ` : ''}${labelOf(g, w.src)}`;
+
 // ─── Ways through the graph ──────────────────────────────────────────────────
 
-/** The blocks that feed one, by all ways, with itself. through(n): false = not further up than this one. A wire that is off feeds
- *  nothing if `heard`. */
-function above(g, id, through = () => true, heard = false) {
+/** The blocks that feed one, by all ways, with itself. through(n): false = not further up than this one. goes(w): false = not by
+ *  this wire. */
+function above(g, id, through = () => true, goes = () => true) {
     const out = new Set([id]);
-    for (const at of out) if (at === id || through(g.nodes.find(n => n.id === at))) for (const w of g.wires) if (w.dst === at && !(heard && w.off)) out.add(w.src);
+    for (const at of out) if (at === id || through(g.nodes.find(n => n.id === at))) for (const w of g.wires) if (w.dst === at && goes(w)) out.add(w.src);
     return out;
 }
 
@@ -122,6 +127,10 @@ function arrange(g) {
         const col = Math.floor(i / LOOSE_ROWS);
         place(n.id, col < head - 1 ? col : col - head + 1 + beside, under + i % LOOSE_ROWS);
     });
+    for (const n of g.nodes.filter(isSplit)) {          // its outputs in the order in which the blocks behind it stand
+        const k = n.flip & 2 ? 'y' : 'x', to = (out) => nodeOf(g.wires.find(w => w.src === n.id && w.out === out)?.dst)?.[k] ?? n[k];
+        if (to(0) > to(2)) n.flip |= 1;
+    }
     g.wires.forEach(w => { delete w.course; });
 }
 
@@ -153,31 +162,41 @@ function factory(withSub) {
 // ─── Warnings ────────────────────────────────────────────────────────────────
 
 /** Things that are allowed and probably not wanted. hasLowPass(id): is there a low-pass in the block that is on?
- *  shiftsPhase(id): does it have filters that are on? raises(id): is it a gain above 0 dB? */
-function warnings(g, hasLowPass, shiftsPhase = () => false, raises = () => false) {
+ *  For a crossover hasLowPass(id, out) is about one of its outputs. shiftsPhase(id): does it have filters that are on? raises(id): is it a
+ *  gain above 0 dB, or a crossover with one? cross(id): { on, ways } of a crossover. */
+function warnings(g, hasLowPass, shiftsPhase = () => false, raises = () => false, cross = () => ({ on: true, ways: 3 })) {
     const { main, sub, whole } = paths(g), out = [];
     if (!whole) return out;                             // half a drawing: too early
-    const heard = (id, through) => [...above(g, id, through, true)], kind = (id) => g.nodes.find(n => n.id === id).kind;
+    const heard = (id, goes = () => true, through = undefined) => [...above(g, id, through, w => !w.off && goes(w))], kind = (id) => g.nodes.find(n => n.id === id).kind;
     const protects = (id) => [TYPE.DRC, TYPE.LIMITER].includes(kind(id));
-    /** The DRC or limiter that comes before effects which none follows. The gain at the end is no such effect: see raises() */
+    /** The DRC or limiter that comes before effects which none follows. The gain at the end is no such effect: see raises(). Nor is a
+     *  crossover that does not raise a band. */
     const passed = (ids) => ids.length < 3 || protects(ids.at(-2)) ? undefined
-        : heard(ids.at(-2), n => !protects(n.id)).filter(id => kind(id) < KIND.IN && !protects(id) && id !== ids.at(-2)).flatMap(id => heard(id)).find(protects);
+        : heard(ids.at(-2), undefined, n => !protects(n.id)).filter(id => kind(id) < KIND.IN && !protects(id) && id !== ids.at(-2) && (kind(id) !== TYPE.CROSSOVER || raises(id))).flatMap(id => heard(id)).find(protects);
     const inputs = g.nodes.filter(isInput).map(n => n.id);
-    const straight = (ids, through) => ids.length > 0 && heard(ids.at(-1), through).some(id => inputs.includes(id));        // from an input to the output, not only through certain blocks
+    const straight = (ids, goes) => ids.length > 0 && heard(ids.at(-1), goes).some(id => inputs.includes(id));        // from an input to the output, not only by certain wires
     for (const [ids, name] of [[main, 'main'], [sub, 'sub']]) {
         const drc = passed(ids), end = ids.at(-2);
         if (drc !== undefined) out.push(`${titleOf(g, drc)} is not the last effect of the ${name} path. Effects after it can raise the level again, its protection does not cover them.`);
         else if (ids.length > 2 && raises(end) && heard(end).some(id => kind(id) === TYPE.LIMITER)) out.push(`${titleOf(g, end)} raises what the limiter before it has limited.`);
     }
-    if (straight(sub, n => !hasLowPass(n.id))) out.push('No low-pass on the way to the sub: it gets the full range.');
-    if (straight(main) && !straight(main, n => n.kind !== KIND.MONO)) out.push('The main output is mono: its signal comes from a Mono block.');
+    if (straight(sub, w => !hasLowPass(w.src, w.out ?? 0))) out.push('No low-pass on the way to the sub: it gets the full range.');
+    if (straight(main) && !straight(main, w => kind(w.src) !== KIND.MONO)) out.push('The main output is mono: its signal comes from a Mono block.');
+    const played = new Set([main, sub].flatMap(ids => ids.length ? heard(ids.at(-1)) : []));
+    for (const n of g.nodes.filter(n => isSplit(n) && played.has(n.id))) {
+        const { on, ways } = cross(n.id);
+        if (!on) out.push(`${labelOf(g, n.id)} is off: each of its outputs gets the full range.`);
+        else if (ways < 3 && g.wires.some(w => w.src === n.id && w.out === 1 && !w.off && played.has(w.dst))) out.push(`${labelOf(g, n.id)} has two ways: its output Mid is silent.`);
+    }
     for (const n of g.nodes) {
-        if (n.kind !== KIND.MIXER || !heard(main.at(-1)).includes(n.id) && !(sub.length && heard(sub.at(-1)).includes(n.id))) continue;
-        const ways = graphCore.inputsOf(g, n.id).filter(w => !w.off).map(w => heard(w.src));
+        if (n.kind !== KIND.MIXER || !played.has(n.id)) continue;
+        const wires = graphCore.inputsOf(g, n.id).filter(w => !w.off), ways = wires.map(w => heard(w.src));
+        // Two bands of a crossover have little in common, whatever comes behind them
+        const bands = ways.map((ids, i) => [wires[i], ...g.wires.filter(w => !w.off && ids.includes(w.dst))].filter(w => isSplit(g.nodes.find(b => b.id === w.src)) && cross(w.src).on));
+        const parted = (a, b) => bands[a].some(({ src }) => { const [x, y] = [a, b].map(i => bands[i].filter(w => w.src === src).map(w => w.out)); return y.length && !x.some(out => y.includes(out)); });
         const differ = inputs.some(from => {            // each input on its own: two signals that have nothing in common cancel nothing
-            const its = ways.filter(ids => ids.includes(from));
-            const own = its.map(ids => ids.some(id => shiftsPhase(id) && heard(id).includes(from) && !its.every(way => way.includes(id))));        // filters that not all of them have
-            return own.includes(true) && own.includes(false);
+            const own = ways.map(ids => ids.includes(from) && ids.some(id => shiftsPhase(id) && heard(id).includes(from) && !ways.every(way => !way.includes(from) || way.includes(id))));        // filters that not all of them have
+            return own.some((yes, a) => yes && own.some((other, b) => !other && ways[b].includes(from) && !parted(a, b)));
         });
         if (differ) out.push(`${labelOf(g, n.id)} adds a signal from an effect with filters to one without. Their phases differ, so parts of the range can cancel out.`);
     }
@@ -194,28 +213,34 @@ const MIXER_OUT = ['bottom', 'right', 'top', 'left'];   // by n.flip
 
 /** Which sides of a block are inputs and which are outputs, the preferred one first. Inputs and OUT have only one kind, the other
  *  blocks an output across from every input. n.flip swaps them: 1 left and right, 2 top and bottom. A mixer has one output, and
- *  n.flip says where. */
+ *  n.flip says where. A crossover has all of its outputs on one side: with 2 at the right, else at the bottom; 1 turns their order round. */
 function sides(n) {
     if (n.kind === KIND.MIXER) {
         const out = MIXER_OUT[n.flip | 0];
         return { in: [ACROSS[out], ...['left', 'right', 'top', 'bottom'].filter(s => s !== out && s !== ACROSS[out])], out: [out] };
     }
+    if (isSplit(n)) return n.flip & 2 ? { in: ['left', 'top'], out: ['right'] } : { in: ['top', 'left'], out: ['bottom'] };
     if (isInput(n)) return { in: [], out: ['right', 'bottom', 'left', 'top'] };
     if (n.kind === KIND.OUT || n.kind === KIND.OUT_SUB) return { in: ['top', 'left', 'bottom', 'right'], out: [] };
     const x = n.flip & 1, y = n.flip & 2;
     return { in: [y ? 'bottom' : 'top', x ? 'right' : 'left'], out: [x ? 'left' : 'right', y ? 'top' : 'bottom'] };
 }
-/** Input and output change places, on this side and the one across. An input of a mixer becomes its output. */
+/** Input and output change places, on this side and the one across. An input of a mixer becomes its output. The outputs of a crossover change
+ *  places with each other, and its input with the one of the other side. */
 function turn(n, side) {
     if (n.kind === KIND.MIXER) n.flip = MIXER_OUT.indexOf(sides(n).out[0] === side ? ACROSS[side] : side);
+    else if (isSplit(n)) n.flip ^= sides(n).out[0] === side ? 1 : 2;
     else n.flip ^= side === 'left' || side === 'right' ? 1 : 2;
 }
 
-/** Place of a block in pixels, and its sides. */
+/** Place of a block in pixels, and its sides. outs: where a crossover has its outputs, along their side. */
 function rect(n) {
-    const port = n.kind >= KIND.IN, w = port ? PORT_WIDTH : WIDTH, h = port ? PORT_HEIGHT : HEIGHT;
-    return { x: n.x * UNIT + (WIDTH - w) / 2, y: n.y * UNIT + (HEIGHT - h) / 2, w, h, ...sides(n) };
+    const port = n.kind >= KIND.IN, tall = isSplit(n) && n.flip & 2, w = port ? PORT_WIDTH : WIDTH, h = port ? PORT_HEIGHT : tall ? TALL : HEIGHT;
+    const outs = tall ? [14, 34, 54] : [34, 84, 134];
+    return { x: n.x * UNIT + (WIDTH - w) / 2, y: n.y * UNIT + (HEIGHT - h) / 2, w, h, ...sides(n), ...(isSplit(n) && { outs: n.flip & 1 ? outs.reverse() : outs }) };
 }
+/** The same place, for a wire that comes from this output of the block. */
+const outOf = (r, out) => r.outs ? { ...r, at: r.outs[out ?? 0] } : r;
 
 const over = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
@@ -235,7 +260,7 @@ function spread(g) {
 }
 
 /** The blocks that are new in g, or get their signal from somewhere else than in `was`. */
-const changed = (g, was) => g.nodes.filter(n => { const from = (v) => graphCore.inputsOf(v, n.id).map(w => `${w.pin} ${w.src}`).join();
+const changed = (g, was) => g.nodes.filter(n => { const from = (v) => graphCore.inputsOf(v, n.id).map(w => `${w.pin} ${w.src} ${w.out ?? 0}`).join();
     return !was?.nodes.some(b => b.id === n.id && b.kind === n.kind) || from(g) !== from(was); }).map(n => n.id);
 
 /** Moves blocks together, as far as the drawing goes. */
@@ -248,8 +273,8 @@ function shift(g, ids, dx, dy) {
 }
 
 /** Where a side of a block has its pin. */
-const pinAt = (r, side) => ({ x: side === 'left' ? r.x : side === 'right' ? r.x + r.w : r.x + r.w / 2,
-                              y: side === 'top' ? r.y : side === 'bottom' ? r.y + r.h : r.y + r.h / 2 });
+const pinAt = (r, side) => { const at = r.at !== undefined && r.out.includes(side) ? [r.at, r.at] : [r.w / 2, r.h / 2];
+    return { x: side === 'left' ? r.x : side === 'right' ? r.x + r.w : r.x + at[0], y: side === 'top' ? r.y : side === 'bottom' ? r.y + r.h : r.y + at[1] }; };
 
 /** A line of horizontal and vertical pieces with these corners, rounded. */
 function rounded(p) {
@@ -303,12 +328,15 @@ function shortest(a, b, others, past, taken, apart) {
     a.out.forEach((from, i) => b.in.forEach((to, k) => {
         const s = pinAt(a, from), e = pinAt(b, to), u = OUTWARD[from], v = OUTWARD[to];
         const ahead = (e.x - s.x) * u.x + (e.y - s.y) * u.y, facing = u.x === -v.x && u.y === -v.y && ahead > 0;
-        const stub = facing ? Math.min(STUB, ahead / 2) : STUB;
-        const s1 = { x: s.x + u.x * stub, y: s.y + u.y * stub }, e1 = { x: e.x + v.x * stub, y: e.y + v.y * stub };
-        for (const middle of [...[e1.x, s1.x, ...xs].map(x => [{ x, y: s1.y }, { x, y: e1.y }]), ...[e1.y, s1.y, ...ys].map(y => [{ x: s1.x, y }, { x: e1.x, y }])]) {
+        // The outputs of a crossover: the one that has the others behind it turns first, so that their wires do not lie on each other
+        const aside = a.at === undefined ? 0 : u.x ? e.y - s.y : e.x - s.x, place = a.at === undefined ? 0 : Math.sign(a.at - (u.x ? a.h : a.w) / 2), step = aside < 0 ? place * 0.5 - 0.125 : -place * 0.5;
+        const stub = facing ? Math.min(STUB, ahead / 2) : STUB, off = a.at === undefined ? stub : stub * (1 + step), on = a.at === undefined || !facing ? stub : ahead - off <= 1.5 * STUB ? ahead - off : STUB;
+        const s1 = { x: s.x + u.x * off, y: s.y + u.y * off }, e1 = { x: e.x + v.x * on, y: e.y + v.y * on };
+        const [p, q] = a.at === undefined || !u.x ? [e1, s1] : [s1, e1];            // of two as short: the one that turns at s1
+        for (const middle of [...[p.x, q.x, ...xs].map(x => [{ x, y: s1.y }, { x, y: e1.y }]), ...[p.y, q.y, ...ys].map(y => [{ x: s1.x, y }, { x: e1.x, y }])]) {
             const way = corners([s, s1, ...middle, e1, e]);
             if (!way) continue;
-            const near = length(way) + 100 * way.length + 30 * (i + k) + (taken.includes(to) ? 300 : 0);
+            const near = length(way) + 100 * way.length + 30 * (i + k) + (taken.includes(to) ? 600 : 0);
             if (near >= best.cost) continue;
             const cost = near + 3000 * (through(a, way) + through(b, way)) + 1000 * others.reduce((sum, r) => sum + through(r, way), 0);
             if (cost < best.cost) best = { cost, way, from, to };
@@ -322,12 +350,13 @@ function shortest(a, b, others, past, taken, apart) {
 function routes(g, at, away) {
     const out = new Map(), all = [...at.entries()];
     for (const n of g.nodes) {
-        const taken = [];
-        for (const w of graphCore.inputsOf(g, n.id)) {
+        const taken = [], outer = (w) => at.get(w.src)?.outs && w.out !== 1 ? 1 : 0;       // the middle output of a crossover has the shortest way to the best side
+        for (const w of graphCore.inputsOf(g, n.id).sort((v, w) => outer(v) - outer(w))) {
             if (!at.has(w.src)) continue;
             const [s, d] = [w.src, w.dst].map(id => away?.get(id)), together = s && d && Math.abs(s.x - d.x) + Math.abs(s.y - d.y) < 0.01;
             const course = w.course && together ? carry(w.course, s.x, s.y) : w.course;
-            const r = course && laid(at.get(w.src), at.get(w.dst), course) || route(at.get(w.src), at.get(w.dst), { others: all.filter(([id]) => id !== w.src && id !== w.dst).map(([, r]) => r), taken, apart: [0, 0, -6, 6][w.pin] });
+            const a = outOf(at.get(w.src), w.out), b = at.get(w.dst), aside = a.at === undefined ? 0 : [-5, 0, 5][w.out ?? 0];
+            const r = course && laid(a, b, course) || route(a, b, { others: all.filter(([id]) => id !== w.src && id !== w.dst).map(([, r]) => r), taken, apart: [0, 0, -6, 6][w.pin] + aside });
             taken.push(r.to);
             out.set(w, r);
         }
@@ -470,7 +499,7 @@ function createDraft(steps = 100) {
          *  to undo; it is up to the caller to send it. false: nothing has happened, it takes an edit. */
         input(mixer, pin, change) {
             const at = (g) => g.nodes.some(n => n.id === mixer && n.kind === KIND.MIXER) && g.wires.find(w => w.dst === mixer && w.pin === pin);
-            const own = base && at(base), drawn = at(draft.graph), is = (w) => [w.src, w.invert, w.gain, w.off ?? 0, w.early ?? 0].join();
+            const own = base && at(base), drawn = at(draft.graph), is = (w) => [w.src, w.out ?? 0, w.invert, w.gain, w.off ?? 0, w.early ?? 0].join();
             if (!own || !drawn || is(own) !== is(drawn)) return false;
             const now = clone(base);
             Object.assign(at(now), change);
@@ -502,6 +531,6 @@ function createDraft(steps = 100) {
     return draft;
 }
 
-return { UNIT, WIDTH, HEIGHT, titleOf, labelOf, paths, arrange, factory, warnings, overload, sides, turn, rect, settle, spread, changed, shift, pinAt, rounded, route, routes, distance,
+return { UNIT, WIDTH, HEIGHT, BANDS, titleOf, labelOf, sourceLabel, paths, arrange, factory, warnings, overload, sides, turn, rect, outOf, settle, spread, changed, shift, pinAt, rounded, route, routes, distance,
          laid, follow, pieceAt, pull, onward, finish, createDraft };
 })();

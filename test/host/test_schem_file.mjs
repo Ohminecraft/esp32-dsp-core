@@ -67,7 +67,7 @@ const band = () => [coin(), whole(0, 8), whole(20, 20000), whole(-24 * 256, 24 *
 /** Other values for everything a block has, as the panels send them: numbers that the device has to round as well. */
 function scramble(n) {
     const id = n.id, p = (param, v) => buildSetParam(id, param, v), ten = Array.from({ length: 10 }, (_, i) => i);
-    const plain = () => Object.values(cliTables.TYPE_GROUPS[n.kind].params).map(s => p(s.id, s.kind === 'flag' ? coin() : real(s.min, s.max) * (s.scale ?? 1)));       // a type that is not in this list
+    const plain = (params = cliTables.TYPE_GROUPS[n.kind].params) => Object.values(params).flatMap(s => typeof s.kind !== 'string' ? plain(s) : [p(s.id, s.kind === 'flag' ? coin() : s.kind === 'pick' ? whole(0, s.names.length - 1) : real(s.min, s.max) * (s.scale ?? 1))]);       // a type that is not in this list
     const frames = n.kind >= graphCore.KIND.IN ? [] : ({
         [TYPE.VOLUME]: () => [p(0, real(-90, 20)), p(2, coin()), ...(id === MODULE.PRE_GAIN || id === MODULE.POST_GAIN ? [] : [p(1, coin())]), ...(id >= 0x20 ? [p(3, coin())] : [])],
         [TYPE.EQ]: () => { const g = real(-20, 20); return ten.slice(0, id === MODULE.PRE_EQ ? 3 : 10).map(b => buildSetEqBand(id, b, g, ...band())); },
@@ -192,8 +192,10 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
     const lp = { enabled: 1, type: 3, freq: 80, gain: 0, q: 0.707 }, other = { ...lp, type: 4 }, off = { ...lp, enabled: 0 };
     const yes = [{ enable: 1, pregain: 0, b1: other, b2: lp }, { enable: 1, b1: { ...lp, type: 7 } }, { pregain: 0, b1: lp }, { enable: 1, left: { b1: lp }, right: { b4: lp } }];
     const no = [undefined, {}, { enable: 0, b1: lp }, { enable: 1, pregain: 0, b1: other, b2: off }, { enable: 1, left: { b1: lp }, right: { b1: other } }, { enable: 1, gain: 3 }, { enable: 1, p1: { threshold: -30, b1: lp } }];
-    yes.push({ enable: 1, type: 0, slope: 1, freq: 80 }); no.push({ enable: 1, type: 1, slope: 0, freq: 80 }, { enable: 0, type: 0, slope: 0, freq: 80 });       // a crossover
-    check(yes.every(blockSettings.hasLowPass) && !no.some(blockSettings.hasLowPass), 'a low-pass: the block is on, the band is on, on both sides', [yes.map(blockSettings.hasLowPass), no.map(blockSettings.hasLowPass)]);
+    yes.push({ enable: 1, type: 0, slope: 1, freq: 80 }); no.push({ enable: 1, type: 1, slope: 0, freq: 80 }, { enable: 0, type: 0, slope: 0, freq: 80 });       // a crossover of older firmware
+    const low = blockSettings.hasLowPass, cross = { enable: 1, ways: 3, link: 1 };
+    check(low(cross, 0) && low(cross, 1) && !low(cross, 2) && low(cross) && ![0, 1, 2].some(out => low({ ...cross, enable: 0 }, out)), 'a crossover: its low and middle band, not the high one');
+    check(yes.every(s => low(s)) && !no.some(s => low(s)), 'a low-pass: the block is on, the band is on, on both sides', [yes.map(s => low(s)), no.map(s => low(s))]);
 }
 
 // ── There and back: every parameter of every type of block, with any value ──
@@ -229,13 +231,14 @@ check(Object.entries(f.blocks).filter(([, b]) => b.settings && !('filter' in b.s
         const at = (s) => path.reduce((o, p) => o[p], s), v = at(now)[k];
         if (v === undefined) return;                    // a preset of an ISF that is not used
         if (!isParameter(spec)) { each(n, now, spec, [...path, k]); return; }
-        const quarter = (spec.max - spec.min) / 4, file = structuredClone(now);
+        const quarter = Math.max((spec.max - spec.min) / 4, spec.kind === 'int' ? 1 : 0), file = structuredClone(now);
         at(file)[k] = spec.kind === 'flag' ? 1 - v : spec.kind === 'pick' ? (v + 1) % spec.names.length : kept(spec, v > spec.min + 2 * quarter ? v - quarter : v + quarter);
         const r = changes(n, now, file);
         tried++;
         if (r.count !== 1 || !r.frames.length) missed.push(`${nameOf(c.graph(), n.id)}.${[...path, k].join('.')} ${v} > ${at(file)[k]}: ${r.count}`);
     });
-    for (const n of c.graph().nodes) if (treeOf(n)) each(n, of(c.device.model, n), treeOf(n), []);
+    // With link, the edges of a crossover are not parameters of their own
+    for (const n of c.graph().nodes) if (treeOf(n)) each(n, { ...of(c.device.model, n), ...(graphCore.isSplit(n) ? { link: 0 } : {}) }, treeOf(n), []);
     check(!missed.length && tried > 1000, `every parameter of every block is compared and sent (${tried})`, missed.slice(0, 20));
 }
 
@@ -322,8 +325,29 @@ text = await c.write();
     r = read(stereo);
     check(/sub: pre_gain > sub.dynbass/.test(graphCore.describe(r.graph).join()) && !r.notes.length, 'now it is stereo and stays as it is', [graphCore.describe(r.graph), r.notes]);
 
-    // Files from when there was a Virtual Bass: what fed it feeds what it fed
     const into = (f, before, name, block = {}) => { f.blocks[name] = block; const i = f.wires.findIndex(w => w.to === before); f.wires.splice(i, 1, { from: f.wires[i].from, to: name }, { from: name, to: before }); };
+    // A crossover, and files from when it was one side of it
+    {
+        const g = edited(base, g => { graphCore.add(g, 'xover', 'post_gain'); graphCore.connect(g, 'xover1.low', 'sub'); graphCore.add(g, 'mix', 'post_gain'); graphCore.connect(g, 'xover1.mid', 'mix1'); });
+        const t = schemFile.write(g, {}), x = (f) => JSON.stringify((w => { f(w); return w; })(JSON.parse(t))), why = (f, on = base) => throws(() => schemFile.read(x(f), on));
+        r = schemFile.read(t, base);
+        check(/"from": "xover1\.low", "to": "sub" /.test(t) && /"from": "xover1\.mid", "to": "mix1", "input": 2/.test(t) && !r.notes.length && graphCore.describe(r.graph).join() === graphCore.describe(g).join(), 'crossover: wires say which output', [t.split('\n').filter(l => /from/.test(l)), r.notes]);
+        const before = { ...base, canSplit: false }, wire = (to) => (f) => f.wires.find(w => w.to === to);
+        const no = [why(f => { wire('sub')(f).from = 'xover1.foo'; }), why(f => { wire('sub')(f).from = 'comp.low'; }), why(f => { f.blocks.xover1.settings = { ways: 2 }; wire('sub')(f).from = 'xover1'; }), why(f => { f.blocks.xover1.settings = { ways: 2 }; }, before)];
+        check(/no block "xover1\.foo"/.test(no[0]) && /no block "comp\.low"/.test(no[1]) && /xover1 has several outputs, xover1\.low/.test(no[2]) && /^xover1: this firmware has no crossover with several/.test(no[3]), 'crossover: what cannot be read is refused', no);
+
+        const sides = (f) => { into(f, 'sub.eq', 'xover1', { settings: { enable: true, filter: 'svf', type: 'lp', slope: 'lr8', freq: 90 } }); into(f, 'post_gain', 'xover2', { settings: { enable: false, type: 'hp', slope: 'lr4', freq: 110 } }); };
+        r = read(sides);
+        const said = graphCore.describe(r.graph).join(), is = (name) => r.settings[r.graph.nodes.find(n => nameOf(r.graph, n.id) === name).id], a = is('xover1'), b = is('xover2');
+        check(/drc > xover2\.high > \[post_gain\]/.test(said) && /> xover1\.low > sub\.eq/.test(said) && r.graph.nodes.filter(n => n.kind === TYPE.CROSSOVER).length === 2 && r.notes.length === 2 && /^xover1: was one side/.test(r.notes[0]), 'crossover of an older file: it becomes the output that it was', [said, r.notes]);
+        check([a.enable, a.filter, a.ways, a.link, a.f1, a.type1, a.low.gain, a.high.invert].join() === '1,1,2,1,90,2,0,0' && [b.enable, b.f1, b.type1, b.filter].join() === '0,110,1,', 'and keeps its frequency, slope, filter form and switch', [a, b]);
+        r = schemFile.read(change(sides), before);
+        check(r.graph.nodes.filter(n => n.kind === TYPE.OLD_CROSSOVER).length === 2 && !r.notes.length && is('xover2').type === 1 && schemFile.write(r.graph, r.settings).includes('"slope": "lr8"'), 'on older firmware it stays what it was', r.notes);
+        bad = all([[/xover1\.type: one of lp, hp/, f => { sides(f); f.blocks.xover1.settings.type = 'x'; }], [/xover1\.slope: one of lr4, lr8/, f => { sides(f); f.blocks.xover1.settings.slope = 3; }], [/xover1\.f1: a number expected/, f => { sides(f); f.blocks.xover1.settings.freq = 'x'; }]]);
+        check(!bad.length, 'crossover of an older file: mistakes are refused', bad);
+    }
+
+    // Files from when there was a Virtual Bass: what fed it feeds what it fed
     const three = (f) => { into(f, 'dyneq', 'vbass', { x: 1, y: 2, settings: { enable: true, xover: 90, fund_cut: 0 } }); into(f, 'dyneq', 'vbass2', { name: 'warm' }); into(f, 'sub.eq', 'sub.vbass'); };
     r = read(three);
     check(graphCore.same(r.graph, base) && Object.keys(r.settings).join() === Object.keys(read(() => {}).settings).join(), 'Virtual Bass: left out, and the gap is closed', graphCore.describe(r.graph));

@@ -54,6 +54,7 @@ static bool unpackPreset(const uint8_t* d, size_t n, DspGraph& g, const uint8_t*
     if (graph > n - PRESET_HEAD || !graphUnpack(d + PRESET_HEAD, graph, g)) return false;
     records = d + PRESET_HEAD + graph;
     size    = n - PRESET_HEAD - graph;
+    newCrossovers(g, records, size);
     return true;
 }
 
@@ -62,14 +63,8 @@ static void applyRecords(DspPipeline& pl, const uint8_t* records, size_t size) {
     for (uint8_t id = 1; id < BLOCK_ID_PORT; id++) {
         DspModule* m = pl.getModuleById(id);
         if (!m) continue;
-        const uint8_t* r = nullptr;
         size_t len = 0;
-        for (size_t at = 0; !r && size - at >= BLOCK_RECORD_HEADER; at += len) {
-            const uint8_t* q = records + at;
-            len = BLOCK_RECORD_HEADER + q[3] + (size_t)q[4] * q[5];
-            if (len > size - at) break;
-            if (q[0] == id && q[1] == m->getBlockType()) r = q;
-        }
+        const uint8_t* r = findRecord(records, size, id, m->getBlockType(), len);
         if (r) applyBlock(*m, r, len);
         else   resetBlock(*m);
     }

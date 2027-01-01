@@ -152,7 +152,7 @@ All in `dsp-control-app/js/`. The name of the block (`balance`) may only have sm
 
 | File | Add |
 |---|---|
-| `graph-core.js`, `TYPE` | `BALANCE: 19`, the number from the firmware |
+| `graph-core.js`, `TYPE` | `BALANCE: 20`, the number from the firmware |
 | `graph-core.js`, `TYPES` | `balance: [TYPE.BALANCE, 1]`, name, type and number of the first one |
 | `cli-core.js`, `TYPE_GROUPS` | `[TYPE.BALANCE]: { kind: 'flat', params: { balance: { ...num(-100, 100, '%'), id: 0 } }, title: 'Balance' }` |
 | `block-panels.js`, `PLAIN` | `[TYPE.BALANCE]: [[0, 'Balance', -100, 100, 1, '%']]` |

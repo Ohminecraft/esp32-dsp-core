@@ -194,7 +194,8 @@ static float compare(DspModule& m, Place at, bool live, float rate, float level,
     s_curve.setRate(rate);
     for (int i : AT) {
         m.reset();
-        const float real = measured(m, rate, MenuCurve::freqAt(i), level, settleS);
+        float real = -200;                                          // of a crossover the output that is the loudest
+        for (uint8_t b = 0; b < (m.part(1) == &m ? 1 : GRAPH_MAX_OUTPUTS); b++) { m.part(b)->setScratchpad(&s_pad); real = fmaxf(real, measured(*m.part(b), rate, MenuCurve::freqAt(i), level, settleS)); }
         if (!s_curve.response(*pl, at, live, s_db)) { what = "no curve"; return 99; }
         const float d = fabsf(curveAt(i) - real);
         if (real < -60 && curveAt(i) < -60) continue;
@@ -231,10 +232,12 @@ static void responses(float rate) {
     test("a band-pass", eq, { MODULE_ID_EQ_DSP_1 }, false, 0.1f, 0.4f, 0.1f);
 
     Crossover& x = *(Crossover*)pl->getModuleById(added(BLOCK_CROSSOVER));
-    for (int k = 0; k < 4; k++) {
-        x.setType(k & 1); x.setSlope(k >> 1); x.setFreq(300);
-        test(k & 1 ? "a Crossover, high side" : "a Crossover, low side", x, { added(BLOCK_CROSSOVER) }, false, 0.5f, 0.4f, 0.15f);
-    }
+    x.setFreq(0, 300);
+    test("a Crossover", x, { added(BLOCK_CROSSOVER) }, false, 0.5f, 0.4f, 0.15f);
+    x.setWays(3); x.setFilter(0, XOVER_LR48); x.setFilter(2, XOVER_BW18); x.setFreq(2, 2500); x.setGain(0, 4); x.setGain(1, -6); x.setInvert(1, 1);
+    test("a Crossover with three ways", x, { added(BLOCK_CROSSOVER) }, false, 0.5f, 0.4f, 0.15f);
+    x.setLink(0); x.setFilter(1, XOVER_BESSEL24); x.setFreq(1, 500); x.setFilter(3, XOVER_BW12); x.setFreq(3, 4000);
+    test("a Crossover without link", x, { added(BLOCK_CROSSOVER) }, false, 0.5f, 0.4f, 0.15f);
     DcBlocker& dc = *(DcBlocker*)pl->getModuleById(added(BLOCK_DC_BLOCKER));
     dc.setFreq(20);
     test("a DC Blocker", dc, { added(BLOCK_DC_BLOCKER) }, false, 0.1f, 0.5f, 0.1f);

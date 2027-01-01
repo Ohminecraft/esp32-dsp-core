@@ -270,19 +270,36 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 
 ### Crossover
 
-`xover1`, only as an added block. One side of a Linkwitz-Riley crossover. Put one with `lp` into the path of the sub and one with `hp` into the main path, with the same frequency and slope: together they give the level that went in, and both are in phase.
+`xover1`, only as an added block. Splits the music into two or three bands. It has an output for each of them, **Low**, **Mid** and **High**, and a wire takes the band it begins at.
 
 | Panel | CLI | Range | Factory |
 |---|---|---|---|
-| Type | `type` | `lp` low-pass, `hp` high-pass | `lp` |
-| Slope | `slope` | `lr4` 24 dB, `lr8` 48 dB per octave | `lr4` |
-| Frequency | `freq` | 20 to 20000 Hz | 80 |
+| 2-way, 3-way | `ways` | 2, 3 | 2 |
+| Link | `link` | on, off | on |
+| Low: To | `f1`, `type1` | 20 to 20000 Hz, a filter | 80, `lr24` |
+| Mid: From (with two ways High: From) | `f1_hi`, `type1_hi` | the same | 80, `lr24` |
+| Mid: To | `f2`, `type2` | the same | 3000, `lr24` |
+| High: From (three ways) | `f2_hi`, `type2_hi` | the same | 3000, `lr24` |
+| Gain of a band | `low.gain`, `mid.gain`, `high.gain` | -24 to 24 dB | 0 |
+| Phase invert of a band | `low.invert`, `mid.invert`, `high.invert` | on, off | off |
 
-- At the frequency each side is 6 dB down.
-- The factory EQ of the sub has a low pass at 80 Hz already. Switch it off when a Crossover takes its place, two in a row are too much.
-- The high-pass has to come behind the block where the sub leaves the main path, otherwise the sub loses its bass as well.
-- `lr8` separates more sharply, but shifts the phase twice as much. Start with `lr4`.
-- Another type, slope, or a frequency far away is faded over in two blocks of samples, about 5 to 11 ms.
+| Filter | dB per octave | At its frequency |
+|---|---|---|
+| Linkwitz-Riley: `lr12`, `lr24`, `lr48` | 12, 24, 48 | -6 dB |
+| Butterworth: `bw12`, `bw18`, `bw24` | 12, 18, 24 | -3 dB |
+| Bessel: `bessel12`, `bessel24` | 12, 24 | -3 dB |
+
+Drag a point of the graph to change its frequency. Each band has its colour, the dashed line is all of them together.
+
+- **Link** keeps the end of a band and the beginning of the next one at the same frequency and filter. Switched off, each edge is set for itself, for example to leave a gap between two speakers.
+- With Link and Linkwitz-Riley filters the bands add up to the level that went in, also with three ways: the block corrects the phase of the lowest band for that. With `lr12`, switch on Phase invert of High (two ways) or Mid (three ways). Every other choice has a peak or a dip at the crossover, which the dashed line shows.
+- Start with `lr24`. `lr48` separates more sharply, but shifts the phase twice as much. Bessel has the flattest delay and separates least.
+- For a sub: Low to the **Mono** block, High to Post Gain. The factory EQ of the sub has a low pass at 80 Hz already, so switch it off: two in a row are too much.
+- A new block starts switched on. Switched off, every output carries the full range.
+- Each way of the speakers needs a channel of the amplifier. The ESP32-S3 has four outputs: left, right and the two of the sub DAC. Two of them can be woofers and two tweeters when the sub path has no Mono block. The classic ESP32 has three, and no Mixer to put two of the bands together again.
+- A tweeter with a channel of its own still needs a capacitor in series. The [sounds](./usage-guide.md#sounds) of the device go past this block, and so does the music while the block is switched off or not in the drawing.
+- Other filters, or a frequency far away, are faded over in two blocks of samples, about 5 to 11 ms.
+- In firmware 2.0 a Crossover was one side only. Presets and files with such blocks are converted when they are loaded: a low-pass becomes the output Low of a new block, a high-pass the output High. They sound as before.
 
 ### Delay
 
@@ -399,8 +416,8 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 | | ⚠ `change` | 1 to 1000 ms | 10 | how long a change of a parameter takes |
 | | ⚠ `knee` | 100 to 20000 | 1930 | level from which on the levelling for the harmonics works faster |
 | | ⚠ `floor` | 0 to 0.5 | 0.125 | so much of the bass below the high-pass corner is still raised |
-| Crossover | ⚠ `lr4_q` | 0.3 to 4 | 0.70711 | Q of both filters of a side with 24 dB. With another value the two sides no longer add up to what went in |
-| | ⚠ `lr8_q1`, ⚠ `lr8_q2` | 0.3 to 4 | 0.5412, 1.30656 | the same for 48 dB |
+| Crossover | ⚠ `lr24_q` | 0.3 to 4 | 0.70711 | Q of both filters of `lr24`. With another value the bands no longer add up to what went in |
+| | ⚠ `lr48_q1`, ⚠ `lr48_q2` | 0.3 to 4 | 0.5412, 1.30656 | the same for `lr48` |
 | Loudness | `average` | 200 to 20000 ms | 2000 | over which time the level for the boost is averaged |
 | | `gate` | -90 to -40 LUFS | -70 | what is quieter counts as a pause: the boost stays as it is |
 | | ⚠ `low_hz`, ⚠ `mid_hz` | 10 to 100, 50 to 1000 Hz | 27.5, 133.5 | corners of the two shelves that raise the bass |
@@ -545,14 +562,25 @@ Chỉ có dạng khối thêm vào (`limiter1`). Tín hiệu ra không bao giờ
 
 ### [Crossover](#crossover)
 
-Chỉ có dạng khối thêm vào (`xover1`). Đây là một phía của bộ chia tần Linkwitz-Riley. Đặt một khối `lp` trên đường sub và một khối `hp` trên đường chính, cùng tần số và cùng độ dốc: hai đường cộng lại đúng bằng mức ban đầu và cùng pha với nhau.
+Chỉ có dạng khối thêm vào (`xover1`). Khối chia nhạc thành hai hoặc ba dải. Mỗi dải có một ngõ ra riêng, **Low**, **Mid** và **High**; dây kéo từ ngõ ra nào thì mang dải đó.
 
-- Type (`type`): `lp` low-pass hoặc `hp` high-pass. Slope (`slope`): `lr4` 24 dB hoặc `lr8` 48 dB mỗi octave. Frequency (`freq`): 20 đến 20000 Hz. Xuất xưởng: `lp`, `lr4`, 80 Hz.
-- Tại tần số cắt mỗi bên giảm 6 dB.
-- EQ sub xuất xưởng đã có sẵn low pass 80 Hz. Khi dùng Crossover thay thế thì tắt EQ đó đi, hai bộ nối tiếp là quá nhiều.
-- Khối high-pass phải nằm sau chỗ đường sub rẽ ra, nếu không sub cũng mất bass.
-- `lr8` tách hai dải gọn hơn nhưng xoay pha gấp đôi. Nên bắt đầu với `lr4`.
-- Đổi Type, Slope hoặc nhảy tần số xa thì khối fade qua trong hai block mẫu, khoảng 5 đến 11 ms.
+- **2-way / 3-way** (`ways`): chia hai hay ba đường. Xuất xưởng: 2.
+- **To** của Low (`f1`, `type1`) và **From** của dải kế tiếp (`f1_hi`, `type1_hi`): tần số 20 đến 20000 Hz và loại filter của điểm cắt thứ nhất. Xuất xưởng: 80 Hz, `lr24`.
+- **To** của Mid (`f2`, `type2`) và **From** của High (`f2_hi`, `type2_hi`): điểm cắt thứ hai, chỉ dùng khi chia ba đường. Xuất xưởng: 3000 Hz, `lr24`.
+- **Gain** (`low.gain`, `mid.gain`, `high.gain`) từ -24 đến 24 dB và **Phase invert** (`low.invert`...) cho từng dải.
+- Filter: Linkwitz-Riley `lr12`, `lr24`, `lr48` (giảm 6 dB tại tần số cắt), Butterworth `bw12`, `bw18`, `bw24` và Bessel `bessel12`, `bessel24` (giảm 3 dB). Con số là độ dốc tính bằng dB mỗi octave.
+
+Kéo các điểm trên đồ thị để đổi tần số. Mỗi dải một màu, đường nét đứt là tổng của tất cả các dải.
+
+- **Link** giữ cho chỗ kết thúc của một dải và chỗ bắt đầu của dải kế tiếp cùng tần số, cùng filter. Tắt đi thì chỉnh riêng từng bên, ví dụ để chừa một khoảng trống giữa hai loa.
+- Khi bật Link và dùng Linkwitz-Riley, các dải cộng lại đúng bằng mức ban đầu, kể cả khi chia ba đường, vì khối đã bù pha cho dải thấp nhất. Với `lr12` thì bật Phase invert của High (hai đường) hoặc của Mid (ba đường). Các lựa chọn khác có chỗ nhô lên hoặc lõm xuống ở điểm cắt, nhìn đường nét đứt là thấy.
+- Nên bắt đầu với `lr24`. `lr48` tách gọn hơn nhưng xoay pha gấp đôi. Bessel có độ trễ đều nhất nhưng tách kém nhất.
+- Dùng với sub: Low nối vào khối **Mono**, High nối vào Post Gain. EQ sub xuất xưởng đã có sẵn low pass 80 Hz nên hãy tắt nó đi, hai bộ nối tiếp là quá nhiều.
+- Khối mới thêm đã bật sẵn. Khi tắt khối, ngõ ra nào cũng mang cả dải tần.
+- Mỗi đường loa cần một kênh ampli riêng. ESP32-S3 có bốn ngõ ra: trái, phải và hai kênh của DAC sub. Bỏ khối Mono trên đường sub thì có thể dùng hai kênh cho loa trầm và hai kênh cho loa treble. ESP32 đời cũ có ba ngõ ra, và không có Mixer để ghép hai dải lại với nhau.
+- Loa treble chạy bằng kênh ampli riêng vẫn phải có tụ nối tiếp. [Các âm báo](./usage-guide.md#am-bat-tat) của thiết bị không đi qua khối này, và khi khối bị tắt hoặc chưa có trong hình vẽ thì nhạc cũng vậy.
+- Đổi filter hoặc nhảy tần số xa thì khối fade qua trong hai block mẫu, khoảng 5 đến 11 ms.
+- Ở firmware 2.0, mỗi khối Crossover chỉ là một phía. Preset và file có khối như vậy được chuyển đổi khi nạp: low-pass thành ngõ ra Low của khối mới, high-pass thành ngõ ra High. Âm thanh không đổi.
 
 ### [Delay](#delay)
 
@@ -657,7 +685,7 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 
 **Crossover**
 
-- ⚠ `lr4_q`, `lr8_q1`, `lr8_q2`: Q của các filter ở độ dốc 24 và 48 dB. Đổi đi thì hai phía không còn cộng lại đúng bằng tín hiệu ban đầu.
+- ⚠ `lr24_q`, `lr48_q1`, `lr48_q2`: Q của các filter `lr24` và `lr48`. Đổi đi thì các dải không còn cộng lại đúng bằng tín hiệu ban đầu.
 
 **Loudness**
 

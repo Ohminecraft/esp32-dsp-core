@@ -123,7 +123,19 @@ const BASSENH_PARAMS = {
 const LIMITER_PARAMS = { ceiling: { ...num(-24, 0, 'dBTP'), id: 0 }, release: { ...num(10, 2000, 'ms'), id: 1 }, lookahead: { ...num(0.5, 5, 'ms'), id: 2 },
                          battery: { ...num(0, 24, 'dB'), id: 3 } };        // how much lower the ceiling is when it is empty
 const DELAY_PARAMS = { left: { ...num(0, 20, 'ms'), id: 0 }, right: { ...num(0, 20, 'ms'), id: 1 } };
-const XOVER_PARAMS = { type: { ...pick(['lp', 'hp']), id: 0 }, slope: { ...pick(['lr4', 'lr8']), id: 1 }, freq: { ...int(20, 20000, 'Hz'), id: 2 } };
+// A crossover has two points, each with the upper end of a band and the lower end of the next one, _hi. With `link` both are alike. The
+// order is the one in which a file sends them: link comes before what it copies
+const XOVER_FILTERS = ['lr12', 'lr24', 'lr48', 'bw12', 'bw18', 'bw24', 'bessel12', 'bessel24'];
+const xoverBand = (i) => ({ gain: { ...num(-24, 24, 'dB'), id: 10 + i }, invert: { ...flag(), id: 13 + i } });
+const XOVER_PARAMS = {
+    ways:  { ...int(2, 3), id: 0 }, link: { ...flag(), id: 1 },
+    f1:    { ...int(20, 20000, 'Hz'), id: 2 }, type1:    { ...pick(XOVER_FILTERS), id: 6 },
+    f2:    { ...int(20, 20000, 'Hz'), id: 4 }, type2:    { ...pick(XOVER_FILTERS), id: 8 },
+    f1_hi: { ...int(20, 20000, 'Hz'), id: 3 }, type1_hi: { ...pick(XOVER_FILTERS), id: 7 },
+    f2_hi: { ...int(20, 20000, 'Hz'), id: 5 }, type2_hi: { ...pick(XOVER_FILTERS), id: 9 },
+    low: xoverBand(0), mid: xoverBand(1), high: xoverBand(2)
+};
+const OLD_XOVER_PARAMS = { type: { ...pick(['lp', 'hp']), id: 0 }, slope: { ...pick(['lr4', 'lr8']), id: 1 }, freq: { ...int(20, 20000, 'Hz'), id: 2 } };     // firmware until January 2027
 const LOUDNESS_PARAMS = {
     strength:  { ...int(0, 100, '%'), id: 0 }, full_scale: { ...num(70, 120, 'dB SPL'), id: 1 },
     reference: { ...num(60, 90, 'phon'), id: 2 }, max_boost: { ...num(0, 20, 'dB'), id: 3 }
@@ -171,7 +183,7 @@ const FILTER_PARAM = { ...pick(['biquad', 'svf']), id: PARAM_FILTER_FORM };     
 // Hidden parameters, by the number that dsp_blocks.cpp gives them. Only for the CLI: no panel shows them
 const hidden = (list) => Object.fromEntries(Object.entries(list).map(([k, [spec, usual, risk]], i) => [k, { ...spec, id: PARAM_HIDDEN + i, usual, ...(risk && { risk }) }]));
 const HOLD = [num(1, 200, 'ms'), 25, 'only for measure=exact. Shorter than half a wave of the bass, the gain follows the wave itself and distorts it'];
-const NOT_FLAT = 'the low and the high side no longer add up to what went in: a peak or a dip at the crossover', NOT_ISO = 'what is added no longer follows ISO 226';
+const NOT_FLAT = 'the bands no longer add up to what went in: a peak or a dip at the crossover', NOT_ISO = 'what is added no longer follows ISO 226';
 const COMP_HIDDEN = hidden({
     max_gain: [num(0, 36, 'dB'), 36], max_cut: [num(0, 96, 'dB'), 96],          // limits of the curve
     glide: [num(1, 1000, 'ms'), 20],                                            // of a change while it plays
@@ -179,7 +191,7 @@ const COMP_HIDDEN = hidden({
     hold: HOLD
 });
 const DRC_HIDDEN = hidden({ measure: [pick(['classic', 'exact']), 0], hold: HOLD });
-const XOVER_HIDDEN = hidden({ lr4_q: [num(0.3, 4), 0.70711, NOT_FLAT], lr8_q1: [num(0.3, 4), 0.5412, NOT_FLAT], lr8_q2: [num(0.3, 4), 1.30656, NOT_FLAT] });
+const XOVER_HIDDEN = hidden({ lr24_q: [num(0.3, 4), 0.70711, NOT_FLAT], lr48_q1: [num(0.3, 4), 0.5412, NOT_FLAT], lr48_q2: [num(0.3, 4), 1.30656, NOT_FLAT] });
 const ISF_HIDDEN = hidden({ hysteresis: [num(0, 12, 'dB'), 3] });
 const EXCITER_HIDDEN = hidden({ bass_freq: [num(50, 300, 'Hz'), 250], drive: [num(10, 400, '%'), 90] });
 const DYNBASS_HIDDEN = hidden({
@@ -312,6 +324,7 @@ const TYPE_GROUPS = {
     [TYPE.LIMITER]:      { kind: 'flat', params: LIMITER_PARAMS, title: 'Limiter' },
     [TYPE.DELAY]:        { kind: 'flat', params: DELAY_PARAMS, title: 'Delay' },
     [TYPE.CROSSOVER]:    { kind: 'flat', params: XOVER_PARAMS, adv: XOVER_HIDDEN, filters: true, title: 'Crossover' },
+    [TYPE.OLD_CROSSOVER]: { kind: 'flat', params: OLD_XOVER_PARAMS, filters: true, title: 'Crossover' },
     [TYPE.LOUDNESS]:     { kind: 'flat', params: LOUDNESS_PARAMS, adv: LOUDNESS_HIDDEN, filters: true, title: 'Loudness' },
     [TYPE.LEVELER]:      { kind: 'flat', params: LEVELER_PARAMS, adv: LEVELER_HIDDEN, filters: true, title: 'Leveler' },
     [TYPE.STEREO_WIDTH]: { kind: 'flat', params: WIDTH_PARAMS, adv: WIDTH_HIDDEN, filters: true, title: 'Stereo Width' }
@@ -539,7 +552,7 @@ function createCli(io, opts = {}) {
         if (isSpec(spec)) return print(`${path} = ${formatValue(spec, flatValue(g, spec))}`);
         const { enabled, ...own } = spec;
         if (enabled && !flatValue(g, enabled)) return print(`${path}  off`);
-        return print(`${path}  ` + Object.entries(own).map(([k, s]) => { const v = flatValue(g, s); return `${k}=${v === undefined ? '?' : fmtNum(v)}`; }).join(' '));
+        return print(`${path}  ` + Object.entries(own).map(([k, s]) => { const v = flatValue(g, s); return `${k}=${v === undefined ? '?' : s.kind === 'flag' ? formatValue(s, v) : fmtNum(v)}`; }).join(' '));
     }
 
     /** The hidden parameters that a path like dynbass.adv or dynbass.adv.rms names, as [name, parameter]. */
@@ -1394,9 +1407,10 @@ function createCli(io, opts = {}) {
         'enable <module> / disable <module>',
         'save <1-5> / load <1-5>           device presets (changes are not saved until you save)',
         'graph                             show the effect graph, and what its blocks need',
-        'graph add <block> [before <block>]    e.g. graph add eq before drc    (it gets its own name, eq3, and starts switched off)',
+        'graph add <block> [before <block>]    e.g. graph add eq before drc    (it gets its own name, eq3, and starts switched off; gain, a crossover and a mixer are on)',
         'graph move <block> before <block>     graph remove <block>     graph connect|cut <a> <b>',
         'graph connect <block> <mixer>     to its next free input, or to one of them: mix1.in2    (graph add eq before mix1.in2, set mix1.in2 gain=-3 invert=on)',
+        'graph connect <crossover>.<low|mid|high> <b>     one of its outputs    e.g. graph add xover before post_gain, graph connect xover1.low sub, set xover1 f1=100 type1=lr24',
         'graph add aux                     the second input, if the firmware has one    e.g. graph add mix before menu_gain, graph connect aux mix1',
         'graph name <block> [<text>]       what you call it    e.g. graph name eq3 Front speakers',
         'graph apply|revert|factory        edits are a draft until apply',
@@ -1434,6 +1448,7 @@ function createCli(io, opts = {}) {
         if (g.kind === 'flat') {
             table(name, Object.fromEntries(Object.entries(g.params).filter(([, s]) => isSpec(s))));
             if (g.params.k1) { table(`${name}.k1`, g.params.k1); table(`${name}.k2..k5`, g.params.k2); }
+            if (g.params.low) table(`${name}.<low|mid|high>`, g.params.low);
         } else if (g.kind === 'mix') { table(`${name}.in1..in${graphCore.MIX_INPUTS}`, MIX_PARAMS);
         } else if (g.kind === 'eq') { print(`${name}.pregain   ${describe(EQ_PREGAIN)}`); table(`${name}.b1..b${g.bands || NUM_BANDS}`, EQ_BAND_PARAMS); }
         else if (EQ_SIDES[g.kind]) {
@@ -1602,7 +1617,7 @@ function createCli(io, opts = {}) {
             else if (words.length > 3 && words[1] === 'name') list = [];
             else if (words.length === 4 && /^(add|move)$/.test(words[1])) list = ['before'];
             else list = !g ? [] : words.length === 3 && words[1] === 'add' ? graphCore.addNames(g, blockModel.hasAux(model)) : /^(remove|name)$/.test(words[1]) ? graphCore.blockNames(g)
-                      : g.nodes.flatMap(n => [graphCore.nameOf(g, n.id), ...(n.kind === graphCore.KIND.MIXER ? graphCore.inputsOf(g, n.id).map(w => graphCore.inputName(g, w)) : [])]);
+                      : g.nodes.flatMap(n => [graphCore.nameOf(g, n.id), ...(graphCore.isSplit(n) ? graphCore.OUTS.map(o => `${graphCore.nameOf(g, n.id)}.${o}`) : []), ...(n.kind === graphCore.KIND.MIXER ? graphCore.inputsOf(g, n.id).map(w => graphCore.inputName(g, w)) : [])]);
         } else {
             list = [];
             for (const [name, g] of Object.entries(allGroups())) {

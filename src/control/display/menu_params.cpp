@@ -123,8 +123,8 @@ static float toDb(float v)    { return v > 1.6e-5f ? 20.0f * log10f(v) : -96.0f;
 
 static const char* const BAND_TYPES[] = { "Peak", "Low shelf", "High shelf", "Low-pass", "High-pass", "Band-pass", "Notch", "Low-pass 1", "High-pass 1" };
 static const char* const DETECTORS[]  = { "Peak", "RMS" };
-static const char* const SIDES[]      = { "Low-pass", "High-pass" };
-static const char* const SLOPES[]     = { "24 dB/oct", "48 dB/oct" };
+static const char* const XOVERS[]     = { "LR 12 dB", "LR 24 dB", "LR 48 dB", "Butterworth 12", "Butterworth 18", "Butterworth 24", "Bessel 12", "Bessel 24" };
+static_assert(sizeof(XOVERS) / sizeof(XOVERS[0]) == XOVER_FILTERS, "a name for each filter");
 static const char* const DRC_MODES[]  = { "Fullband", "2-band", "3-band" };
 static const char* const DRC_XOVERS[] = { "Butterworth 1", "Linkwitz-Riley 2", "Linkwitz-Riley 4", "Q-controlled" };
 const char* MenuParams::bandType(int type) { return type >= 0 && type < EQ_FILTER_TYPE_COUNT ? BAND_TYPES[type] : ""; }
@@ -257,9 +257,27 @@ struct MenuTable {
     }
     static List crossover() {
         static const MenuParam P[] = {
-            { "Type", "", CHOICE(SIDES), GET(Crossover, x.getType()), SET(Crossover, x.setType(whole(v))), nullptr },
-            { "Slope", "", CHOICE(SLOPES), GET(Crossover, x.getSlope()), SET(Crossover, x.setSlope(whole(v))), nullptr },
-            { "Frequency", "Hz", 20, 20000, 1, 0, FINE, nullptr, GET(Crossover, x.getFreq()), SET(Crossover, x.setFreq(whole(v))), nullptr },
+            { "Ways", "", 2, 3, 1, 0, EVEN, nullptr, GET(Crossover, x.getWays()), SET(Crossover, x.setWays(whole(v))), nullptr },
+            { "Link", "", SWITCH, GET(Crossover, x.getLink()), SET(Crossover, x.setLink(v > 0.5f)), nullptr },
+#define EDGE(name, e, when) \
+            { name, "Hz", 20, 20000, 1, 0, FINE, nullptr, GET(Crossover, x.getFreq(e)), SET(Crossover, x.setFreq(e, whole(v))), WHEN(Crossover, when) }, \
+            { name " filter", "", CHOICE(XOVERS), GET(Crossover, x.getFilter(e)), SET(Crossover, x.setFilter(e, whole(v))), WHEN(Crossover, when) }
+            EDGE("Low to high", 0, x.getLink() && x.getWays() == 2),
+            EDGE("Low to mid",  0, x.getLink() && x.getWays() == 3),
+            EDGE("Mid to high", 2, x.getLink() && x.getWays() == 3),
+            EDGE("Low end",     0, !x.getLink()),
+            EDGE("Mid start",   1, !x.getLink() && x.getWays() == 3),
+            EDGE("Mid end",     2, !x.getLink() && x.getWays() == 3),
+            EDGE("High start",  1, !x.getLink() && x.getWays() == 2),
+            EDGE("High start",  3, !x.getLink() && x.getWays() == 3),
+#undef EDGE
+#define OUTPUT_OF(name, b, when) \
+            { name " gain", "dB", -24, 24, 0.5f, 1, EVEN, nullptr, GET(Crossover, x.getGain(b)), SET(Crossover, x.setGain(b, v)), when }, \
+            { name " inverted", "", SWITCH, GET(Crossover, x.getInvert(b)), SET(Crossover, x.setInvert(b, v > 0.5f)), when }
+            OUTPUT_OF("Low", 0, nullptr),
+            OUTPUT_OF("Mid", 1, WHEN(Crossover, x.getWays() == 3)),
+            OUTPUT_OF("High", 2, nullptr),
+#undef OUTPUT_OF
         };
         return LIST(P);
     }

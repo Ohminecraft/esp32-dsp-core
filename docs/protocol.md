@@ -167,7 +167,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | DC Blocker | 0 corner Hz (1-20, can have a fraction) |
 | Limiter | 0 ceiling dBTP (-24 to 0), 1 release ms (10-2000), 2 lookahead ms (0.5-5), 3 low battery cut dB (0-24) |
 | Delay | 0 left ms, 1 right ms (0-20) |
-| Crossover | 0 type (0 low-pass, 1 high-pass), 1 slope (0 = 24, 1 = 48 dB per octave), 2 frequency Hz (20-20000) |
+| Crossover | 0 ways (2, 3), 1 link (0, 1), `02`-`05` frequency Hz (20-20000) of the edges, `06`-`09` their filters, `0A`-`0C` gain dB (-24 to 24) of low, mid and high, `0D`-`0F` whether they are inverted. Edges: upper end of low, lower end of the next band, upper end of mid, lower end of high. With link a value for one edge also sets the other one of its point. Filters: 0 to 2 Linkwitz-Riley 12, 24, 48 dB per octave, 3 to 5 Butterworth 12, 18, 24, 6 and 7 Bessel 12, 24 |
 | Loudness | 0 strength %, 1 level at 0 LUFS in dB SPL (70-120), 2 reference level phon (60-90), 3 largest boost dB (0-20) |
 | Leveler | 0 target LUFS (-40 to -8), 1 largest boost dB (0-20), 2 largest cut dB (0-24), 3 response time s (1-60) |
 | Stereo Width | 0 width % (0-200), 1 mono bass Hz (0-500, 0 = off), 2 3D % (0-100), 3 speaker spacing cm (5-100), 4 listening distance cm (30-500) |
@@ -176,7 +176,7 @@ Values are in the unit shown. Where `SET` and `REPORT` differ, both are given.
 | DRC, common, REPORT | 2 frequency 1 Hz, 3 Q 1 x 1024, 4 frequency 2 Hz, 5 Q 2 x 1024 |
 | Mixer, input i | i gain -60 to 24 dB, `10` + i inverted, `20` + i on, `30` + i waits for the inputs that come later because of a lookahead, i = 0 to 3. Only for an input with a wire |
 | Every type with filters | `40` how they are calculated: 0 biquad, 1 SVF. All types but Gain and Compander |
-| Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide, `53` measure (0 classic, 1 exact), `54` hold. DRC `50` measure, `51` hold. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling, `58` zone_gap. Dynamic EQ `50` rms. ISF `50` hysteresis. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling, `58` average, `59` raise_time, `5A` change, `5B` knee, `5C` floor. Crossover `50` lr4_q, `51` lr8_q1, `52` lr8_q2. Loudness `50` average, `51` gate, `52` low_hz, `53` mid_hz, `54` treble_hz, `55` treble_q, `56` per_phon, `57` offset, `58` low_gain, `59` mid_gain, `5A` treble_gain. Leveler `50` gate, `51` jump, `52` gap, `53` rise, `54` fall, `55` peak_fall. Stereo Width `50` mono_q, `51` 3d_max, `52` 3d_low, `53` head. The warning in front of some of them comes from the app, the device takes every value in its range. Values outside the range are limited, a number that the type does not have is refused |
+| Hidden parameters, from `50` on | in the order of the [table](./parameter-tuning.md#hidden-parameters): Compander `50` max_gain, `51` max_cut, `52` glide, `53` measure (0 classic, 1 exact), `54` hold. DRC `50` measure, `51` hold. Exciter `50` bass_freq, `51` drive. Dynamic Bass `50` quiet_ratio, `51` quiet_max, `52` punch, `53` protect_freq, `54` slope, `55` rms, `56` guard_release, `57` ceiling, `58` zone_gap. Dynamic EQ `50` rms. ISF `50` hysteresis. Bass Enhancer `50` gate, `51` start, `52` max_raise, `53` harm_gain, `54` rise, `55` fall, `56` guard_release, `57` ceiling, `58` average, `59` raise_time, `5A` change, `5B` knee, `5C` floor. Crossover `50` lr24_q, `51` lr48_q1, `52` lr48_q2. Loudness `50` average, `51` gate, `52` low_hz, `53` mid_hz, `54` treble_hz, `55` treble_q, `56` per_phon, `57` offset, `58` low_gain, `59` mid_gain, `5A` treble_gain. Leveler `50` gate, `51` jump, `52` gap, `53` rise, `54` fall, `55` peak_fall. Stereo Width `50` mono_q, `51` 3d_max, `52` 3d_low, `53` head. The warning in front of some of them comes from the app, the device takes every value in its range. Values outside the range are limited, a number that the type does not have is refused |
 | DRC, band b | `20` + 8 b + (0 threshold dB, 1 ratio, 2 attack ms, 3 release ms, 4 pregain dB, 5 lookahead ms). SET takes the ratio x 100, REPORT has the real one |
 
 Parameter numbers from `10` on are hexadecimal.
@@ -247,7 +247,7 @@ Keys from `70` on are hexadecimal.
 ```
 header   8 bytes   [version][number of nodes][number of wires][flags][size of the courses u16][CRC-16 of all other bytes]
 node     5 bytes   [ID][kind][x][y][number]
-wire     5 bytes   [from ID][to ID][input, bit 5 = does not wait, bit 6 = off, bit 7 = inverted][gain dB x 256 i16]
+wire     5 bytes   [from ID][to ID][input, bits 3-4 = output, bit 5 = does not wait, bit 6 = off, bit 7 = inverted][gain dB x 256 i16]
 name     2 to 34   [ID][length 1-32][UTF-8]
 course   3 + 2n    [to ID][input, bits 2-3 = side it leaves, bits 4-5 = side it arrives at][n][n x i16]
 ```
@@ -256,15 +256,17 @@ course   3 + 2n    [to ID][input, bits 2-3 = side it leaves, bits 4-5 = side it 
 - Names: only for blocks that have one, and each once. The device stores names and sends them back, it does not use them.
 - A course is the way of a wire that was laid by hand: the lines on which it turns, x and y in turn, in px of the drawing at 100 %. A wire that leaves at the left or right starts with x, one that leaves at the top or bottom with y. Sides: 0 left, 1 right, 2 top, 3 bottom. At most 12 numbers. Wires without one are routed by the app. The device keeps them like names.
 - Bit 1 of the flags is written by the device: it keeps courses. Without it the app does not offer to lay wires.
+- Bit 2 of the flags is written by the device: it has the Crossover with an output for each band, kind 19. Firmware without the bit has kind 15, one side of a crossover with the parameters 0 type (0 low-pass, 1 high-pass), 1 slope (0 = 24, 1 = 48 dB per octave), 2 frequency. Newer firmware refuses kind 15 in a graph and converts it in presets.
+- Output: 0 for every block but a Crossover, there 0 low, 1 mid, 2 high.
 - Bit 0 of the flags: the sub is stereo unless a Mono block is on its way. Always set it. Without it the graph counts as one from before the sub output had two channels, and the device adds the Mono block that a sub path without one was played with.
 
 - The CRC-16 is that of `src/utils/crc16.h`.
-- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker, 13 Limiter, 14 Delay, 15 Crossover, 16 Loudness, 17 Leveler, 18 Stereo Width.
+- Kind of an effect: 1 Gain, 2 EQ, 3 Compander, 4 Exciter, 5 Dynamic Bass, 7 Dynamic EQ, 8 ISF, 9 Left/Right EQ, 10 DRC, 11 Bass Enhancer, 12 DC Blocker, 13 Limiter, 14 Delay, 16 Loudness, 17 Leveler, 18 Stereo Width, 19 Crossover.
 - Kind of the others: `80` IN, `81` OUT, `82` OUT SUB, `83` mixer, `84` Mono, `85` AUX IN. The IDs of mixers, Mono blocks and AUX IN are free ones from `83` on.
 - x and y are the place in the drawing. The number is the 3 of `eq3` (0 = none); its bits 6 and 7 say how the app has turned the block.
 - Input, its bits 5 to 7 and the gain of a wire only matter for mixers. Bit 5 is the opposite of parameter `30`. A mixer has the inputs 0 to 3, each takes one wire and any of them can stay open.
 
-Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice (AUX IN may be missing), 5 wire leads nowhere, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 no longer used, 11 more parallel branches than the device can run (the classic ESP32: any mixer), 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
+Errors: 1 too many nodes, wires or effects, 2 node not usable, 3 effect not in this firmware, 4 port missing or used twice (AUX IN may be missing), 5 wire leads nowhere or comes from an output that does not exist, 6 two wires on one input, 7 open input, 8 loop, 9 fixed block not in its place, 10 no longer used, 11 more parallel branches than the device can run (the classic ESP32: any mixer), 12 too many steps, 13 data incomplete or damaged, 14 not enough memory.
 
 ### 8. Comparing two settings
 

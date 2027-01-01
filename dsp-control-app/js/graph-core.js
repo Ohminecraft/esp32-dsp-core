@@ -3,31 +3,35 @@
  * @brief The effect graph on the app's side: block names, transfer format (src/control/graph_cmd.h, dsp_graph.h) and edits.
  *        No DOM. Whether a graph is allowed is decided by the device alone; it answers with an error and a block.
  *
- * Graph: { nodes: [{ id, kind, x, y, num, flip, label }], wires: [{ src, dst, pin, invert, gain, off, early, course }], canLay }
+ * Graph: { nodes: [{ id, kind, x, y, num, flip, label }], wires: [{ src, out, dst, pin, invert, gain, off, early, course }], canLay, canSplit }
  *   id:   address of the block in every command. Built-in blocks have their MODULE.* ID, added ones a free one from 0x20 on.
  *   kind: what it does, graphCore.TYPE.* or KIND.*
  *   num:  the 3 of "eq3", up to 63; 0 for built-in blocks
  *   flip: which way it is turned in the drawing, see sides() in schem-core.js; 0 or undefined: not
  *   label: what the user calls it, for the drawing only; '' or undefined: nothing. Commands and files use nameOf()
+ *   out:  output of a crossover that the wire comes from, 0 to 2 as in OUTS; 0 at any other block
  *   pin, invert, gain (dB), off, early: input of a mixer that the wire leads to, from 0, and how it is set; 0 at any other block.
  *        early: it does not wait for the inputs that come later because of a lookahead
  *   course: undefined, or how the user has laid the wire: { from, to, at }, see laid() in schem-core.js. Never changed, only replaced
  *   canLay: the device that sent the graph keeps the courses of wires
+ *   canSplit: it has the crossover with an output for each band. false: it has the one of before, TYPE.OLD_CROSSOVER
  */
 
 import { CMD, MODULE, buildFrame } from './protocol.js';
 
 export const graphCore = (() => {
 const KIND = { IN: 0x80, OUT: 0x81, OUT_SUB: 0x82, MIXER: 0x83, MONO: 0x84, IN_AUX: 0x85 };
-const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, CROSSOVER: 15, LOUDNESS: 16, LEVELER: 17, STEREO_WIDTH: 18 };      // 6 was Virtual Bass
+const TYPE = { VOLUME: 1, EQ: 2, COMPANDER: 3, EXCITER: 4, DYNAMIC_BASS: 5, DYNAMIC_EQ: 7, ISF: 8, LEFTRIGHT_EQ: 9, DRC: 10, BASS_ENHANCER: 11, DC_BLOCKER: 12, LIMITER: 13, DELAY: 14, OLD_CROSSOVER: 15, LOUDNESS: 16, LEVELER: 17, STEREO_WIDTH: 18, CROSSOVER: 19 };      // 6 was Virtual Bass. 15: one side of a crossover, in firmware until January 2027
 const PLAIN = 2, WITH_LABELS = 3, WITH_COURSES = 4, FRAME_DATA = 60;       // versions of the transfer format
 const STEREO_SUB = 1;                                   // its flag: a sub path without a Mono block is meant to be stereo
-const KEEPS_COURSES = 2;                                // another one, set by the device: see canLay
+const KEEPS_COURSES = 2;                                // others, set by the device: see canLay, canSplit
+const HAS_OUTPUTS = 4;
 const SIDES = ['left', 'right', 'top', 'bottom'];       // their numbers in a course
 const MAX_COURSES = 512, MAX_CORNERS = 12;              // bytes for all courses, and coordinates of one
 const MAX_NODES = 48, MAX_WIRES = 64, MAX_NUM = 63, MAX_LABEL = 32;      // MAX_LABEL: bytes
 const ADDED = 0x20, PORT = 0x80, PORT_ID = 0x83;        // first ID of added blocks, of ports, of those that can be added: Mono blocks, mixers, AUX IN
 const MIX_INPUTS = 4, MIX_GAIN = -6;                    // of a mixer: how many, and the dB of a new one: two equal signals give the level of one
+const OUTS = ['low', 'mid', 'high'];                    // outputs of a crossover, xover1.low
 const COLUMN = 10, ROW = 4;                             // spacing of blocks in the drawing
 
 // Built-in blocks: name -> ID. The names that are looked up here are typed or come from a file: nothing inherited (constructor) is one
@@ -53,6 +57,7 @@ const ALIASES = { __proto__: null, 'sub.isf': 'isf2', input: 'in', output: 'out'
 const FIXED = new Set([KIND.IN, KIND.OUT, KIND.OUT_SUB, MODULE.MMPARAMGAIN, MODULE.PRE_EQ, MODULE.POST_GAIN, MODULE.SUB_GAIN]);
 
 const isPort  = (n) => n.kind >= PORT;
+const isSplit = (n) => n?.kind === TYPE.CROSSOVER;         // it has an output for each band
 const isInput = (n) => n.kind === KIND.IN || n.kind === KIND.IN_AUX;      // nothing leads to it
 const isAdded = (id) => id >= ADDED && id < PORT;
 const isFixed = (n) => FIXED.has(isPort(n) ? n.kind : n.id);
@@ -70,7 +75,7 @@ const ERRORS = {
     2: (b) => `${b}: a block of its kind cannot have this ID, or it is there twice`,
     3: (b) => `${b}: not in this firmware`,
     4: () => 'in, out and out_sub must be there once each, aux at most once',
-    5: () => 'a wire leads to a block that does not exist',
+    5: () => 'a wire begins or ends at a block or an output that does not exist',
     6: (b) => `${b}: two wires on one input`,
     7: (b) => `${b}: nothing is connected to its input`,
     8: (b) => `${b}: loop`,
@@ -86,7 +91,7 @@ const ERRORS = {
 
 function plainName(n) {
     const own = isPort(n) ? keyOf(PORTS, k => k === n.kind) : keyOf(BUILT_IN, id => id === n.id);
-    return own || (keyOf(TYPES, t => t[0] === n.kind) || 'block') + (n.num || '');
+    return own || (keyOf(TYPES, t => t[0] === n.kind) || (n.kind === TYPE.OLD_CROSSOVER ? 'xover' : 'block')) + (n.num || '');
 }
 
 /** Name of a block, another one for each: with its ID if the number is missing or taken, eq3_x25. */
@@ -155,7 +160,7 @@ function pack(g) {
     for (const n of g.nodes) b.push(n.id, n.kind, n.x, n.y, n.num | n.flip << 6);
     for (const w of g.wires) {
         const q = Math.round(w.gain * 256) & 0xFFFF;
-        b.push(w.src, w.dst, w.pin | (w.early ? 0x20 : 0) | (w.off ? 0x40 : 0) | (w.invert ? 0x80 : 0), q & 0xFF, q >> 8);
+        b.push(w.src, w.dst, w.pin | w.out << 3 | (w.early ? 0x20 : 0) | (w.off ? 0x40 : 0) | (w.invert ? 0x80 : 0), q & 0xFF, q >> 8);
     }
     for (const n of g.nodes) if (n.label) { const text = bytesOf(n.label); b.push(n.id, text.length, ...text); }
     b.push(...courses);
@@ -169,11 +174,11 @@ function unpack(b) {
     const plain = 8 + 5 * b[1] + 5 * b[2], end = b.length - (b[0] === WITH_COURSES ? b[4] | b[5] << 8 : 0);     // where the courses begin
     if (b.length < 8 || b[1] > MAX_NODES || b[2] > MAX_WIRES || !(b[0] === PLAIN ? b.length === plain : (b[0] === WITH_LABELS || b[0] === WITH_COURSES) && end >= plain)) return null;
     if (crc16(b) !== (b[6] | (b[7] << 8))) return null;
-    const g = { nodes: [], wires: [], canLay: !!(b[3] & KEEPS_COURSES) };
+    const g = { nodes: [], wires: [], canLay: !!(b[3] & KEEPS_COURSES), canSplit: !!(b[3] & HAS_OUTPUTS) };
     let o = 8;
     for (let i = 0; i < b[1]; i++, o += 5) g.nodes.push({ id: b[o], kind: b[o + 1], x: b[o + 2], y: b[o + 3], num: b[o + 4] & MAX_NUM, flip: b[o + 4] >> 6 });
     for (let i = 0; i < b[2]; i++, o += 5)
-        g.wires.push({ src: b[o], dst: b[o + 1], pin: b[o + 2] & 0x1F, invert: b[o + 2] >> 7, gain: (((b[o + 3] | (b[o + 4] << 8)) << 16) >> 16) / 256, off: b[o + 2] >> 6 & 1, early: b[o + 2] >> 5 & 1 });
+        g.wires.push({ src: b[o], out: b[o + 2] >> 3 & 3, dst: b[o + 1], pin: b[o + 2] & 7, invert: b[o + 2] >> 7, gain: (((b[o + 3] | (b[o + 4] << 8)) << 16) >> 16) / 256, off: b[o + 2] >> 6 & 1, early: b[o + 2] >> 5 & 1 });
     for (; o < end; o += 2 + b[o + 1]) {
         const n = g.nodes.find(n => n.id === b[o]);
         if (n) n.label = new TextDecoder().decode(Uint8Array.from(b.slice(o + 2, o + 2 + b[o + 1])));
@@ -207,12 +212,12 @@ function createReceiver() {
 }
 
 const same = (a, b) => !!a && !!b && pack(a).join() === pack(b).join();
-const clone = (g) => ({ nodes: g.nodes.map(n => ({ ...n })), wires: g.wires.map(w => ({ ...w })), canLay: g.canLay });
+const clone = (g) => ({ nodes: g.nodes.map(n => ({ ...n })), wires: g.wires.map(w => ({ ...w })), canLay: g.canLay, canSplit: g.canSplit });
 
 /** `now` is the graph `was` with other settings of the inputs of its mixers, no more: `g`, an edited `was`, gets them for the wires that it
  *  has as they were there. false: there is more that is different. */
 function takeInputs(g, was, now) {
-    const bare = (v) => ({ ...v, wires: v.wires.map(w => ({ ...w, invert: 0, gain: 0, off: 0, early: 0 })) }), set = (w) => [w.src, w.invert, w.gain, w.off ?? 0, w.early ?? 0].join();
+    const bare = (v) => ({ ...v, wires: v.wires.map(w => ({ ...w, invert: 0, gain: 0, off: 0, early: 0 })) }), set = (w) => [w.src, w.out ?? 0, w.invert, w.gain, w.off ?? 0, w.early ?? 0].join();
     if (!same(bare(was), bare(now))) return false;
     const old = was.wires.map(set);                     // g can be `was` itself
     now.wires.forEach(({ dst, pin, invert, gain, off, early }, i) => {
@@ -236,6 +241,8 @@ const need = (g, name) => find(g, name) || refuse(meaningOf(name) === undefined 
 /** The wires that lead to a block, a mixer can have several. */
 const inputsOf = (g, id) => g.wires.filter(w => w.dst === id).sort((v, w) => v.pin - w.pin);
 const inputOf = (g, id) => inputsOf(g, id)[0];
+/** What a wire comes from, as the edits take it: comp, or xover1.low. */
+const sourceName = (g, w) => nameOf(g, w.src) + (isSplit(g.nodes.find(n => n.id === w.src)) ? `.${OUTS[w.out ?? 0]}` : '');
 /** What a wire leads to, as the edits take it: comp, or mix1.in2. */
 const inputName = (g, w) => nameOf(g, w.dst) + (g.nodes.some(n => n.id === w.dst && n.kind === KIND.MIXER) ? `.in${w.pin + 1}` : '');
 
@@ -245,18 +252,25 @@ function target(g, name) {
     return known ? { d: need(g, m[1]), pin: m[2] - 1 } : { d: need(g, name) };
 }
 
+/** The block that an edit names as a source, and the output if it says which one of a crossover. */
+function source(g, name) {
+    const m = name.match(/^(.+)\.(low|mid|high)$/), known = m && isSplit(find(g, m[1]) ?? meaningOf(m[1]));
+    return known ? { s: need(g, m[1]), out: OUTS.indexOf(m[2]) } : { s: need(g, name) };
+}
+
 /** Wire a -> b. It replaces the wire that was on the input of b. A mixer without a number: its next free input. */
 function connect(g, a, b) {
-    const s = need(g, a), { d, pin } = target(g, b);
+    const { s, out } = source(g, a), { d, pin } = target(g, b);
+    if (isSplit(s) && out === undefined) refuse(`${a} has several outputs: ${OUTS.map(o => `${a}.${o}`).join(', ')}`);
     if (s.kind === KIND.OUT || s.kind === KIND.OUT_SUB) refuse(`${a} has no output`);
     if (isInput(d)) refuse(`${b} has no input`);
     if (s === d) refuse(`${a} cannot feed itself`);
-    const wires = inputsOf(g, d.id), mixer = d.kind === KIND.MIXER;
-    if (mixer && pin === undefined && wires.some(w => w.src === s.id)) return;
+    const wires = inputsOf(g, d.id), mixer = d.kind === KIND.MIXER, from = { src: s.id, out: out ?? 0 };
+    if (mixer && pin === undefined && wires.some(w => w.src === s.id && (w.out ?? 0) === from.out)) return;
     const free = pin ?? [...Array(mixer ? MIX_INPUTS : 1).keys()].find(k => !wires.some(w => w.pin === k)), w = mixer ? wires.find(w => w.pin === free) : wires[0];
-    if (w) { w.src = s.id; delete w.course; }
+    if (w) { Object.assign(w, from); delete w.course; }
     else if (free === undefined) refuse(`${b} has no free input`);
-    else g.wires.push({ src: s.id, dst: d.id, pin: free, invert: 0, gain: mixer ? MIX_GAIN : 0, off: 0, early: 0 });
+    else g.wires.push({ ...from, dst: d.id, pin: free, invert: 0, gain: mixer ? MIX_GAIN : 0, off: 0, early: 0 });
 }
 
 /** How a wire of the graph is laid; undefined: the app looks for its way. */
@@ -267,8 +281,8 @@ function lay(g, w, course) {
 }
 
 function cut(g, a, b) {
-    const s = need(g, a), { d, pin } = target(g, b);
-    const w = inputsOf(g, d.id).find(w => w.src === s.id && (pin === undefined || w.pin === pin));
+    const { s, out } = source(g, a), { d, pin } = target(g, b);
+    const w = inputsOf(g, d.id).find(w => w.src === s.id && (out === undefined || (w.out ?? 0) === out) && (pin === undefined || w.pin === pin));
     if (!w) refuse(`there is no wire from ${a} to ${b}`);
     g.wires.splice(g.wires.indexOf(w), 1);
 }
@@ -280,6 +294,7 @@ function newBlock(g, name, device) {
     if (!what) refuse(`unknown block "${name}"`);
     if (!hasSub(g) && ofSub(own)) refuse('this firmware has no sub output (USING_SUB_OUT)');
     if (g.nodes.length >= MAX_NODES) refuse('too many blocks');
+    if (isSplit(what) && g.canSplit === false) refuse('this firmware has no crossover with several outputs (update the firmware)');
     const has = (id) => g.nodes.some(n => n.id === id);
 
     // A built-in block: by its name, or a free one of the type (never one of the sub's)
@@ -303,7 +318,8 @@ function numbered(nodes, { kind, first, num }, device) {
 }
 
 /** The blocks that the names in a file stand for, in their order: Map name -> { id, kind, num }. An added block that `device` has
- *  under the same name is that one, with the settings it has there; not if `isNew(name)`. */
+ *  under the same name is that one, with the settings it has there; not if `isNew(name)`. On a device with the crossover of before, a
+ *  crossover is one of those. */
 function named(names, device, isNew) {
     const out = new Map(names.map(name => [name, null])), all = () => [...out.values()].filter(Boolean);
     const put = (name, n) => { if (all().some(b => b.id === n.id)) refuse(`${name} is there twice`); out.set(name, n); };
@@ -313,6 +329,7 @@ function named(names, device, isNew) {
         // a block whose number was missing or taken has its ID in the name, eq3_x25: it gets a number
         const what = meaningOf(own) ?? meaningOf(own.replace(/\d*_x[0-9a-f]+$/, ''));
         if (!what) refuse(`unknown block "${name}"`);
+        if (isSplit(what) && device.canSplit === false) what.kind = TYPE.OLD_CROSSOVER;
         if (port !== undefined) put(name, { id: port, kind: port, num: 0 });
         else if (BUILT_IN[own] !== undefined) put(name, builtIn(own));
         else if (there?.kind === what.kind && (there.kind >= PORT || !isNew(name))) put(name, { id: there.id, kind: there.kind, num: there.num });
@@ -320,6 +337,12 @@ function named(names, device, isNew) {
     }
     for (const [name, what] of added.sort((a, b) => !a[1].num - !b[1].num)) put(name, numbered(all(), what, device));
     return out;
+}
+
+/** Does what goes into a block come out at the main output? */
+function reachesOut(g, id, seen = []) {
+    if (seen.includes(id)) return false;
+    return g.nodes.find(n => n.id === id)?.kind === KIND.OUT || g.wires.some(w => w.src === id && reachesOut(g, w.dst, [...seen, id]));
 }
 
 /** Into the wire that leads to `before`, or next to the others without a wire. */
@@ -333,7 +356,7 @@ function insert(g, node, before) {
         if (pin === undefined && wires.length > 1) refuse(`${before} has several inputs: before ${wires.map(w => inputName(g, w)).join(', ')}`);
         const w = pin === undefined ? wires[0] : wires.find(w => w.pin === pin);
         if (!w) refuse(`nothing is connected to ${before}`);
-        Object.assign(node, { x: d.x, y: d.y, flip: node.flip ?? (node.kind === KIND.MIXER || d.kind === KIND.MIXER ? 0 : d.flip) });
+        Object.assign(node, { x: d.x, y: d.y, flip: node.flip ?? ([node, d].some(n => n.kind === KIND.MIXER || isSplit(n)) ? 0 : d.flip) });
         if (w !== wires[0]) {                    // another branch of a mixer: beside the first one, below what comes before it there
             const from = g.nodes.find(n => n.id === w.src);
             node.x += d.x < COLUMN ? COLUMN : -COLUMN;
@@ -341,7 +364,8 @@ function insert(g, node, before) {
         }
         g.nodes.forEach(n => { if (n.x === node.x && n.y >= node.y) n.y = Math.min(255, n.y + ROW); });
         delete w.course;
-        g.wires.push({ ...w, src: node.id });    // new -> before keeps the input of the old wire and its settings
+        // new -> before keeps the input of the old wire and its settings. Of a crossover, the sub gets the low band
+        g.wires.push({ ...w, src: node.id, out: isSplit(node) && reachesOut(g, d.id) ? OUTS.indexOf('high') : 0 });
         Object.assign(w, { dst: node.id, pin: 0, invert: 0, gain: node.kind === KIND.MIXER ? MIX_GAIN : 0, off: 0, early: 0 });
     }
     g.nodes.push(node);
@@ -369,7 +393,7 @@ function remove(g, name) {
     if (isFixed(n)) refuse(`${name} is fixed`);
     const w = inputOf(g, n.id);
     g.wires = g.wires.filter(v => v.dst !== n.id && (w || v.src !== n.id));
-    g.wires.forEach(v => { if (v.src === n.id) { v.src = w.src; delete v.course; } });
+    g.wires.forEach(v => { if (v.src === n.id) { Object.assign(v, { src: w.src, out: w.out ?? 0 }); delete v.course; } });
     g.nodes = g.nodes.filter(b => b !== n);
     const below = g.nodes.filter(b => b.x === n.x && b.y > n.y), by = Math.min(ROW, ...below.map(b => b.y - n.y));
     below.forEach(b => { b.y -= by; });
@@ -407,23 +431,23 @@ const levelText = (w) => w.off ? 'off' : `${Number(w.gain.toFixed(2))} dB${w.inv
 
 /** Lines for the CLI: both paths read back from their output, the other ways into their mixers, and the blocks that are on none. */
 function describe(g) {
-    const label = (n) => (isFixed(n) && !isPort(n) ? `[${nameOf(g, n.id)}]` : nameOf(g, n.id));
+    const label = (n, w) => isFixed(n) && !isPort(n) ? `[${nameOf(g, n.id)}]` : w ? sourceName(g, w) : nameOf(g, n.id);        // w: the wire that leads on from it
     const used = new Set(), lines = [];
-    const path = (title, end, names = []) => {
+    const path = (title, end, names = [], w = undefined) => {
         const here = new Set();
         for (let n = end; n;) {
             if (here.has(n)) { names.unshift('(loop)'); break; }
-            if (used.has(n)) { names.unshift(nameOf(g, n.id)); break; }          // where the sub or a branch leaves the main path
+            if (used.has(n)) { names.unshift(w ? sourceName(g, w) : nameOf(g, n.id)); break; }          // where the sub or a branch leaves the main path
             here.add(n);
-            names.unshift(label(n));
+            names.unshift(label(n, w));
             if (isInput(n)) break;
-            const w = inputOf(g, n.id);
+            w = inputOf(g, n.id);
             if (!w) { names.unshift('(open)'); break; }
             n = g.nodes.find(b => b.id === w.src);
         }
         here.forEach(n => used.add(n));
         lines.push(`${title}: ${names.join(' > ')}`);
-        for (const n of here) if (n.kind === KIND.MIXER) inputsOf(g, n.id).slice(1).forEach(w => path(inputName(g, w), g.nodes.find(b => b.id === w.src), [nameOf(g, n.id)]));
+        for (const n of here) if (n.kind === KIND.MIXER) inputsOf(g, n.id).slice(1).forEach(w => path(inputName(g, w), g.nodes.find(b => b.id === w.src), [nameOf(g, n.id)], w));
     };
     const out = g.nodes.find(n => n.kind === KIND.OUT), outSub = g.nodes.find(n => n.kind === KIND.OUT_SUB);
     if (out) path('main', out);
@@ -442,8 +466,8 @@ function describe(g) {
 const blockNames = (g) => g.nodes.map(n => nameOf(g, n.id));
 /** What add() takes: every type, and the built-in blocks that are not in the graph. aux: the device has a second input. */
 const addNames = (g, aux = false) => [...Object.keys(TYPES), ...Object.keys(BUILT_IN).filter(k => !TYPES[k] && !g.nodes.some(n => n.id === BUILT_IN[k]))]
-    .filter(k => k === 'aux' ? aux && !find(g, k) : hasSub(g) || !ofSub(k));
+    .filter(k => k === 'aux' ? aux && !find(g, k) : k === 'xover' ? g.canSplit !== false : hasSub(g) || !ofSub(k));
 
-return { KIND, TYPE, SIDES, MAX_CORNERS, MAX_NODES, MIX_INPUTS, MIX_GAIN, isInput, inputsOf, inputName, takeInputs, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
+return { KIND, TYPE, SIDES, OUTS, MAX_CORNERS, MAX_NODES, MIX_INPUTS, MIX_GAIN, isInput, isSplit, inputsOf, inputName, sourceName, takeInputs, isFixed, nameOf, isAdded, pack, unpack, buildFrames, createReceiver, same, clone, errorText,
          connect, lay, cut, add, move, remove, addSubMono, named, cutLabel, cleanLabel, hasLabel, setLabel, describe, blockNames, addNames };
 })();

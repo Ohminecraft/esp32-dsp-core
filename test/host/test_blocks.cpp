@@ -59,7 +59,9 @@ static std::vector<Edit> edits(uint8_t type) {
                                            EDIT(BassEnhancer, b.setCrossover(170)), EDIT(BassEnhancer, b.setBalance(62)), EDIT(BassEnhancer, b.setLookahead(3.25f)) }; break;
         case BLOCK_DC_BLOCKER: e = { EDIT(DcBlocker, b.setFreq(12.5f)) }; break;
         case BLOCK_DELAY: e = { EDIT(Delay, b.setDelay(0, 1.37f)), EDIT(Delay, b.setDelay(1, 7.5f)) }; break;
-        case BLOCK_CROSSOVER: e = { EDIT(Crossover, b.setType(1)), EDIT(Crossover, b.setSlope(1)), EDIT(Crossover, b.setFreq(230)) }; break;
+        case BLOCK_CROSSOVER: e = { EDIT(Crossover, b.setWays(3)), EDIT(Crossover, b.setFreq(0, 230)), EDIT(Crossover, b.setFilter(0, XOVER_BESSEL24)), EDIT(Crossover, b.setFreq(2, 1700)), EDIT(Crossover, b.setFilter(2, XOVER_BW18)),
+                                    EDIT(Crossover, b.setLink(0)), EDIT(Crossover, b.setFreq(1, 310)), EDIT(Crossover, b.setFilter(1, XOVER_LR48)), EDIT(Crossover, b.setFreq(3, 2900)), EDIT(Crossover, b.setFilter(3, XOVER_BW12)),
+                                    EDIT(Crossover, b.setGain(0, -3.5f)), EDIT(Crossover, b.setGain(1, 2.25f)), EDIT(Crossover, b.setGain(2, -11)), EDIT(Crossover, b.setInvert(0, 1)), EDIT(Crossover, b.setInvert(1, 1)), EDIT(Crossover, b.setInvert(2, 1)) }; break;
         case BLOCK_LOUDNESS: e = { EDIT(Loudness, b.setStrength(63)), EDIT(Loudness, b.setFullScale(87.5f)), EDIT(Loudness, b.setReference(77.5f)), EDIT(Loudness, b.setMaxBoost(9.5f)) }; break;
         case BLOCK_LEVELER: e = { EDIT(Leveler, b.setTarget(-22.5f)), EDIT(Leveler, b.setMaxBoost(17.5f)), EDIT(Leveler, b.setMaxCut(9.25f)), EDIT(Leveler, b.setTime(1.5f)) }; break;
         case BLOCK_STEREO_WIDTH: e = { EDIT(StereoWidth, b.setWidth(163)), EDIT(StereoWidth, b.setMonoBass(140)), EDIT(StereoWidth, b.setStrength(70)), EDIT(StereoWidth, b.setSpacing(44)), EDIT(StereoWidth, b.setDistance(210)) }; break;
@@ -98,8 +100,9 @@ static DspModule* make(uint8_t type, uint8_t id = 0x20) { return createBlock(typ
 
 // Both from a clean state through the same noise: same samples?
 static SharedScratchpad g_pad;
-static bool sameSound(DspModule& a, DspModule& b) {
+static bool sameSound(DspModule& whole, DspModule& other, uint8_t part = 0) {
     static float x[2 * N], y[2 * N];
+    DspModule &a = *whole.part(part), &b = *other.part(part);
     a.setScratchpad(&g_pad); b.setScratchpad(&g_pad);
     a.reset(); b.reset();
     uint32_t s = 1;
@@ -115,7 +118,7 @@ static bool sameSound(DspModule& a, DspModule& b) {
         a.process(x, N); b.process(y, N);
         if (memcmp(x, y, sizeof(x))) return false;
     }
-    return true;
+    return part + 1 == GRAPH_MAX_OUTPUTS || whole.part(part + 1) == &a || sameSound(whole, other, part + 1);         // the other outputs of a crossover
 }
 
 // A block that lives in the pipeline object: static memory is zeroed
@@ -148,15 +151,15 @@ static void heap() {
     std::vector<DspModule*> all;
     for (uint8_t type : TYPES) {
         DspModule* m = make(type, 0x30 + type);
-        if (!m || m->getBlockType() != type || m->getModuleId() != 0x30 + type || m->isEnabled() != (type == BLOCK_VOLUME)) bad++;
+        if (!m || m->getBlockType() != type || m->getModuleId() != 0x30 + type || m->isEnabled() != (type == BLOCK_VOLUME || type == BLOCK_CROSSOVER)) bad++;
         all.push_back(m);
     }
-    check(!bad && g_heap.blocks > base.blocks, "every type can be created: right type and ID, only volume is on", bad);
+    check(!bad && g_heap.blocks > base.blocks, "every type can be created: right type and ID, only volume and crossover are on", bad);
     for (DspModule* m : all) destroyBlock(m);
     check(g_heap.blocks == base.blocks && g_heap.bytes == base.bytes, "and gives all its memory back", (int)(g_heap.bytes - base.bytes));
     bad = 0;
     for (int type = 0; type <= BLOCK_TYPES; type++) if (std::find(TYPES.begin(), TYPES.end(), type) == TYPES.end() && make((uint8_t)type)) bad++;
-    check(!bad && g_heap.blocks == base.blocks, "0, 6 and types to come: no block", bad);
+    check(!bad && g_heap.blocks == base.blocks, "0, 6, 15 and types to come: no block", bad);
     bad = 0;
     for (uint8_t type : TYPES) {
         g_heap.internalFree = BLOCK_HEAP_RESERVE; if (make(type)) bad++;
@@ -294,8 +297,9 @@ static void factory() {
 
 // ── Parameters that only the CLI shows ──
 /** Gain for a sine, dB: what comes out at `out` Hz (0 = the same frequency). The loudest sample goes to `peak`. */
-static double gain(DspModule& m, double hz, double db, double out = 0, float* peak = nullptr) {
+static double gain(DspModule& block, double hz, double db, double out = 0, float* peak = nullptr) {
     static float x[2 * N];
+    DspModule& m = *block.part(0);                              // of a crossover the low output
     m.setScratchpad(&g_pad); m.enable(); m.reset();
     if (!out) out = hz;
     const double a = pow(10, db / 20);
@@ -356,7 +360,8 @@ static void hidden() {
             if ((h.type == BLOCK_COMPANDER && h.number == 4) || (h.type == BLOCK_DRC && h.number == 1)) setHidden(*m, h.number - 1, 1);        // only the exact level holds the peak
             if (h.type == BLOCK_COMPANDER && h.number == 4) static_cast<Compander*>(m)->setRms(false);
             if (h.type == BLOCK_DYNAMIC_BASS && h.number == 8) { DynamicBass& b = static_cast<DynamicBass&>(*m); b.setBoostFullThreshold(-3000); b.setNeutralThreshold(-2900); b.setClipFullThreshold(-2800); }
-            if (h.type == BLOCK_CROSSOVER && h.number == 0) static_cast<Crossover*>(m)->setSlope(0);
+            if (h.type == BLOCK_CROSSOVER && h.number == 0) static_cast<Crossover*>(m)->setFilter(0, XOVER_LR24);
+            if (h.type == BLOCK_CROSSOVER && h.number > 0) static_cast<Crossover*>(m)->setFilter(0, XOVER_LR48);
             if (h.type == BLOCK_LOUDNESS && h.number > 1) { Loudness& l = static_cast<Loudness&>(*m); l.setStrength(100); l.setFullScale(70); if (h.number == 6) { l.setMaxBoost(1); setHidden(*m, 0, 200); } }       // the largest boost is reached
             if (h.type == BLOCK_LEVELER) { Leveler& l = static_cast<Leveler&>(*m); l.setTime(1); l.setTarget(-20); if (h.number == 5) setHidden(*m, 3, 60); }        // the peaks are the limit, not the speed
             m->enable();
@@ -431,7 +436,7 @@ static void hidden() {
         return (double)(hi - lo); };
     { DspModule* m = make(BLOCK_COMPANDER); for (const Edit& e : RIPPLE) e(*m); const double usual = ripple(*m); setHidden(*m, 4, 1); const double early = ripple(*m); destroyBlock(m);
       check(usual < 0.05 && early > 1, "compander: with a peak held for 1 ms the gain follows the wave, 0.01 dB", (int)lround(early * 100)); }
-    const std::vector<Edit> LR4 = { EDIT(Crossover, b.setFreq(200)) }, LR8 = { LR4[0], EDIT(Crossover, b.setSlope(1)) };
+    const std::vector<Edit> LR4 = { EDIT(Crossover, b.setFreq(0, 200)) }, LR8 = { LR4[0], EDIT(Crossover, b.setFilter(0, XOVER_LR48)) };
     near(change(BLOCK_CROSSOVER, 0, 1, LR4, sine(200, -20)), 6.02, 0.05, "crossover: Q 1 in place of 0.707, twice, at the corner of LR4");
     near(change(BLOCK_CROSSOVER, 2, 0.65328f, LR8, sine(200, -20)), -12.04, 0.05, "crossover: half of the second Q, twice, at the corner of LR8");
     near(change(BLOCK_CROSSOVER, 1, 1, LR4, sine(200, -20)), 0, 0, "crossover: those of LR8 are not in LR4");
@@ -444,8 +449,8 @@ static void hidden() {
 
     // A crossover that plays changes over like for another slope: no jump
     { static float x[2 * N], y[2 * N]; DspModule *a = make(BLOCK_CROSSOVER), *b = make(BLOCK_CROSSOVER); float most = 0, last = 0; bool later = false;
-      for (DspModule* m : { a, b }) { m->setScratchpad(&g_pad); m->enable(); LR4[0](*m); }
-      for (int f = 0; f < 80; f++) { if (f == 40) setHidden(*b, 0, 3); for (int i = 0; i < N; i++) x[2 * i] = x[2 * i + 1] = y[2 * i] = y[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * 150 * (f * N + i) / RATE); a->process(x, N); b->process(y, N);
+      for (DspModule* m : { a, b }) { m->part(0)->setScratchpad(&g_pad); LR4[0](*m); }
+      for (int f = 0; f < 80; f++) { if (f == 40) setHidden(*b, 0, 3); for (int i = 0; i < N; i++) x[2 * i] = x[2 * i + 1] = y[2 * i] = y[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * 150 * (f * N + i) / RATE); a->part(0)->process(x, N); b->part(0)->process(y, N);
           for (int i = 0; i < N; i++) { most = std::max(most, fabsf(y[2 * i] - last)); last = y[2 * i]; } if (f > 45) later |= memcmp(x, y, sizeof(x)) != 0; }
       check(later && most < 0.03f, "crossover: another Q while it plays, largest step in 1e-3", (int)lroundf(most * 1000)); destroyBlock(a); destroyBlock(b); }
 
@@ -462,7 +467,7 @@ static void forms() {
             for (const Edit& e : edits(type)) e(*m);
             if (type == BLOCK_LEVELER) setHidden(*m, 4, 100);          // at the gain it wants within this time, which its filters decide
             m->setFilterForm(m == b ? FILTER_SVF : FILTER_BIQUAD);
-            m->setScratchpad(&g_pad); m->enable(); m->reset();
+            m->part(0)->setScratchpad(&g_pad); m->enable(); m->reset();
         }
         has += a->hasFilters() == filters(type) && b->filterForm() == (filters(type) ? FILTER_SVF : FILTER_BIQUAD);
         static float x[2 * N], y[2 * N], z[2 * N];
@@ -477,7 +482,7 @@ static void forms() {
                 x[i] = y[i] = z[i] = level * (0.2f * ((float)(s >> 16) / 65535.0f - 0.5f) + 0.6f * (float)sin(2 * M_PI * 45 * t));
                 if (i & 1) t += 1.0 / RATE;
             }
-            a->process(x, N); b->process(y, N); c->process(z, N);
+            a->part(0)->process(x, N); b->part(0)->process(y, N); c->part(0)->process(z, N);
             differs |= memcmp(x, y, sizeof(x)) != 0;
             same &= f >= 60 || !memcmp(x, z, sizeof(x));
             for (int i = 0; i < 2 * N; i++) { most = std::max(most, fabsf(x[i] - y[i])); step = std::max(step, fabsf(x[i] - z[i])); }

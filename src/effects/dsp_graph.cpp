@@ -29,7 +29,7 @@ uint8_t builtinType(uint8_t id) {
 
 // Can a block with this ID and type exist?
 static bool blockExists(uint8_t id, uint8_t type, bool sub) {
-    if (type == 0 || type >= BLOCK_TYPES || type == BLOCK_OLD_VIRTUAL_BASS) return false;
+    if (type == 0 || type >= BLOCK_TYPES || type == BLOCK_OLD_VIRTUAL_BASS || type == BLOCK_OLD_CROSSOVER) return false;
     if (id >= BLOCK_ID_ADDED) return true;
     const bool isSub = id >= MODULE_ID_SUB_GAIN && id <= MODULE_ID_SUB_DRC;
     return builtinType(id) == type && (sub || !isSub);
@@ -50,17 +50,26 @@ static uint8_t pinsOf(uint8_t kind) {
 
 namespace {
 
-// Everything below works on node indices, not on the IDs of the drawing. addSubTap() can add one node and one wire.
+// Everything below works on node indices, not on the IDs of the drawing. splitOutputs() adds a node and a wire for each further
+// output of a crossover, addSubTap() one of each. Not more than 64 nodes: there are masks of them.
 struct Compiler {
-    static const size_t N = GRAPH_MAX_NODES + 1, W = GRAPH_MAX_WIRES + 1;
+  #ifdef CONFIG_IDF_TARGET_ESP32
+    static const size_t N = GRAPH_MAX_NODES + 9;
+  #else
+    static const size_t N = 64;
+  #endif
+    static const size_t W = GRAPH_MAX_WIRES + N - GRAPH_MAX_NODES;
+    static_assert(N > GRAPH_MAX_NODES && N <= 64, "node masks have 64 bits");
     const DspGraph&    g;
     const GraphLimits& lim;
     GraphProgram&      p;
 
-    uint8_t nNodes = 0, nWires = 0;
+    uint8_t nNodes = 0, nWires = 0, nModules = 0;
     uint8_t id[N], kind[N];
+    uint8_t part[N];                                  // the output of the block that the node stands for
     uint8_t in[N][GRAPH_MAX_PINS];                    // wire on each input pin, or NONE
     uint8_t from[W], to[W];                           // nodes at the ends of each wire
+    uint8_t output[W];                                // and the output of `from`, until splitOutputs() has given each a node
     uint8_t need[N];                                  // GRAPH_USE_*: outputs that depend on the node
     uint8_t order[N], nOrder = 0;
     uint8_t uses[N];                                  // consumers that have not read the node's buffer yet
@@ -83,11 +92,11 @@ struct Compiler {
 
     bool readNodes() {
         if (g.nNodes > GRAPH_MAX_NODES || g.nWires > GRAPH_MAX_WIRES) return fail(GRAPH_ERR_LIMIT);
-        uint8_t modules = 0;
         for (uint8_t i = 0; i < g.nNodes; i++) {
             const uint8_t k = g.node[i].kind;
             id[i] = g.node[i].id;
             kind[i] = k;
+            part[i] = 0;
             nNodes = i + 1;
             if (indexOf(id[i]) != i || id[i] == NONE || isModule(k) != (id[i] < BLOCK_ID_PORT)) return fail(GRAPH_ERR_NODE, i);
             uint8_t* port = k == GRAPH_KIND_IN ? &input : (k == GRAPH_KIND_OUT ? &out : (k == GRAPH_KIND_OUT_SUB ? &outSub : (k == GRAPH_KIND_IN_AUX ? &aux : nullptr)));
@@ -97,7 +106,7 @@ struct Compiler {
                 *port = i;
             } else if (isModule(k)) {
                 if (!blockExists(id[i], k, lim.sub)) return fail(GRAPH_ERR_MODULE, i);
-                if (++modules > GRAPH_MAX_MODULES) return fail(GRAPH_ERR_LIMIT, i);
+                if (++nModules > GRAPH_MAX_MODULES) return fail(GRAPH_ERR_LIMIT, i);
             } else if (k != GRAPH_KIND_MIXER && k != GRAPH_KIND_MONO) {
                 return fail(GRAPH_ERR_NODE, i);
             } else if (k == GRAPH_KIND_MIXER && !lim.lines) {
@@ -114,6 +123,8 @@ struct Compiler {
             const uint8_t a = indexOf(g.wire[w].src), b = indexOf(g.wire[w].dst), pin = g.wire[w].pin;
             if (a == NONE || b == NONE) return fail(GRAPH_ERR_WIRE);
             if (kind[a] == GRAPH_KIND_OUT || kind[a] == GRAPH_KIND_OUT_SUB) return fail(GRAPH_ERR_WIRE, a);
+            output[w] = g.wire[w].out;
+            if (output[w] >= (kind[a] == BLOCK_CROSSOVER ? GRAPH_MAX_OUTPUTS : 1)) return fail(GRAPH_ERR_WIRE, a);
             if (pin >= pinsOf(kind[b])) return fail(GRAPH_ERR_WIRE, b);
             if (in[b][pin] != NONE) return fail(GRAPH_ERR_PIN_USED, b);
             in[b][pin] = w;
@@ -122,6 +133,40 @@ struct Compiler {
         }
         nWires = g.nWires;
         return true;
+    }
+
+    // Each output of a crossover with a wire becomes a node, all of them fed by what feeds the block. One has the node of the block.
+    bool splitOutputs() {
+        for (uint8_t n = 0; n < g.nNodes; n++) {
+            if (kind[n] != BLOCK_CROSSOVER) continue;
+            uint8_t node[GRAPH_MAX_OUTPUTS] = { NONE, NONE, NONE }, used = 0;
+            for (uint8_t w = 0; w < nWires; w++) {                   // those of other crossovers that were added here, too
+                if (from[w] != n) continue;
+                uint8_t& at = node[output[w]];
+                if (at == NONE && used++ == 0) { at = n; part[n] = output[w]; }
+                if (at == NONE) {
+                    if (++nModules > GRAPH_MAX_MODULES || nNodes + 1u >= N) return fail(GRAPH_ERR_LIMIT, n);
+                    at = nNodes;
+                    addNode(id[n], kind[n], in[n][0] == NONE ? NONE : from[in[n][0]]);
+                    part[at] = output[w];
+                    if (in[n][0] != NONE) output[in[at][0]] = output[in[n][0]];
+                }
+                from[w] = at;
+            }
+        }
+        return true;
+    }
+    void addNode(uint8_t blockId, uint8_t k, uint8_t src) {
+        id[nNodes]    = blockId;
+        kind[nNodes]  = k;
+        need[nNodes]  = 0;
+        part[nNodes]  = 0;
+        if (src != NONE) {
+            in[nNodes][0] = nWires;
+            from[nWires]  = src;
+            to[nWires++]  = nNodes;
+        }
+        nNodes++;
     }
 
     // Which outputs depend on each node; blocks that reach no output drop out here.
@@ -259,14 +304,8 @@ struct Compiler {
         }
         if (src == NONE) return;
         for (uint8_t w = 0; w < nWires; w++) if (need[to[w]] == GRAPH_USE_SUB && from[w] == src) from[w] = nNodes;
-        id[nNodes]    = NONE;
-        kind[nNodes]  = lim.monoSub ? GRAPH_KIND_MONO : KIND_TAP;
-        need[nNodes]  = GRAPH_USE_SUB;
-        in[nNodes][0] = nWires;
-        from[nWires]  = src;
-        to[nWires]    = nNodes;
-        nNodes++;
-        nWires++;
+        addNode(NONE, lim.monoSub ? GRAPH_KIND_MONO : KIND_TAP, src);
+        need[nNodes - 1] = GRAPH_USE_SUB;
     }
 
     // The first Mono or tap that everything on its way to OUT_SUB has to pass: the alignment delay sits there.
@@ -366,7 +405,10 @@ struct Compiler {
             if (s) s->align = n == tap;
             return s;
         }
-        return (inPlace || emit(GRAPH_OP_COPY, bufOf[n], sb, n)) && emit(GRAPH_OP_MODULE, bufOf[n], bufOf[n], n);
+        if (!inPlace && !emit(GRAPH_OP_COPY, bufOf[n], sb, n)) return false;
+        GraphStep* s = emit(GRAPH_OP_MODULE, bufOf[n], bufOf[n], n);
+        if (s) s->pin = part[n];
+        return s;
     }
 
     // Steps that must be finished before step j: those that touch the same buffer, unless both only read it.
@@ -416,7 +458,7 @@ struct Compiler {
 
     bool run() {
         uint8_t tap;
-        if (!(readNodes() && readWires() && findNeeded())) return false;
+        if (!(readNodes() && readWires() && splitOutputs() && findNeeded())) return false;
         addSubTap();
         if (!(sort() && checkLocks() && findSubTap(tap) && emitSteps(tap))) return false;
         makeLanes();
@@ -634,7 +676,7 @@ static uint16_t graphCrc(const uint8_t* b, size_t len) { return blobCrc(b + 8, l
 size_t graphPack(const DspGraph& g, uint8_t* out) {
     uint8_t* b = out;
     memset(b, 0, 8);
-    b[0] = g.coursesSize ? 4 : g.namesSize ? 3 : 2; b[1] = g.nNodes; b[2] = g.nWires; b[3] = GRAPH_FLAG_STEREO_SUB | GRAPH_FLAG_COURSES;
+    b[0] = g.coursesSize ? 4 : g.namesSize ? 3 : 2; b[1] = g.nNodes; b[2] = g.nWires; b[3] = GRAPH_FLAG_STEREO_SUB | GRAPH_FLAG_COURSES | GRAPH_FLAG_OUTPUTS;
     b[4] = (uint8_t)(g.coursesSize & 0xFF); b[5] = (uint8_t)(g.coursesSize >> 8);
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += 5) {
@@ -643,7 +685,7 @@ size_t graphPack(const DspGraph& g, uint8_t* out) {
     }
     for (uint8_t i = 0; i < g.nWires; i++, b += 5) {
         const GraphWire& w = g.wire[i];
-        b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.flags & GRAPH_WIRE_INVERT ? 0x80 : 0) | (w.flags & GRAPH_WIRE_OFF ? 0x40 : 0) | (w.flags & GRAPH_WIRE_EARLY ? 0x20 : 0));
+        b[0] = w.src; b[1] = w.dst; b[2] = (uint8_t)(w.pin | (w.out << 3) | (w.flags & GRAPH_WIRE_INVERT ? 0x80 : 0) | (w.flags & GRAPH_WIRE_OFF ? 0x40 : 0) | (w.flags & GRAPH_WIRE_EARLY ? 0x20 : 0));
         b[3] = (uint8_t)(w.gainQ88 & 0xFF); b[4] = (uint8_t)((uint16_t)w.gainQ88 >> 8);
     }
     memcpy(b, g.names, g.namesSize);
@@ -675,7 +717,8 @@ bool graphUnpack(const uint8_t* b, size_t len, DspGraph& g) {
     b += 8;
     for (uint8_t i = 0; i < g.nNodes; i++, b += node) g.node[i] = { b[0], b[1], b[2], b[3], old ? (uint8_t)0 : b[4] };
     for (uint8_t i = 0; i < g.nWires; i++, b += 5)
-        g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 0x1F), (uint8_t)((b[2] >> 7) | ((b[2] >> 5) & GRAPH_WIRE_OFF) | ((b[2] >> 3) & GRAPH_WIRE_EARLY)), (int16_t)(b[3] | (b[4] << 8)) };
+        g.wire[i] = { b[0], b[1], (uint8_t)(b[2] & 7), (uint8_t)((b[2] >> 7) | ((b[2] >> 5) & GRAPH_WIRE_OFF) | ((b[2] >> 3) & GRAPH_WIRE_EARLY)), (int16_t)(b[3] | (b[4] << 8)),
+                      (uint8_t)((b[2] >> 3) & 3) };
     if (old) fromVersion1(g);
     if (!areNames(b, len - named, g)) return false;
     g.namesSize = (uint16_t)(len - named);
