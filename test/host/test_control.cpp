@@ -214,14 +214,14 @@ static void leveler() {
     const uint8_t l = 0x58, w = 0x59;
     edit([](DspGraph& g) { insert(g, l, BLOCK_LEVELER, MODULE_ID_EQ_DSP_2); insert(g, w, BLOCK_STEREO_WIDTH, MODULE_ID_EQ_DSP_2); });
     const auto told = [](uint8_t id) { std::vector<float> v; for (const Frame& f : about(send(CMD_GET_ALL_STATE), id)) { float n; memcpy(&n, &f.data[1], 4); if (f.cmd == CMD_SET_PARAM && f.data[0] < PARAM_HIDDEN) v.push_back(n); } return v; };
-    check(told(l) == std::vector<float>{ -16, 6, 12, 15, 0 } && told(w) == std::vector<float>{ 100, 0, 0 }, "leveler and stereo width: new ones, as they are reported");
+    check(told(l) == std::vector<float>{ -16, 6, 12, 15, 0 } && told(w) == std::vector<float>{ 100, 0, 0, 30, 150, 0 }, "leveler and stereo width: new ones, as they are reported");
     int taken = 0; const auto set = [&](uint8_t id, uint8_t p, float v) { taken += ackOf(send(CMD_SET_PARAM, id, Bytes{ p } + f32({ v }))) == Bytes{ 0 }; };
-    set(l, 0, -22.5f); set(l, 1, 9.5f); set(l, 2, 3.5f); set(l, 3, 7.5f); set(w, 0, 130); set(w, 1, 90);
-    check(taken == 6 && told(l) == std::vector<float>{ -22.5f, 9.5f, 3.5f, 7.5f, 0 } && told(w) == std::vector<float>{ 130, 90, 0 }, "leveler and stereo width: every parameter", taken);
-    for (uint8_t p = 0; p < 4; p++) { param(l, p, 9999); if (p < 2) param(w, p, 9999); }
-    const bool most = told(l) == std::vector<float>{ -8, 20, 24, 60, 0 } && told(w) == std::vector<float>{ 200, 500, 0 };
-    for (uint8_t p = 0; p < 4; p++) { param(l, p, -9999); if (p < 2) param(w, p, -9999); }
-    check(most && told(l) == std::vector<float>{ -40, 0, 0, 1, 0 } && told(w) == std::vector<float>{ 0, 0, 0 }, "leveler and stereo width: the largest and the smallest values");
+    set(l, 0, -22.5f); set(l, 1, 9.5f); set(l, 2, 3.5f); set(l, 3, 7.5f); set(w, 0, 130); set(w, 1, 90); set(w, 2, 60); set(w, 3, 24); set(w, 4, 120);
+    check(taken == 9 && told(l) == std::vector<float>{ -22.5f, 9.5f, 3.5f, 7.5f, 0 } && told(w) == std::vector<float>{ 130, 90, 60, 24, 120, 0 }, "leveler and stereo width: every parameter", taken);
+    for (uint8_t p = 0; p < 5; p++) { if (p < 4) param(l, p, 9999); param(w, p, 9999); }
+    const bool most = told(l) == std::vector<float>{ -8, 20, 24, 60, 0 } && told(w) == std::vector<float>{ 200, 500, 100, 100, 500, 0 };
+    for (uint8_t p = 0; p < 5; p++) { if (p < 4) param(l, p, -9999); param(w, p, -9999); }
+    check(most && told(l) == std::vector<float>{ -40, 0, 0, 1, 0 } && told(w) == std::vector<float>{ 0, 0, 0, 5, 30, 0 }, "leveler and stereo width: the largest and the smallest values");
 
     // Which volume is in front of it?
     const auto follows = [](uint8_t id) { return static_cast<Leveler*>(pl->getModuleById(id))->followsVolume(); };

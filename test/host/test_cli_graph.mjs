@@ -142,7 +142,7 @@ check(cli.complete('get comp.k2.').join() === 'comp.k2.enabled,comp.k2.level,com
 
 // Hidden parameters
 {
-    const ADV = { comp2: [4, 1], drc2: [1, 1], exciter2: [2, 0], dynbass2: [8, 1], dyneq2: [1, 0], isf3: [1, 0], bassenh1: [8, 5], loudness1: [2, 9], xover1: [0, 3], leveler1: [6, 0], width1: [0, 1] }, wrong = [];     // usual ones, and constants of the algorithm
+    const ADV = { comp2: [4, 1], drc2: [1, 1], exciter2: [2, 0], dynbass2: [8, 1], dyneq2: [1, 0], isf3: [1, 0], bassenh1: [8, 5], loudness1: [2, 9], xover1: [0, 3], leveler1: [6, 0], width1: [0, 4] }, wrong = [];     // usual ones, and constants of the algorithm
     await run('graph factory'); await run(...Object.keys(ADV).map(name => `graph add ${name} before drc`), 'graph apply');            // new blocks
     for (const [name, [usual, constant]] of Object.entries(ADV)) {
         const n = usual + constant, END = '( .+)? {3}\\(factory (.+)\\)( {3}constant)?$';

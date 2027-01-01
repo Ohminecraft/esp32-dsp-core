@@ -52,7 +52,8 @@ const PLAIN = {
     [TYPE.CROSSOVER]: [[2, 'Frequency', 20, 20000, 1, 'Hz', 1, 20]],
     [TYPE.LOUDNESS]: [[0, 'Strength', 0, 100, 1, '%'], [1, 'SPL at 0 LUFS', 70, 120, 0.5, 'dB'], [2, 'Reference level', 60, 90, 0.5, 'phon'], [3, 'Max boost', 0, 20, 0.1, 'dB']],
     [TYPE.LEVELER]: [[0, 'Target', -40, -8, 0.5, 'LUFS'], [1, 'Max boost', 0, 20, 0.5, 'dB'], [2, 'Max cut', 0, 24, 0.5, 'dB'], [3, 'Response time', 1, 60, 1, 's']],
-    [TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%'], [1, 'Mono bass', 0, 500, 1, 'Hz', 1, 20]]
+    [TYPE.STEREO_WIDTH]: [[0, 'Width', 0, 200, 1, '%'], [1, 'Mono bass', 0, 500, 1, 'Hz', 1, 20],
+        [2, '3D', 0, 100, 1, '%'], [3, 'Speaker spacing', 5, 100, 1, 'cm'], [4, 'Listening distance', 30, 500, 5, 'cm']]
 };
 const volumeParams = (id) => id === MODULE.SUB_GAIN ? [...GAIN, [2, 'Phase invert']]
                            : [...GAIN, [2, 'Mono'], ...(graphCore.isAdded(id) ? [[3, 'Phase invert']] : [])];

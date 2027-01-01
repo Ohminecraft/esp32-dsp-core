@@ -716,6 +716,9 @@ void ParamController::sendBlock(uint8_t id) {
             const StereoWidth& w = static_cast<const StereoWidth&>(*m);
             sendParam(id, 0, (float)w.getWidth());
             sendParam(id, 1, (float)w.getMonoBass());
+            sendParam(id, 2, (float)w.getStrength());
+            sendParam(id, 3, (float)w.getSpacing());
+            sendParam(id, 4, (float)w.getDistance());
             break;
         }
         case BLOCK_DRC: {
@@ -1211,6 +1214,9 @@ void ParamController::handleSetParam(const UartCommand& cmd) {
             switch (paramId) {
                 case 0: w.setWidth(iValue);    break; // %
                 case 1: w.setMonoBass(iValue); break; // Hz, 0 = off
+                case 2: w.setStrength(iValue); break; // 3D, %
+                case 3: w.setSpacing(iValue);  break; // cm
+                case 4: w.setDistance(iValue); break; // cm
             }
             break;
         }

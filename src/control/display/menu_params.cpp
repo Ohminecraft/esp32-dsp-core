@@ -291,6 +291,9 @@ struct MenuTable {
         static const MenuParam P[] = {
             { "Width", "%", 0, 200, 1, 0, EVEN, nullptr, GET(StereoWidth, x.getWidth()), SET(StereoWidth, x.setWidth(whole(v))), nullptr },
             { "Mono bass", "Hz", 0, 500, 5, 0, EVEN, nullptr, GET(StereoWidth, x.getMonoBass()), SET(StereoWidth, x.setMonoBass(whole(v))), nullptr },
+            { "3D", "%", 0, 100, 1, 0, EVEN, nullptr, GET(StereoWidth, x.getStrength()), SET(StereoWidth, x.setStrength(whole(v))), nullptr },
+            { "Speaker spacing", "cm", 5, 100, 1, 0, EVEN, nullptr, GET(StereoWidth, x.getSpacing()), SET(StereoWidth, x.setSpacing(whole(v))), nullptr },
+            { "Listening distance", "cm", 30, 500, 5, 0, EVEN, nullptr, GET(StereoWidth, x.getDistance()), SET(StereoWidth, x.setDistance(whole(v))), nullptr },
         };
         return LIST(P);
     }

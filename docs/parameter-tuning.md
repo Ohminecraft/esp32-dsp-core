@@ -338,16 +338,24 @@ Wet is the amount of added treble. Dry below 100 % takes away the range between 
 
 ### Stereo Width
 
-`width1`, only as an added block. Makes the stereo picture narrower or wider and, if wanted, the bass mono.
+`width1`, only as an added block. Makes the stereo picture narrower or wider, the bass mono if wanted, and gives two speakers that stand close together a wide stereo picture (3D).
 
 | Panel | CLI | Range | Factory |
 |---|---|---|---|
 | Width | `width` | 0 to 200 % | 100 |
 | Mono bass | `mono_bass` | off, 20 to 500 Hz | off |
+| 3D | `3d` | 0 to 100 % | 0 |
+| Speaker spacing | `spacing` | 5 to 100 cm | 30 |
+| Listening distance | `distance` | 30 to 500 cm | 150 |
 
 - Width is the level of the difference between the channels: 0 % is mono, 100 % leaves it as it is, 200 % doubles it. What both channels have in common never changes, so the music stays the same on a mono speaker.
 - Mono bass takes the difference away below the frequency, 12 dB per octave. Two speakers then play the bass together instead of against each other. 80 to 150 Hz is usual. In the CLI 0 is off.
-- Above 100 % peaks can get higher. Lower Pre Gain, or put a Limiter at the end.
+- 3D is for two speakers in one box. Each ear hears both of them nearly alike, so little is left of stereo, and Width hardly helps. 3D makes each ear hear mostly its own channel (crosstalk cancellation). What both channels have in common, such as a voice in the middle, is not changed.
+- Measure Speaker spacing from the middle of one speaker to the middle of the other, and Listening distance from the box to the head. Begin with 3D at 50 %.
+- 3D works for one listener straight in front of the box. About 5 cm to the side it gets weaker, at 10 cm close to the box most of it is gone, at 20 cm left and right can change places. It is not for a room full of people, and not for headphones.
+- Calculated with a model of the head for speakers 30 cm apart, 1.5 m away: a sound of the left channel is 0.3 to 2 dB louder in the left ear than in the right one without 3D, 1 to 6 dB at 50 %, 4 to 14 dB at 100 %. Echoes in a room take away some of it.
+- 3D makes the difference between the channels louder below 1 kHz, by up to 7 dB at 50 % and 15 dB at 100 %. At full volume there may be no room for that; then the block adds less of it, so that nothing goes above full scale.
+- With Width above 100 % peaks can get higher. Lower Pre Gain, or put a Limiter at the end.
 
 ### Hidden parameters
 
@@ -406,6 +414,9 @@ Limits and times inside the effects. Only the CLI has them, as `<block>.adv.<nam
 | | `rise`, `fall` | 0.1 to 60, 0.1 to 100 dB/s | 3, 12 | how fast the gain goes at most |
 | | `peak_fall` | 0.1 to 60 dB/s | 0.5 | how fast the highest peak is forgotten, which keeps the boost below full scale |
 | Stereo Width | ⚠ `mono_q` | 0.3 to 2 | 0.70711 | Q of the filter of Mono bass |
+| | ⚠ `3d_max` | 10 to 90 % | 75 | how much of the sound of the other speaker 3D takes away at 100 %. Higher needs much more level and fits only one place of the head |
+| | ⚠ `3d_low` | 20 to 1000 Hz | 200 | below this 3D does less |
+| | ⚠ `head` | 5 to 12 cm | 8.75 | radius of the head that 3D reckons with |
 
 **`measure`.** `classic` is how these effects always measured. With `peak` it reads a steady tone up to 5 dB too low, depending on attack, release and the frequency, and with `rms` it takes the average of the samples, not their power. `exact` reads the top of the wave and the true RMS value, whatever the times are, and the gain changes more evenly. It needs more CPU. Since it reads higher, an effect with the same threshold does more: set the threshold again after changing it. Example: `set comp.adv.measure exact`.
 
@@ -580,11 +591,16 @@ Chỉ có dạng khối thêm vào (`leveler1`). Đưa bài nhỏ và bài to v�
 
 ### [Stereo Width](#stereo-width)
 
-Chỉ có dạng khối thêm vào (`width1`). Làm hình ảnh stereo hẹp lại hoặc rộng ra, và có thể cho phần bass thành mono.
+Chỉ có dạng khối thêm vào (`width1`). Làm hình ảnh stereo hẹp lại hoặc rộng ra, có thể cho phần bass thành mono, và giúp hai loa đặt sát nhau nghe rộng ra (3D).
 
 - Width (`width`): 0 đến 200 %, xuất xưởng 100. Đây là độ lớn của phần khác nhau giữa hai kênh: 0 % là mono, 100 % giữ nguyên, 200 % gấp đôi. Phần giống nhau ở hai kênh không bao giờ đổi, nên nghe qua loa mono vẫn như cũ.
 - Mono bass (`mono_bass`): tắt, hoặc 20 đến 500 Hz, xuất xưởng tắt (trong CLI là 0). Dưới tần số này phần khác nhau bị bỏ đi, 12 dB/octave, để hai loa cùng đẩy bass thay vì chống nhau. Thường dùng 80 đến 150 Hz.
-- Trên 100 % thì đỉnh có thể cao hơn. Hạ Pre Gain, hoặc đặt Limiter ở cuối.
+- 3D (`3d`): 0 đến 100 %, xuất xưởng 0. Dành cho hai loa chung một thùng. Khi đó mỗi tai nghe cả hai loa gần như nhau nên stereo gần như mất, và Width hầu như không giúp được. 3D làm mỗi tai chủ yếu chỉ nghe kênh của mình (khử xuyên âm). Phần giống nhau ở hai kênh, như giọng hát ở giữa, không bị đụng tới.
+- Speaker spacing (`spacing`): 5 đến 100 cm, xuất xưởng 30, đo từ tâm loa này đến tâm loa kia. Listening distance (`distance`): 30 đến 500 cm, xuất xưởng 150, đo từ thùng loa đến đầu người nghe. Bắt đầu với 3D ở 50 %.
+- 3D chỉ đúng cho một người ngồi chính giữa trước loa. Lệch khoảng 5 cm thì yếu đi, lệch 10 cm khi ngồi gần thì mất gần hết, lệch 20 cm thì trái và phải có thể đổi chỗ. Không hợp khi cả phòng cùng nghe, và không dùng cho tai nghe.
+- Tính theo mô hình đầu người với hai loa cách nhau 30 cm, ngồi cách 1.5 m: âm của kênh trái ở tai trái to hơn tai phải 0.3 đến 2 dB khi tắt 3D, 1 đến 6 dB ở 50 %, 4 đến 14 dB ở 100 %. Tiếng dội trong phòng làm giảm bớt.
+- 3D tăng phần khác nhau giữa hai kênh ở dưới 1 kHz, tới 7 dB ở 50 % và 15 dB ở 100 %. Khi mở hết cỡ có thể không đủ chỗ cho phần tăng này; lúc đó khối tự thêm ít hơn để không vượt full scale.
+- Width trên 100 % thì đỉnh có thể cao hơn. Hạ Pre Gain, hoặc đặt Limiter ở cuối.
 
 ### [Thông số ẩn](#hidden-parameters)
 
@@ -658,5 +674,7 @@ Các giới hạn và thời gian nằm bên trong hiệu ứng, chỉ chỉnh �
 **Stereo Width**
 
 - ⚠ `mono_q`: Q của filter dùng cho Mono bass.
+- ⚠ `3d_max`: ở 100 %, 3D khử bao nhiêu phần âm của loa bên kia. Cao hơn thì cần thêm rất nhiều mức và chỉ đúng với một vị trí đầu.
+- ⚠ `3d_low`: dưới tần số này 3D làm ít đi. ⚠ `head`: bán kính đầu mà 3D dùng để tính.
 
 `max_raise`, `quiet_max` và `drive` đặt cao có thể làm loa nhỏ quá tải: tăng từng chút một, ở âm lượng nhỏ.

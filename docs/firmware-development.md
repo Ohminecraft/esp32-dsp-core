@@ -127,7 +127,7 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `limiter` | no sample above the ceiling, the true peak measured by a longer interpolation, its delay, release and distortion |
 | `xover`, `delay` | response and sum of the two sides of a crossover, delay to the sample, no clicks when they are changed |
 | `loudness` | the meter against ITU-R BS.1770 and the cases of EBU Tech 3341, the curve against ISO 226 |
-| `leveler`, `width` | songs of different loudness come out alike, a quiet passage is hardly raised, and no peak goes above full scale; width and mono bass against their formulas, and the sum of both channels does not change |
+| `leveler`, `width` | songs of different loudness come out alike, a quiet passage is hardly raised, and no peak goes above full scale; width and mono bass against their formulas, 3D at the ears of a spherical head, and the sum of both channels does not change |
 | `signal`, `compare` | level, frequency and spectrum of the test signals, where they come out and that they end; A and B come out equally loud, whatever the volume |
 | `exciter` | what folds back with and without oversampling, its delay, switching it while it plays |
 | `preset`, `slots` | presets, and those of older firmware |

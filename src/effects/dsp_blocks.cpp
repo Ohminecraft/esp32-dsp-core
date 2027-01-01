@@ -265,7 +265,13 @@ struct BlockParams {
     template <class F> static void head(F& f, StereoWidth& w) {
         f.i32(w.getWidth(),    100, [&](int32_t v) { w.setWidth(v); });
         f.i32(w.getMonoBass(), 0,   [&](int32_t v) { w.setMonoBass(v); });
-        f.hidden(w._q, 0.3f, 2.0f, 0.70711f);
+        f.i32(w.getStrength(), 0,   [&](int32_t v) { w.setStrength(v); });
+        f.i32(w.getSpacing(),  30,  [&](int32_t v) { w.setSpacing(v); });
+        f.i32(w.getDistance(), 150, [&](int32_t v) { w.setDistance(v); });
+        f.hidden(w._q,      0.3f,  2.0f,    0.70711f);
+        f.hidden(w._most,   10.0f, 90.0f,   75.0f);
+        f.hidden(w._lowHz,  20.0f, 1000.0f, 200.0f);
+        f.hidden(w._headCm, 5.0f,  12.0f,   8.75f);
     }
     static void changed(StereoWidth& w) { w.design(); }
 

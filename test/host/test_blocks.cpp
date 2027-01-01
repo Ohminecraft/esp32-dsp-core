@@ -62,7 +62,7 @@ static std::vector<Edit> edits(uint8_t type) {
         case BLOCK_CROSSOVER: e = { EDIT(Crossover, b.setType(1)), EDIT(Crossover, b.setSlope(1)), EDIT(Crossover, b.setFreq(230)) }; break;
         case BLOCK_LOUDNESS: e = { EDIT(Loudness, b.setStrength(63)), EDIT(Loudness, b.setFullScale(87.5f)), EDIT(Loudness, b.setReference(77.5f)), EDIT(Loudness, b.setMaxBoost(9.5f)) }; break;
         case BLOCK_LEVELER: e = { EDIT(Leveler, b.setTarget(-22.5f)), EDIT(Leveler, b.setMaxBoost(17.5f)), EDIT(Leveler, b.setMaxCut(9.25f)), EDIT(Leveler, b.setTime(1.5f)) }; break;
-        case BLOCK_STEREO_WIDTH: e = { EDIT(StereoWidth, b.setWidth(163)), EDIT(StereoWidth, b.setMonoBass(140)) }; break;
+        case BLOCK_STEREO_WIDTH: e = { EDIT(StereoWidth, b.setWidth(163)), EDIT(StereoWidth, b.setMonoBass(140)), EDIT(StereoWidth, b.setStrength(70)), EDIT(StereoWidth, b.setSpacing(44)), EDIT(StereoWidth, b.setDistance(210)) }; break;
         case BLOCK_LIMITER: e = { EDIT(Limiter, b.setCeiling(-7.5f)), EDIT(Limiter, b.setRelease(33.5f)), EDIT(Limiter, b.setLookahead(0.75f)), EDIT(Limiter, b.setBatteryCut(4.5f)) }; break;
         case BLOCK_DYNAMIC_EQ: e = { EDIT(DynamicEQ, b.setLowEnergyThreshold(-4500)), EDIT(DynamicEQ, b.setNormalEnergyThreshold(-2500)), EDIT(DynamicEQ, b.setHighEnergyThreshold(-900)), EDIT(DynamicEQ, b.setAttackTime(21)),
                                      EDIT(DynamicEQ, b.setReleaseTime(310)), EDIT(DynamicEQ, b.setLookahead(1.25f)), EDIT(DynamicEQ, b.getEqLow().setPregain(300)), EDIT(DynamicEQ, b.getEqHigh().setPregain(-300)),
@@ -331,7 +331,8 @@ static const Hidden HIDDEN[] = {
     { BLOCK_BASS_ENHANCER, 8, 500, 10, 10000, "average for the gate" }, { BLOCK_BASS_ENHANCER, 9, 21, 1, 1000, "time of the raise" }, { BLOCK_BASS_ENHANCER, 10, 10, 1, 1000, "time of a change" },
     { BLOCK_BASS_ENHANCER, 11, 1930, 100, 20000, "levelling, knee" }, { BLOCK_BASS_ENHANCER, 12, 0.125f, 0, 0.5f, "what stays below the corner" },
     { BLOCK_CROSSOVER, 0, 0.70711f, 0.3f, 4, "Q of LR4" }, { BLOCK_CROSSOVER, 1, 0.54120f, 0.3f, 4, "first Q of LR8" }, { BLOCK_CROSSOVER, 2, 1.30656f, 0.3f, 4, "second Q of LR8" },
-    { BLOCK_STEREO_WIDTH, 0, 0.70711f, 0.3f, 2, "Q of the mono bass" },
+    { BLOCK_STEREO_WIDTH, 0, 0.70711f, 0.3f, 2, "Q of the mono bass" }, { BLOCK_STEREO_WIDTH, 1, 75, 10, 90, "3D at 100 %" }, { BLOCK_STEREO_WIDTH, 2, 200, 20, 1000, "3D, lowest tones" },
+    { BLOCK_STEREO_WIDTH, 3, 8.75f, 5, 12, "3D, radius of the head" },
     { BLOCK_LOUDNESS, 2, 27.5f, 10, 100, "corner, low" }, { BLOCK_LOUDNESS, 3, 133.5f, 50, 1000, "corner, middle" }, { BLOCK_LOUDNESS, 4, 8988, 2000, 16000, "corner, treble" }, { BLOCK_LOUDNESS, 5, 0.745f, 0.3f, 4, "Q of the treble" },
     { BLOCK_LOUDNESS, 6, 0.524f, 0.1f, 2, "dB for each phon" }, { BLOCK_LOUDNESS, 7, -0.648f, -12, 12, "offset of the meter" },
     { BLOCK_LOUDNESS, 8, 100, 0, 200, "part of the low gain" }, { BLOCK_LOUDNESS, 9, 100, 0, 200, "part of the middle gain" }, { BLOCK_LOUDNESS, 10, 100, 0, 200, "part of the treble gain" },

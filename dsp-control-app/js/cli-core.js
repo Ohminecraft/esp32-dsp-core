@@ -132,7 +132,10 @@ const LEVELER_PARAMS = {
     target:  { ...num(-40, -8, 'LUFS'), id: 0 }, max_boost: { ...num(0, 20, 'dB'), id: 1 },
     max_cut: { ...num(0, 24, 'dB'), id: 2 }, time: { ...num(1, 60, 's'), id: 3 }
 };
-const WIDTH_PARAMS = { width: { ...int(0, 200, '%'), id: 0 }, mono_bass: { ...int(0, 500, 'Hz'), id: 1 } };        // mono_bass: 0 = off
+const WIDTH_PARAMS = {
+    width: { ...int(0, 200, '%'), id: 0 }, mono_bass: { ...int(0, 500, 'Hz'), id: 1 },        // mono_bass: 0 = off
+    '3d':  { ...int(0, 100, '%'), id: 2 }, spacing: { ...int(5, 100, 'cm'), id: 3 }, distance: { ...int(30, 500, 'cm'), id: 4 }
+};
 const DYNEQ_PARAMS = {
     low_thr:    num(-60, 0, 'dB', { grid: 100 }), normal_thr: num(-60, 0, 'dB', { grid: 100 }), high_thr: num(-60, 0, 'dB', { grid: 100 }),
     attack:     int(1, 2000, 'ms'), release: int(1, 2000, 'ms'), lookahead: num(0, 10, 'ms')
@@ -198,7 +201,12 @@ const LEVELER_HIDDEN = hidden({
     jump: [num(0, 20, 'dB'), 4], gap: [num(0.5, 20, 's'), 2],                   // louder than the average by this counts at once; a pause that begins a new piece
     rise: [num(0.1, 60, 'dB/s'), 3], fall: [num(0.1, 100, 'dB/s'), 12], peak_fall: [num(0.1, 60, 'dB/s'), 0.5]        // speed of the gain, and of the room it leaves for peaks
 });
-const WIDTH_HIDDEN = hidden({ mono_q: [num(0.3, 2), 0.70711, 'high, the difference of the channels gets a peak above the corner of the mono bass; low, it falls more slowly'] });
+const WIDTH_HIDDEN = hidden({
+    mono_q:  [num(0.3, 2), 0.70711, 'high, the difference of the channels gets a peak above the corner of the mono bass; low, it falls more slowly'],
+    '3d_max': [num(10, 90, '%'), 75, 'high, the difference of the channels gets up to 25 dB louder and fits only one place of the head; low, 3D does little'],
+    '3d_low': [num(20, 1000, 'Hz'), 200, 'low, the bass of the two speakers works against each other and needs much level'],
+    head:     [num(5, 12, 'cm'), 8.75, 'radius of the head: with a wrong one the delay of 3D does not fit']
+});
 const BASSENH_HIDDEN = hidden({
     gate: [num(-120, -40, 'dBFS'), -90], start: [num(1, 2000, 'ms'), 40],
     max_raise: [num(0, 24, 'dB'), 14], harm_gain: [num(-24, 12, 'dB'), 0],
