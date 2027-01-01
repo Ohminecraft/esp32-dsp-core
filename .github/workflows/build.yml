@@ -16,7 +16,36 @@ env:
     esp32_full esp32_encoder esp32_pots esp32_serial esp32_serial_encoder esp32_serial_pots
 
 jobs:
+  # ─── The installer of the control app for Windows ───────────────────────────
+  app:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: dsp-control-app/package-lock.json
+
+      - name: Build
+        working-directory: dsp-control-app
+        run: |
+          npm ci --no-audit --no-fund
+          npm run dist
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ github.sha }}
+          path: dsp-control-app/dist/dsp_control_app_setup.exe
+          if-no-files-found: error
+
   build:
+    needs: app
     runs-on: ubuntu-latest
 
     steps:
@@ -74,13 +103,23 @@ jobs:
           name: firmware-${{ github.sha }}
           path: files
 
+      - name: Fetch the app
+        uses: actions/download-artifact@v4
+        with:
+          name: app-${{ github.sha }}
+          path: files
+
       # ─── Text of the release ──────────────────────────────────────────────────
       - name: Describe the files
         env:
           GUIDE: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/docs/getting-started.md
         run: |
           cat > files.md << EOF
-          ## 📦 Files
+          ## 💻 App
+
+          \`dsp_control_app_setup.exe\`: installs the control app for Windows, without administrator rights. The app can flash the firmware by itself. Windows warns at the first start, because the app is not signed: More info, Run anyway. / Cài app điều khiển cho Windows, không cần quyền admin. App tự nạp được firmware. Lần đầu mở Windows sẽ cảnh báo vì app không có chữ ký số: bấm More info, rồi Run anyway.
+
+          ## 📦 Firmware
 
           Take one file. / Chỉ cần một file.
 
@@ -137,7 +176,9 @@ jobs:
           prerelease: true
           draft: false
           body_path: notes.md
-          files: files/*.bin
+          files: |
+            files/*.bin
+            files/*.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -173,6 +214,37 @@ jobs:
           prerelease: false
           draft: false
           body_path: notes.md
-          files: files/*.bin
+          files: |
+            files/*.bin
+            files/*.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ─── Firmware for an update over WiFi, on GitHub Pages: a page that a device serves may not read the files of a release ──────
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Collect the files of the newest releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/pages.py "$GITHUB_REPOSITORY" site
+
+      # Always one commit, so that the repository does not grow with every build
+      - name: Publish
+        working-directory: site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Pages of ${GITHUB_SHA}"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+          # A push with this token does not publish by itself
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" || echo "::warning::GitHub Pages is not switched on: Settings > Pages > Deploy from a branch > gh-pages"

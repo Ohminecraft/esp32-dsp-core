@@ -25,6 +25,8 @@ struct FirmwareInfo {
 
     /** setup() takes the hold off the pins in quiet_pins.h. For firmware without it the app does that after installing, or it would stay silent. */
     static constexpr uint32_t FREES_PINS = 1;
+    /** It takes the next firmware over WiFi (fw_update.h). The app sends no other one that way: there would be no way back without USB. */
+    static constexpr uint32_t OVER_WIFI = 2;
 
     char     magic[8];          // "DSPCORE"
     uint16_t size;              // of this record: append only
@@ -32,7 +34,7 @@ struct FirmwareInfo {
     uint32_t build;             // number of the run of GitHub Actions, 0 = built elsewhere
     char     version[16];       // FIRMWARE_VERSION
     char     variant[32];       // environment of platformio.ini
-    uint32_t can;               // FREES_PINS
+    uint32_t can;               // FREES_PINS, OVER_WIFI
 
     static const FirmwareInfo own;
     static void report(UartProtocol& uart);

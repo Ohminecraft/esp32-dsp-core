@@ -115,6 +115,13 @@ export const CMD = {
     // Two settings at the same loudness, MODULE.SYSTEM. See audio/compare.h
     COMPARE:        0x73,      // app -> device: [slot: 0 end, 1 A, 2 B][flags: 1 silence, 2 new settings]; ACK | no payload: report, and a sign of life
     COMPARE_REPORT: 0x74,      // device -> app: [slot][known: bit 0 A, bit 1 B][0][0][A adds dB f32][B adds dB f32][lowered by dB f32]
+    // Password for apps that come over WiFi, MODULE.SYSTEM. See control/wifi/access.h and access.js
+    ACCESS:         0x75,      // app -> device: [0] ask | [1][proof 32] | [2][salt 8][key 32] set | [3] none
+    ACCESS_REPORT:  0x76,      // device -> app: [0] there is none | [1][wait s][salt 8][random 16] log in first | [2] logged in
+    // A firmware over WiFi, MODULE.SYSTEM. See control/wifi/fw_update.h and wifi-update.js
+    UPDATE:         0x77,      // app -> device: [0] ask | [1][bytes u32] begin | [2] stop; ACK 0 = accepted
+    UPDATE_REPORT:  0x78,      // device -> app: [state: 0 idle, 1 running, 2 done][error][blocks ahead][0][written u32][room u32]
+    UPDATE_DATA:    0x79,      // app -> device: [offset u32][up to 4096 bytes], WebSocket only
     ACK_RESPONSE: 0xFE,
     ERROR: 0xFF
 };

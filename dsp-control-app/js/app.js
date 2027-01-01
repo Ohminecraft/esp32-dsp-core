@@ -17,6 +17,8 @@ import { initDebugLog, handleDebugFrame, resetDebugLog, watchCliFrame, runCliLin
 import { chooseSound } from './sound-file.js';
 import { wifiLobby } from './wifi-lobby.js';
 import { firmwareCore } from './firmware-core.js';
+import { accessCore, AccessClient } from './access.js';
+import { updateUi } from './update-ui.js';
 
 let parser = new FrameParser();
 const link = new LinkWatch();
@@ -138,8 +140,18 @@ async function reopenSerial(port, ms) {
     return false;
 }
 
+/** Everything that the app shows at first. A device with a password answers to none of it before the login. */
+function askAll() {
+    sendFrame(buildGetAllState());
+    sendFrame(buildWifiGetStatus());
+    sendFrame(buildWifiGetConfig());
+    sendFrame(buildGetBatteryStatus());
+    showStatus('Connected — Fetching DSP State...', 'ok');
+}
+
 /** where: a port, or the address of a device in the network */
 function onConnected(where, transport) {
+    if (isBrowser && updateUi.pageIsOld()) { window.location.reload(); return; }
     shownRate = 0;
     parser.reset();
     leftByHand = false;
@@ -149,11 +161,46 @@ function onConnected(where, transport) {
     hideScanOverlay();
     updateStatusUI();
     resetDebugLog();
-    sendFrame(buildGetAllState());
-    sendFrame(buildWifiGetStatus());
-    sendFrame(buildWifiGetConfig());
-    sendFrame(buildGetBatteryStatus());
-    showStatus('Connected — Fetching DSP State...', 'ok');
+    askAll();
+}
+
+// ─── Password, see access.js ─────────────────────────────────────────
+
+let passwordLimit = null;
+const access = new AccessClient({
+    send: (frame) => sendFrame(frame), keys: accessCore.keys(window.localStorage), later: (then, ms) => setTimeout(then, ms),
+    ask({ wrong, wait }) {
+        const text = document.getElementById('password-text'), login = document.getElementById('btn-password-login');
+        switchLobbyScreen('lobby-password');
+        document.getElementById('password-where').textContent = store.system.portPath;
+        document.getElementById('password-error').textContent = [wrong && 'Wrong password', wait && `Try again in ${wait} s`].filter(Boolean).join('. ');
+        login.disabled = !!wait;
+        clearTimeout(passwordLimit);
+        passwordLimit = setTimeout(() => { login.disabled = false; }, wait * 1000);
+        text.select();
+        text.focus();
+    },
+    opened() {
+        document.getElementById('password-text').value = '';
+        hideScanOverlay();
+        askAll();
+    }
+});
+
+function initPassword() {
+    document.getElementById('password-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = document.getElementById('password-text').value, login = document.getElementById('btn-password-login');
+        if (!text || login.disabled) return;
+        document.getElementById('password-error').textContent = '';
+        login.disabled = true;                          // until the device answers
+        clearTimeout(passwordLimit);
+        passwordLimit = setTimeout(() => { login.disabled = false; }, 3000);
+        access.login(text);
+    });
+    const back = document.getElementById('btn-password-back');
+    back.hidden = isBrowser;                            // its page knows only this device
+    back.addEventListener('click', async () => { leftByHand = true; await disconnectWebSocket(); showConnectionLobby(); });
 }
 
 async function disconnectSerial() {
@@ -348,9 +395,13 @@ parser.onFrame((frame) => {
 
     // It was silent for some seconds: perhaps it started again, with other settings than the app shows
     if (link.heard(Date.now()) && store.system.connected) { showStatus('The device answers again', 'ok'); sendFrame(buildGetAllState()); }
+    access.onFrame(frame);
+    if (access.locked) return;
     watchCliFrame(frame);       // the CLI and the System tab only watch; the handlers below still process the frame
     systemTab.onFrame(frame);
-    if (schematic.onFrame(frame)) return;
+    const taken = schematic.onFrame(frame);
+    updateUi.onFrame(frame);
+    if (taken) return;
     if (handleDebugFrame(frame)) return;
 
     if (frame.cmd === CMD.ACK_RESPONSE && frame.data[0] <= 1) {
@@ -1230,22 +1281,28 @@ document.addEventListener('DOMContentLoaded', () => {
     systemTab.init({
         sendFrame, status: showStatus, connected: () => store.system.connected, transport: () => store.system.transport,
         busy: () => schematic.busy(), run: runCliLine, chooseSound, task: schematic.task, where: () => store.system.portPath,
-        firmware: window.firmwareAPI && (() => store.emit('firmware:open'))
+        firmware: (model) => store.system.transport === 'websocket' && model.update ? updateUi.open : window.firmwareAPI && (() => store.emit('firmware:open'))
     });
-    if (window.firmwareAPI) import('./firmware-ui.js').then(({ firmwareUi }) => firmwareUi.init({         // not in the page of a device: it cannot write its own flash
+    initPassword();
+    updateUi.init({
+        show: switchLobbyScreen, hide: hideScanOverlay, model: schematic.model, sendFrame, status: showStatus,
+        restarting: () => { moving = { addresses: [], title: 'Restarting the device', text: 'The new firmware starts', ms: 90000, sure: true, until: Date.now() + 60000 }; }
+    });
+    if (window.firmwareAPI) import('./firmware-ui.js').then(({ firmwareUi }) => firmwareUi.init({         // not in the page of a device, which installs over WiFi: update-ui.js
         show: switchLobbyScreen, lobby: showConnectionLobby, hide: hideScanOverlay, status: showStatus,
         connected: () => store.system.connected, usbPort: () => store.system.connected && store.system.transport === 'serial' ? store.system.portPath : '',
         firmware: () => schematic.model().firmware, busy: () => schematic.busy(), task: schematic.task,
         leave: () => store.system.transport === 'serial' ? disconnectSerial() : disconnectWebSocket(), open: reopenSerial,
         on: (event, then) => store.on(event, then)
     }));
-    store.on('connection:changed', () => { schematic.connection(); systemTab.connection(); });
+    store.on('connection:changed', () => { schematic.connection(); systemTab.connection(); access.connection(); updateUi.connection(); });
     initDebugLog({
         sendFrame,
         loadPreset: (idx) => buildPresetLoad(idx),
         requestSync: () => sendFrame(buildGetAllState()),       // the Schematic tab follows every state dump
         restarts: () => { link.restarts(Date.now()); restartUntil = Date.now() + 10000; },
         isfOverrides: schematic.overrides,
+        password: (text) => access.change(text),
         busy: () => schematic.busy()
     });
     updateStatusUI();

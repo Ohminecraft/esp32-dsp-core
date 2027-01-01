@@ -133,6 +133,14 @@ static void parkAudioTask() {
     }
 }
 
+// A sound or a firmware is being stored: both cores stop again and again, so the output is silent and nothing is restarted
+static bool flashInUse() {
+    #ifndef ONLY_SERIAL
+    if (g_update.writing()) return true;
+    #endif
+    return g_sounds.writing();
+}
+
 static std::mutex g_restartLock;            // the sync task and the control task both stop the audio
 
 static void reinitPipeline(uint32_t newRateHz) {
@@ -184,7 +192,7 @@ static void reinitPipeline(uint32_t newRateHz) {
 // Control task. The port of the second input is only open while the effect graph has an AUX IN: its buffers take 16 KB
 // of internal RAM. All ports restart together, or the sub would be out of step with the mains.
 static void followSecondInput() {
-    if (g_pipeline.hasAux() == g_audioIO.wantsAux() || g_sounds.writing()) return;
+    if (g_pipeline.hasAux() == g_audioIO.wantsAux() || flashInUse()) return;
     std::unique_lock<std::mutex> lock(g_restartLock, std::try_to_lock);
     if (!lock) return;                      // a restart is in progress: next time
     const bool wasReady = g_pipelineReady;
@@ -283,7 +291,7 @@ void IRAM_ATTR audioTask(void* param) {
         // lock, so the caller of parkAudioTask() may reconfigure.
         const bool ready = g_pipelineReady;
         const bool graphBusy = g_pipeline.graphBusy();   // another effect graph: switched while the output is silent
-        g_audioIO.setOutputOn(ready && !g_system.holding() && !graphBusy && !g_sounds.writing(), graphBusy);
+        g_audioIO.setOutputOn(ready && !g_system.holding() && !graphBusy && !flashInUse(), graphBusy);
         if (!ready && g_audioIO.outputDrained()) {
             g_audioIO.holdTx();                      // stopped on purpose: missed blocks are not counted
 #if DSP_DUAL_CORE
@@ -541,8 +549,20 @@ void controlTask(void* param) {
         sourceCue.service(g_sounds, g_system.source(), g_pipeline.hasAux() && heard);
         #endif
         for (uint8_t s = 0; s < SOUND_SLOTS; s++) g_sounds.setLevel(s, g_system.soundDb(s));     // those of the tones: panel.cpp
-        g_audioSync.pause(g_sounds.writing());
-        g_sounds.service(!g_pipelineReady || g_audioIO.outputDrained(), g_uart);     // stores a new sound while the output is silent
+        g_audioSync.pause(flashInUse());
+        const bool silent = !g_pipelineReady || g_audioIO.outputDrained();
+        g_sounds.service(silent, g_uart);     // stores a new sound while the output is silent
+        #ifndef ONLY_SERIAL
+        if (const FwUpdate::Action then = g_update.service(silent, !g_settingsMgr.getWifiEnabled() || (g_usingWifi && g_wifiMgr.isReady()), millis(), g_uart)) {
+            g_system.shutdownMute();
+            for (const uint32_t from = millis(); millis() - from < 500; vTaskDelay(1)) g_uart.pumpWs();      // the app hears that it is done
+            if (then == FwUpdate::GO_BACK) {
+                LOG_WARN("UPDATE", "WiFi does not run: back to the firmware before this one");
+                esp_ota_mark_app_invalid_rollback_and_reboot();
+            }
+            ESP.restart();
+        }
+        #endif
         g_test.service(g_uart, g_pipelineReady);
         g_compare.service(&g_audioCmdQ);
         g_paramCtrl.flushResults();   // acks of commands that ran on the audio task
@@ -800,6 +820,10 @@ void setup() {
     #endif
     g_settingsMgr.init();
     g_system.begin(&g_pipeline, &g_settingsMgr);
+    #ifndef ONLY_SERIAL
+    g_access.begin();
+    g_update.begin();
+    #endif
     g_presetMgr.init();
     
     g_paramCtrl.init(&g_pipeline, &g_uart, &g_presetMgr, NULL);

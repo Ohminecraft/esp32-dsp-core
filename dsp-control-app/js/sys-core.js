@@ -12,6 +12,7 @@
  *   sound    slot, sound = its name in the CLI, volume = the number for its level
  *   test     outs = [[word of the CLI, label]]: where a test signal can come out
  *   backup, restore      of all presets and settings, see backup.js
+ *   password for apps that come over WiFi, see access.js
  *   action   line of the CLI, again = what the button says when it asks again, done = said afterwards
  */
 
@@ -73,7 +74,7 @@ function layout(model) {
         ['Tone controls', [ends('bass', 'Bass'), ends('mid', 'Mid'), ends('treble', 'Treble')]],
         ['Test signal', [model.test && { kind: 'test', name: 'test', label: 'Signal', outs: [['both', 'Left and right'], ['left', 'Left'], ['right', 'Right'], ...(sub ? [['sub', 'Sub']] : [])] }]],
         ['Device', [
-            s[SYS.WIFI_AVAIL] ? flag('wifi', 'WiFi') : false, s[SYS.WIFI_AVAIL] === 2 && info('wifi_problem', 'WiFi did not start'), s[SYS.DUAL_AVAIL] ? flag('dualcore', 'Both cores') : false, flag('guard', 'Output guard'),
+            s[SYS.WIFI_AVAIL] ? flag('wifi', 'WiFi') : false, s[SYS.WIFI_AVAIL] === 2 && info('wifi_problem', 'WiFi did not start'), model.access !== undefined && { kind: 'password', name: 'password', label: 'Password over WiFi' }, s[SYS.DUAL_AVAIL] ? flag('dualcore', 'Both cores') : false, flag('guard', 'Output guard'),
             model.firmware && { kind: 'info', name: 'firmware', label: 'Firmware' }, info('master_mode', 'I2S clock from'), info('mute_pin', 'Mute pin'), info('last_reset', 'Last start'), crashOf(model) && { kind: 'info', name: 'crash', label: 'Last crash' }, info('last_off', 'Switched off by'), info('first_clock', 'First clock'),
             { kind: 'backup', name: 'backup', label: 'Save backup' }, { kind: 'restore', name: 'restore', label: 'Load backup' },
             { kind: 'action', name: 'reboot', label: 'Restart', again: 'Click again to restart', line: 'reboot', done: 'The device restarts' },

@@ -48,7 +48,9 @@ class Flasher {
     /** What is on the chip, for image.plan() */
     async look() {
         const table = image.parseTable(await this.loader.readFlash(image.TABLE, image.TABLE_SIZE));
-        const app = table?.find(p => p.type === 0);
+        const ota = table?.find(p => p.type === 1 && p.subtype === 0), entries = [];
+        if (ota) for (const at of [0, ota.size / 2]) entries.push(await this.loader.readFlash(ota.offset + at, 32));
+        const app = image.runningApp(table, entries);
         return { ...this.chip, table, info: app ? image.parseInfo(await this.loader.readFlash(app.offset, 0x200)) : null };
     }
 

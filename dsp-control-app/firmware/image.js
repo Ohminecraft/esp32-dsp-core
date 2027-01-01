@@ -21,6 +21,23 @@ function parseTable(b) {
     return list.length ? list : null;
 }
 
+/** Like crc32() of zlib, but it starts with 0: what ESP-IDF has in otadata. */
+function crcOf(b) {
+    let c = 0;
+    for (const v of b) { c ^= v; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); }
+    return ~c >>> 0;
+}
+
+/**
+ * The partition whose firmware runs: there are two since 2.1, and an update over WiFi goes into the other one. entries: the first 32 bytes of
+ * both sectors of otadata, each [number u32][20][state u32][checksum of the number u32]; the higher number counts.
+ */
+function runningApp(table, entries = []) {
+    const apps = table?.filter(p => p.type === 0) ?? [], slots = apps.filter(p => p.subtype >= 0x10 && p.subtype < 0x20).sort((a, b) => a.subtype - b.subtype);
+    const last = Math.max(0, ...entries.filter(b => u32(b, 0) !== 0xFFFFFFFF && u32(b, 28) === crcOf(b.subarray(0, 4)) && ![3, 4].includes(u32(b, 24))).map(b => u32(b, 0)));
+    return last && slots.length ? slots[(last - 1) % slots.length] : apps[0];
+}
+
 /** What a firmware says about itself, b = its first 0x200 bytes at least. null: it is another one, or from before it did */
 function parseInfo(b) {
     if (b.length < INFO + 68 || text(b, INFO, 8) !== 'DSPCORE') return null;
@@ -31,7 +48,7 @@ function parseInfo(b) {
 const find = (table, name) => table?.find(p => p.name === name);
 const same = (a, b) => !!a && !!b && a.offset === b.offset && a.size === b.size;
 
-/** without the 0xFF at its end, up to a whole sector: writing erases whole ones */
+/** without the 0xFF at its end, up to a whole sector: writing erases whole ones. Not for otadata: its second sector may say that the other firmware runs */
 function trimmed(b) {
     let n = b.length;
     while (n && b[n - 1] === 0xFF) n--;
@@ -49,7 +66,7 @@ function readInstall(b) {
     if (ota) parts.push({ name: 'boot data', address: ota.offset, end: ota.offset + ota.size });
     parts.push({ name: 'firmware', address: app.offset, end: b.length });
     return { chip: chip.name, flash: 1 << 20 + (b[chip.boot + 3] >> 4), table, info: parseInfo(b.subarray(app.offset)),
-             parts: parts.map(({ name, address, end }) => ({ name, address, data: name === 'firmware' ? b.subarray(address, end) : trimmed(b.subarray(address, end)) })).filter(p => p.data.length) };
+             parts: parts.map(({ name, address, end }) => ({ name, address, data: ['firmware', 'boot data'].includes(name) ? b.subarray(address, end) : trimmed(b.subarray(address, end)) })).filter(p => p.data.length) };
 }
 
 /** What runs on a device: 'dsp', 'other' = some other firmware, 'empty' */
@@ -78,4 +95,4 @@ function plan(install, device) {
     return { kind, why, fresh, upgrade: why ? null : sounds && !same(sounds, find(install.table, 'sounds')) ? ['sounds'] : [] };
 }
 
-module.exports = { TABLE, TABLE_SIZE, parseTable, parseInfo, readInstall, kindOf, plan };
+module.exports = { TABLE, TABLE_SIZE, parseTable, runningApp, parseInfo, readInstall, kindOf, plan };

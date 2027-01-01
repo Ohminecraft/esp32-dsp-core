@@ -39,6 +39,8 @@ function empty() {
         sys: {}, sysText: {},       // system settings by key
         crash: '', crashRx: '',     // what the chip recorded when the firmware crashed, see utils/crash_record.h
         firmware: null,     // { dataFormat, build, version, variant }, null = firmware that does not say it
+        access: undefined,  // password for apps over WiFi: 0 = none, 2 = there is one; undefined = no WiFi, or older firmware
+        update: undefined,  // { state, error, room = bytes it can take over WiFi, 0 = needs USB once }
         sounds: undefined,  // sounds[slot] = { channels, frames }: what is stored; undefined = the device cannot store sounds
         test: undefined     // { kind, out, behind, level, from, to, ms = what is left }: the test signal, kind 0 = none; undefined = older firmware
     };
@@ -140,6 +142,12 @@ function update(model, frame) {
             model.firmware = { dataFormat: d[0] | (d[1] << 8), build: leToInt32(d, 2) >>> 0, version, variant };
             return;
         }
+        case CMD.ACCESS_REPORT:
+            if (d[0] !== 1) model.access = d[0];
+            return;
+        case CMD.UPDATE_REPORT:
+            if (d.length >= 12) model.update = { state: d[0], error: d[1], room: leToInt32(d, 8) >>> 0 };
+            return;
         case CMD.SOUND_REPORT:
             if (d[0] === 0) (model.sounds ||= [])[d[1]] = { channels: d[2], frames: leToInt32(d, 3) >>> 0 };
             return;

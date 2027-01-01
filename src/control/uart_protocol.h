@@ -114,8 +114,9 @@ public:
    * Register an AsyncWebSocket for dual output.
    * After this call, every sendFrame() also broadcasts to WS clients.
    * @param ws Pointer to the AsyncWebSocket instance (owned by DspWebServer)
+   * @param may Which client may hear it, by its number. nullptr: all of them
    */
-  void setWebSocket(AsyncWebSocket* ws) { _ws = ws; }
+  void setWebSocket(AsyncWebSocket* ws, bool (*may)(uint32_t) = nullptr) { _ws = ws; _may = may; }
 
   /** false while much waits for a WebSocket client (the log stream waits instead of piling up). */
   bool txReady() const;
@@ -159,12 +160,14 @@ private:
 
   // Optional WebSocket for dual output (nullptr = Serial2 only)
   AsyncWebSocket* _ws = nullptr;
+  bool (*_may)(uint32_t) = nullptr;
 
   // Batching support
   SemaphoreHandle_t _txMux = nullptr;   // sendFrame() is used by the control task and by the async_tcp (WebSocket) task
   bool _isBatching = false;
   #ifndef ONLY_SERIAL
   WsOutbox _outbox;
+  void pumpOutbox();
   #endif
 
   void resetParser();

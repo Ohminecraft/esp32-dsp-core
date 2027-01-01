@@ -152,7 +152,7 @@ void UartProtocol::sendFrame(uint8_t cmd, uint8_t moduleId, const uint8_t* data,
     #ifndef ONLY_SERIAL
     if (_ws && _ws->count() > 0) {
         _outbox.add(header, sizeof(header), data, data ? dataLen : 0, crc);
-        if (!_isBatching || _outbox.waiting() >= WsOutbox::PIECE) _outbox.pump(*_ws, millis());
+        if (!_isBatching || _outbox.waiting() >= WsOutbox::PIECE) pumpOutbox();
     }
     #endif
     if (_txMux) xSemaphoreGiveRecursive(_txMux);
@@ -165,11 +165,17 @@ bool UartProtocol::txReady() const {
     return true;
 }
 
+#ifndef ONLY_SERIAL
+void UartProtocol::pumpOutbox() {
+    static_assert(WsOutbox::CONNECTED == WS_CONNECTED, "ws_outbox.h");
+    _outbox.pump(*_ws, millis(), [this](uint32_t client) { return !_may || _may(client); });
+}
+#endif
+
 void UartProtocol::pumpWs() {
     #ifndef ONLY_SERIAL
-    static_assert(WsOutbox::CONNECTED == WS_CONNECTED, "ws_outbox.h");
     if (!_ws || !_txMux || xSemaphoreTakeRecursive(_txMux, 0) != pdTRUE) return;     // another task sends: next time
-    _outbox.pump(*_ws, millis());
+    pumpOutbox();
     xSemaphoreGiveRecursive(_txMux);
     #endif
 }
@@ -182,7 +188,7 @@ void UartProtocol::startBatch() {
 void UartProtocol::endBatch() {
     _isBatching = false;
     #ifndef ONLY_SERIAL
-    if (_ws) _outbox.pump(*_ws, millis());
+    if (_ws) pumpOutbox();
     #endif
     if (_txMux) xSemaphoreGiveRecursive(_txMux);
 }

@@ -359,8 +359,6 @@ async function check() {
  */
 function init(io) {
     api = { ports: () => window.serialAPI.listPorts(), ...io };
-    const css = el(document.head, 'link');
-    Object.assign(css, { rel: 'stylesheet', href: 'css/firmware.css' });
     const card = document.querySelector('#scan-overlay .scan-card'), screen = el(card, 'div');
     screen.id = SCREEN;
     screen.style.display = 'none';

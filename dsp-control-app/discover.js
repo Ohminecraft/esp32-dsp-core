@@ -11,7 +11,7 @@ const WebSocket = require('ws');
 
 const NAMES = ['esp32-dsp', 'esp32-dsp-2', 'esp32-dsp-3'];                              // the second device of a network gets a number
 const ACCESS_POINT = '192.168.4.1';
-const WIFI_STATUS = 0x13, FIRMWARE_GET = 0x6C, FIRMWARE_REPORT = 0x6D, SYSTEM = 0xF0;       // see js/protocol.js
+const WIFI_STATUS = 0x13, FIRMWARE_GET = 0x6C, FIRMWARE_REPORT = 0x6D, ACCESS_REPORT = 0x76, SYSTEM = 0xF0;       // see js/protocol.js
 const USUAL = { port: 80, mdns: { address: '224.0.0.251', port: 5353 }, askMs: [0, 250, 800], quickMs: 1600, tryMs: 700, helloMs: 1500, atOnce: 64, interfaces: () => os.networkInterfaces() };
 
 const toNumber = (ip) => ip.split('.').reduce((n, b) => n * 256 + Number(b), 0);
@@ -92,7 +92,7 @@ function frames(b) {
     return list;
 }
 
-/** { ip, version, build, variant, network } of the device there, null = there is none. Older firmware has no version */
+/** { ip, version, build, variant, network, locked } of the device there, null = there is none. Older firmware has no version; locked: it has a password */
 function hello(ip, o, signal) {
     return new Promise((resolve) => {
         const ws = new WebSocket(`ws://${ip}:${o.port}/ws`, { handshakeTimeout: o.helloMs });
@@ -104,6 +104,7 @@ function hello(ip, o, signal) {
             for (const f of frames(Buffer.from(b))) {
                 device ??= { ip };
                 if (f.cmd === WIFI_STATUS && f.data.length > 6) device.network = f.data[0] === 1 ? f.data.toString('utf8', 7, 7 + f.data[6]) : '';
+                if (f.cmd === ACCESS_REPORT && f.data[0] === 1) device.locked = true;       // it says nothing else before a login
                 if (f.cmd === FIRMWARE_REPORT && f.data.length > 7) {
                     const [version, variant] = f.data.toString('latin1', 6).split('\0');
                     Object.assign(device, { version, variant, build: f.data.readUInt32LE(2) });

@@ -40,7 +40,7 @@ function file({ chip = S3, parts = TABLE, info = {}, size = 20000 } = {}) {
 {
     const p = image.readInstall(file());
     check(p.chip === 'ESP32-S3' && p.flash === 16 << 20 && same(p.info, { dataFormat: 1, build: 68, version: '2.0', variant: 'esp32s3_full', freesPins: false }), 'a file for the S3', [p.chip, p.flash, p.info]);
-    check(p.parts.map(x => `${x.name} ${x.address.toString(16)} ${x.data.length}`).join() === 'bootloader 0 8192,partition table 8000 4096,boot data e000 4096,firmware 10000 20000', 'its parts, without the empty space between them', p.parts.map(x => [x.name, x.address, x.data.length]));
+    check(p.parts.map(x => `${x.name} ${x.address.toString(16)} ${x.data.length}`).join() === 'bootloader 0 8192,partition table 8000 4096,boot data e000 8192,firmware 10000 20000', 'its parts, without the empty space between them', p.parts.map(x => [x.name, x.address, x.data.length]));
     check(!p.parts.some(x => x.address < 0xE000 && x.address + x.data.length > 0x9000), 'and never the stored settings');
     const c = image.readInstall(file({ chip: CLASSIC, info: { variant: 'esp32_full' } }));
     check(c.chip === 'ESP32' && c.parts[0].address === 0x1000 && c.flash === 4 << 20, 'a file for the ESP32: its bootloader is at another place', [c.chip, c.parts[0].address]);
@@ -50,6 +50,17 @@ function file({ chip = S3, parts = TABLE, info = {}, size = 20000 } = {}) {
     const bad = [Buffer.alloc(100), Buffer.alloc(0x20000, 0xFF), file().subarray(0x10000), wrong, file({ size: 1024 * K + 1 })];
     check(bad.every(b => { try { image.readInstall(b); return false; } catch (e) { return /not an install file|does not fit/.test(e.message); } }), 'rubbish, an update file, parts for two chips, firmware that is too large');
 }
+{
+    // Two places for firmware: otadata says which one runs. Entries as the chip has them; the checksum is that of boot_app0.bin of the Arduino core
+    const two = image.parseTable(table([...TABLE, ['app1', 0, 17, 0x200000, 1024 * K]])), entry = (n, state = 0xFFFFFFFF, crc) => {
+        const b = Buffer.alloc(32, 0xFF); b.writeUInt32LE(n, 0); b.writeUInt32LE(state, 24); b.writeUInt32LE(crc ?? { 1: 0x4743989A, 2: 0x55F63774, 3: 0xED4A5011 }[n], 28); return b;
+    };
+    const none = Buffer.alloc(32, 0xFF), runs = (...e) => image.runningApp(two, e)?.name;
+    check([runs(none, none), runs(entry(1), none), runs(entry(1), entry(2)), runs(entry(3), entry(2))].join() === 'app0,app0,app1,app0', 'which of two firmwares runs', [runs(none, none), runs(entry(1), none), runs(entry(1), entry(2)), runs(entry(3), entry(2))]);
+    check(runs(entry(1), entry(2, 3)) === 'app0' && runs(entry(1), entry(2, 4)) === 'app0' && runs(entry(1), entry(2, 2, 5)) === 'app0' && runs(entry(1), entry(2, 2)) === 'app1', 'one that was given up, or a damaged entry, does not count');
+    check(image.runningApp(image.parseTable(table(TABLE)), [none, none]).name === 'app0' && image.runningApp(null) === undefined, 'one place, or an empty chip');
+}
+
 
 // ─── What gets lost ──────────────────────────────────────────────────────────
 {
@@ -73,7 +84,7 @@ function file({ chip = S3, parts = TABLE, info = {}, size = 20000 } = {}) {
 const bytes = file(), sha = (b) => createHash('sha256').update(b).digest('hex');
 const asset = (name, b = bytes, more) => ({ name, state: 'uploaded', size: b.length, digest: `sha256:${sha(b)}`, browser_download_url: `https://github.com/x/${name}`, ...more });
 const rel = (tag_name, name, day, assets, more) => ({ tag_name, name, prerelease: /-pre/.test(tag_name), draft: false, published_at: `2026-12-${day}T10:00:00Z`, html_url: `https://github.com/x/releases/${tag_name}`, assets, ...more });
-const both = ['esp32s3_full_install.bin', 'esp32_full_install.bin', 'esp32s3_full_update.bin', 'notes.txt'].map(n => asset(n));
+const both = ['esp32s3_full_install.bin', 'esp32_full_install.bin', 'esp32s3_full_update.bin', 'dsp_control_app_setup.exe', 'notes.txt'].map(n => asset(n));
 const ANSWER = [rel('v2.0', 'Release v2.0 (build 70)', 31, both), rel('v2.0-pre+69', 'x', 30, both), rel('v2.1-pre+71', 'x', 31, both, { draft: true }), rel('v1.5', 'Release v1.5', 10, [asset('firmware.bin')]), rel('v2.0-pre+66', 'x', 28, both, { html_url: 'file:///c:/x' }), rel('nightly', 'x', 31, both)];
 {
     const l = releases.parse(ANSWER), tags = (x) => x.map(r => r.tag).join();
@@ -208,6 +219,12 @@ const holds = (f, b = bytes) => image.readInstall(b).parts.every(p => f.subarray
     check(r.written.join() === 'firmware' && holds(c.flash) && data(c.flash) === 'true,true,true' && c.kept === 'keep', 'an upgrade writes the firmware only', [r, c.log]);
     check(s.names() === 'download,connect,compare,write,restart' && s.steps.filter(p => p.step === 'write').at(-1).done === 20000, 'it says what it does', s.names());
     c.log.length = 0; check(!(await s.install({ erase: false })).written.length && !c.log.some(x => /write|erase/.test(x)), 'the same version again writes nothing', c.log);
+}
+{
+    // It runs from the second place since an update over WiFi: both sectors of otadata have to be those of the file, or the old one goes on
+    const c = chip({ flash: flashed({ info: { build: 60 } }) }), s = setup(c); c.flash.fill(0xFF, 0xF000, 0xF020); c.flash.writeUInt32LE(2, 0xF000); c.flash.writeUInt32LE(0x55F63774, 0xF01C);
+    await s.install({ erase: false });
+    check(c.flash.subarray(0xF000, 0x10000).every(v => v === 0xFF) && holds(c.flash), 'an upgrade over USB after one over WiFi runs, too', c.log);
 }
 {
     const c = chip({ flash: flashed({ info: { build: 60 } }) }), s = setup(c), before = Buffer.from(c.flash);

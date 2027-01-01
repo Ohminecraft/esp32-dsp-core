@@ -17,9 +17,6 @@ void DspWebServer::init(WiFiManager* wifi, UartProtocol* uart, ParamController* 
     _uart      = uart;
     _paramCtrl = paramCtrl;
 
-    _wsRxBuf = (uint8_t*)PSRAM_MALLOC(512);
-    _wsRxBufSize = _wsRxBuf ? 512 : 0;
-
     if (!_routed) {                     // the server keeps them while WiFi is off
         _setupWebSocket();
         _setupRoutes();
@@ -28,7 +25,7 @@ void DspWebServer::init(WiFiManager* wifi, UartProtocol* uart, ParamController* 
 
     // Tell UartProtocol about our WebSocket for dual output
     if (_uart) {
-        _uart->setWebSocket(&_ws);
+        _uart->setWebSocket(&_ws, [](uint32_t client) { return g_access.may(client); });
     }
 
     _server.begin();
@@ -37,17 +34,13 @@ void DspWebServer::init(WiFiManager* wifi, UartProtocol* uart, ParamController* 
 
 void DspWebServer::deinit() {
     _server.end();
-    if (_wsRxBuf) { PSRAM_FREE(_wsRxBuf); _wsRxBuf = nullptr; }
     LOG_INFO(TAG, "Web server stopped");
-}
-
-void DspWebServer::broadcastFrame(const uint8_t* data, size_t len) {
-    if (_ws.count() == 0) return;
-    _ws.binaryAll(data, len);
 }
 
 void DspWebServer::loop() {
     _ws.cleanupClients();
+    if (!g_access.isSet()) return;
+    for (auto& c : _ws.getClients()) if (c.status() == WS_CONNECTED && g_access.takeLocked(c.id())) _knock(&c);       // a password was set
 }
 
 uint8_t DspWebServer::getClientCount() const {
@@ -74,25 +67,24 @@ void DspWebServer::_onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* clie
         case WS_EVT_CONNECT:
             LOG_INFO(TAG, "WS client #%lu connected from %s",
                      client->id(), client->remoteIP().toString().c_str());
+            g_access.joined(client->id());
             _wsClients++;
             break;
 
         case WS_EVT_DISCONNECT:
             LOG_INFO(TAG, "WS client #%lu disconnected", client->id());
+            g_access.left(client->id());
+            g_update.left(client->id());
+            if (_rxFrom == client->id()) _rxFrom = 0;
             _wsClients--;
             break;
 
         case WS_EVT_DATA: {
             AwsFrameInfo* info = (AwsFrameInfo*)arg;
             // Only process binary frames; ignore text/ping/pong
-            if (info->opcode == WS_BINARY) {
-                // Assemble fragmented message if needed
-                if (info->final && info->index == 0 && info->len == len) {
-                    // Single complete frame — most common case
-                    _processWsFrame(data, len, client);
-                }
-                // (Fragmented messages are not expected from our client,
-                //  but could be added here if needed)
+            if (info->message_opcode == WS_BINARY) {
+                if (info->final && info->num == 0 && info->index == 0 && info->len == len) _processWsFrame(data, len, client);     // in one piece, as nearly always
+                else _collect(*info, data, len, client);
             }
             break;
         }
@@ -104,6 +96,28 @@ void DspWebServer::_onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* clie
         default:
             break;
     }
+}
+
+void DspWebServer::_collect(const AwsFrameInfo& info, const uint8_t* data, size_t len, AsyncWebSocketClient* client) {
+    const bool first = info.num == 0 && info.index == 0;
+    if (first ? !g_access.may(client->id()) : _rxFrom != client->id()) return;
+    if (!_rx) _rx = (uint8_t*)psramOrInternal(RX_MAX);
+    if (first) { _rxFrom = client->id(); _rxLen = 0; }
+    if (!_rx || _rxLen + len > RX_MAX) { _rxFrom = 0; return; }
+    memcpy(_rx + _rxLen, data, len);
+    _rxLen += len;
+    if (!info.final || info.index + len < info.len) return;
+    _rxFrom = 0;
+    _processWsFrame(_rx, _rxLen, client);
+}
+
+void DspWebServer::_knock(AsyncWebSocketClient* client, uint8_t cmd, const uint8_t* data, size_t len) {
+    uint8_t f[6 + Access::REPORT + 1] = { UART_SYNC_BYTE_1, UART_SYNC_BYTE_2, CMD_ACCESS_REPORT, MODULE_ID_SYSTEM };
+    const size_t n = g_access.knock(client->id(), cmd, data, len, f + 6, millis());
+    if (!n || client->queueLen() > 3) return;           // it does not listen
+    f[4] = (uint8_t)n;
+    for (size_t i = 2; i < 6 + n; i++) f[6 + n] ^= f[i];
+    client->binary(f, 7 + n);
 }
 
 void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
@@ -120,7 +134,7 @@ void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
     uint16_t dataLen  = (uint16_t)data[4] | ((uint16_t)data[5] << 8);
 
     // Validate total length
-    if (dataLen > UART_MAX_DATA_LEN || len != (size_t)(7 + dataLen)) return;
+    if (dataLen > (cmd == CMD_UPDATE_DATA ? 4 + FwUpdate::BLOCK : UART_MAX_DATA_LEN) || len != (size_t)(7 + dataLen)) return;
 
     // Validate CRC8 (XOR of cmd..data bytes)
     uint8_t crc = 0;
@@ -128,6 +142,14 @@ void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
     if (crc != data[len - 1]) {
         LOG_INFO(TAG, "WS frame CRC mismatch (got 0x%02X, expected 0x%02X)", data[len-1], crc);
         return;
+    }
+
+    const uint32_t id = client->id();
+    if (!g_access.may(id)) { _knock(client, cmd, &data[6], dataLen); return; }
+    switch (cmd) {                      // these need to know who it is
+        case CMD_ACCESS:      g_access.command(id, &data[6], dataLen, *_uart); return;
+        case CMD_UPDATE:      g_update.command(id, &data[6], dataLen, *_uart); return;
+        case CMD_UPDATE_DATA: g_update.block(id, &data[6], dataLen);           return;
     }
 
     // Build UartCommand and dispatch
@@ -147,6 +169,10 @@ void DspWebServer::_processWsFrame(const uint8_t* data, size_t len,
 // ── private: REST routes ──────────────────────────────────────────────────────
 
 void DspWebServer::_setupRoutes() {
+    // These know no password, so with one there is only the WebSocket
+    _server.on("/api/*", HTTP_ANY, [](AsyncWebServerRequest* req) { req->send(403, "application/json", "{\"error\":\"password\"}"); })
+        .setFilter([](AsyncWebServerRequest*) { return g_access.isSet(); });
+
     // ── GET /api/info ─────────────────────────────────────────────────────────
     _server.on("/api/info", HTTP_GET, [this](AsyncWebServerRequest* req) {
         JsonDocument doc;

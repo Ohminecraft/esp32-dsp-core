@@ -41,7 +41,7 @@ function row(device) {
     b.type = 'button';
     b.className = 'lobby-item';
     add('lobby-item-name', device.ip);
-    add('lobby-item-more', [device.network ? device.network : device.network === '' ? 'its own network' : '', device.version ? api.versionOf(device) : ''].filter(Boolean).join(', '));
+    add('lobby-item-more', [device.network ? device.network : device.network === '' ? 'its own network' : '', device.version ? api.versionOf(device) : '', device.locked ? 'password' : ''].filter(Boolean).join(', '));
     b.addEventListener('click', () => connect(device.ip));
     return b;
 }

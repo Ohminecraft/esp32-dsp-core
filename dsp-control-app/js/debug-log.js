@@ -51,6 +51,7 @@ let dbgRoot = null, dbgLogEl = null, dbgBadge = null, dbgCaptureBox = null, dbgP
  * @param api.restarts()         the device was told to restart
  * @param api.loadPreset(i)      same as clicking the preset button
  * @param api.isfOverrides       { module ID: dB }, shared with the panels of the ISFs
+ * @param api.password(text)     see AccessClient.change()
  * @param api.busy()             the Schematic tab sends a file: no commands meanwhile
  */
 export function initDebugLog(api) {
@@ -68,6 +69,7 @@ export function initDebugLog(api) {
         isfOverrides: api.isfOverrides,
         chooseSound,
         readSound,
+        password: api.password,
         log: dbgSetCapture,
         profile: dbgSetProfile,
         clear: () => { dbg.lines = []; dbg.partial = ''; dbgRerender(); }
@@ -91,7 +93,7 @@ export function runCliLine(line, print, file) { return dbgCli.exec(line, print, 
 
 /** Called for every frame; returns true when the frame belonged to the log / CLI only. */
 export function handleDebugFrame(frame) {
-    if (frame.cmd === CMD.BT_AT_RX || frame.cmd === CMD.REPORT_BT_AT || frame.cmd === CMD.SOUND_REPORT || frame.cmd === CMD.TEST_REPORT || frame.cmd === CMD.SYS_TEXT_REPORT || frame.cmd === CMD.CRASH_REPORT || frame.cmd === CMD.FIRMWARE_REPORT) return true;      // the CLI has read it, see watchCliFrame()
+    if (frame.cmd === CMD.BT_AT_RX || frame.cmd === CMD.REPORT_BT_AT || frame.cmd === CMD.SOUND_REPORT || frame.cmd === CMD.TEST_REPORT || frame.cmd === CMD.SYS_TEXT_REPORT || frame.cmd === CMD.CRASH_REPORT || frame.cmd === CMD.FIRMWARE_REPORT || frame.cmd === CMD.ACCESS_REPORT || frame.cmd === CMD.UPDATE_REPORT) return true;      // the CLI has read it, see watchCliFrame()
     if (frame.cmd !== CMD.LOG_DATA && frame.cmd !== CMD.SYS_REPORT) return false;
     if (!dbg.present) {
         dbg.present = true;
@@ -209,13 +211,14 @@ function dbgSubmit() {
     if (!line) return;
     if (dbgBusy()) { dbgPrint('wait until the file in the Schematic tab is applied', 'cli-err'); return; }
     dbgInput.value = '';
-    if (dbg.history[dbg.history.length - 1] !== line) {
+    const shown = line.replace(/^(password\s+set\s+).+/i, '$1****');          // neither on the screen nor in the history
+    if (shown === line && dbg.history[dbg.history.length - 1] !== line) {
         dbg.history.push(line);
         if (dbg.history.length > 100) dbg.history.shift();
         try { localStorage.setItem(DBG_HISTORY_KEY, JSON.stringify(dbg.history)); } catch (e) { /* history is a convenience */ }
     }
     dbg.historyPos = dbg.history.length;
-    dbgPrint('> ' + line, 'cli-cmd');
+    dbgPrint('> ' + shown, 'cli-cmd');
     dbgCli.exec(line);
 }
 

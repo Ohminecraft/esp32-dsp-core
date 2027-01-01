@@ -1452,7 +1452,7 @@ body {
 .sy-group { break-inside: avoid; margin-bottom: 10px; padding: 10px 14px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .sy-title { margin-bottom: 4px; font-size: 14px; font-weight: 700; }
 .sy-row { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 12px; }
-.sy-row[hidden] { display: none; }
+.sy-row[hidden], .sy-row [hidden] { display: none; }
 .sy-label { flex: 0 0 150px; font-weight: 600; color: var(--text-secondary); }
 .sy-number { display: inline-flex; align-items: center; gap: 5px; }
 .sy-number .num-input { width: 62px; padding: 4px 6px; text-align: right; }

@@ -17,6 +17,10 @@
 #include "../panel.h"
 #include "../sys_cmd.h"
 #include "../system_control.h"
+#ifndef ONLY_SERIAL
+#include "../wifi/access.h"
+#include "../wifi/fw_update.h"
+#endif
 #include "../../effects/dsp_blocks.h"
 #include "../../utils/crash_record.h"
 #include "../../utils/firmware_info.h"
@@ -272,6 +276,14 @@ void ParamController::handleCommand(const UartCommand& cmd) {
         case CMD_FIRMWARE_GET:
             FirmwareInfo::report(*_uart);
             break;
+#ifndef ONLY_SERIAL                                 // over USB. An app at the WebSocket: DspWebServer::_processWsFrame()
+        case CMD_ACCESS:
+            g_access.command(Access::USB, cmd.data, cmd.dataLen, *_uart);
+            break;
+        case CMD_UPDATE:
+            g_update.command(Access::USB, cmd.data, cmd.dataLen, *_uart);
+            break;
+#endif
         case CMD_INSTALL:                           // answered by SystemControl::serviceInstall()
             g_system.prepareInstall();
             break;
@@ -907,6 +919,10 @@ void ParamController::handleGetAllState(const UartCommand& cmd) {
     g_compare.report(*_uart);
     if (CrashRecord::text()[0]) CrashRecord::report(*_uart);
     FirmwareInfo::report(*_uart);
+#ifndef ONLY_SERIAL
+    g_access.report(*_uart);
+    g_update.report(*_uart);
+#endif
 
     _graph.report(*_uart);
     _graph.reportOrder(false, *_uart);

@@ -184,7 +184,7 @@ What belongs to the device and not to a preset. The tab shows only what your dev
 | Encoder | what each [gesture](#encoder) does, the steps in dB, the AT commands it can send |
 | Tone controls | how far bass, mid and treble go with a knob of the device or its display |
 | Test signal | a sine, pink noise or a sweep in place of the music, see [Test signals](#test-signals) |
-| Device | WiFi, both cores, output guard; which firmware runs, why the device started and what switched it off before; [backup](#backup). **Restart** and **Reset settings** want a second click. Reset leaves WiFi, battery and the stored sounds as they are |
+| Device | WiFi and its [password](#password), both cores, output guard; which firmware runs, why the device started and what switched it off before; [backup](#backup). **Restart** and **Reset settings** want a second click. Reset leaves WiFi, battery and the stored sounds as they are |
 
 The table in the next chapter says what each setting does. The [hidden parameters](./parameter-tuning.md#hidden-parameters) of the effects are only in the CLI.
 
@@ -203,7 +203,9 @@ The table in the next chapter says what each setting does. The [hidden parameter
 
 #### Firmware
 
-Only in the desktop app, and over USB. **Install firmware** is on the first screen, and beside **Firmware** in the System tab. If GitHub has a newer version than the connected device, a button at the bottom right says so.
+Over USB with the desktop app, or [over WiFi](#firmware-over-wifi) also from a phone.
+
+**Over USB:** **Install firmware** is on the first screen, and **Install...** beside **Firmware** in the System tab. If GitHub has a newer version than the connected device, a button at the bottom right says so.
 
 ![Installing a firmware](./images/firmware.png)
 
@@ -220,6 +222,16 @@ Some versions cannot be installed over the old one, because the flash is divided
 **Power latch:** on the USB port of the ESP32-S3 the device stays on. With a USB-UART chip, and always on a classic ESP32, the latch lets go: hold the power button down unless the USB cable supplies the board.
 
 If the app says that the chip does not answer: hold **BOOT**, press **RESET**, release **BOOT** and try again.
+
+<a name="firmware-over-wifi"></a>
+
+**Over WiFi:** in the browser of a phone or computer, or in the desktop app. Needs a firmware with WiFi, newer than build 70, that was installed once over USB: the flash is divided in another way since then.
+
+1. Open the page of the device and choose **Install...** beside **Firmware** in the System tab.
+2. Choose the version and what it is built for, or **Choose a file** for an `_update.bin` that you have. At the device's own network a phone often has no internet: download the file before.
+3. **Install**. The sound is off meanwhile. Leave the page open. The device restarts, and the page connects again by itself.
+
+Presets and settings stay. If the file arrives damaged, the connection is lost or the new firmware does not run properly, the device goes on with the one it had.
 
 ### 6. CLI tab
 
@@ -250,6 +262,7 @@ Everything can also be done with commands. `help` lists them, `help eq1` shows t
 | `yes` | after a warning: change the constant of an effect all the same. Any other line drops it |
 | `test sine freq=1000`, `test stop` | a [test signal](#test-signals) in place of the music |
 | `sys` | show the system settings |
+| `password`, `password set <password>`, `password off` | the [password](#password) for apps that come over WiFi |
 | `sound`, `sound startup load` | the [sounds](#sounds) for switching on and off, for Bluetooth and for the source |
 | `crash` | what the device recorded when its firmware crashed: the task, the reason, the free internal RAM and the addresses. Look at it before the power is switched off: the core dump that stays after that is not always written. `crash forget` erases it |
 | `atcmd AT+VER` | send a command to the Bluetooth module. Its answers are shown as `AT: ...` |
@@ -312,7 +325,19 @@ WiFi starts last and only takes the memory that the audio leaves. If a large eff
 
 If the device is connected with USB and in your network, **Connect over WiFi** on the same page changes over without the cable.
 
-Name and password of its own network can be changed on the same page. Anyone in the network can control the device, there is no login.
+Name and password of its own network can be changed on the same page.
+
+<a name="password"></a>
+
+#### Password
+
+Without one, anybody in the network can open the page and change everything. Set one in the System tab under **Device**, **Password over WiFi**, or with `password set <password>`: 4 to 64 characters. From then on each new browser or app is asked once, and remembers it afterwards. Others that are connected at that moment are asked, too.
+
+- A browser remembers it for the address it was opened with: `esp32-dsp.local` and `192.168.1.50` ask once each. A private window asks every time.
+- After a wrong password you wait 2 seconds, after five of them 30.
+- To lock a device out again, set a new password.
+- Forgotten: connect with USB, which never asks, and choose **Remove** or type `password off`.
+- It keeps others in your network from changing something. It does not encrypt: whoever records the WiFi while you set it can get in. Set it over USB if that matters.
 
 ### 8. Buttons, light and display
 
@@ -650,7 +675,7 @@ Tab này chứa những cài đặt của thiết bị, không thuộc preset n�
 | Encoder | mỗi [thao tác](#num-xoay) làm việc gì, mỗi nấc bao nhiêu dB, các lệnh AT gửi được |
 | Tone controls | giới hạn của bass, mid, treble khi chỉnh bằng núm trên thiết bị hoặc màn hình |
 | Test signal | phát sine, pink noise hoặc sweep thay cho nhạc, xem [Tín hiệu test](#tin-hieu-test) |
-| Device | WiFi, hai nhân, bảo vệ ngõ ra; đang chạy firmware nào, vì sao thiết bị khởi động và trước đó cái gì đã tắt nó; [sao lưu](#sao-luu). **Restart** và **Reset settings** phải bấm hai lần. Reset không động đến WiFi, pin và các âm đã lưu |
+| Device | WiFi và [mật khẩu](#mat-khau), hai nhân, bảo vệ ngõ ra; đang chạy firmware nào, vì sao thiết bị khởi động và trước đó cái gì đã tắt nó; [sao lưu](#sao-luu). **Restart** và **Reset settings** phải bấm hai lần. Reset không động đến WiFi, pin và các âm đã lưu |
 
 Bảng ở mục sau cho biết từng cài đặt có tác dụng gì. [Thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng chỉ có trong CLI.
 
@@ -669,7 +694,9 @@ Bảng ở mục sau cho biết từng cài đặt có tác dụng gì. [Thông 
 
 #### Firmware
 
-Chỉ có trong app trên máy tính, và phải dùng cáp USB. Nút **Install firmware** ở màn hình đầu tiên, hoặc cạnh dòng **Firmware** trong tab System. Khi GitHub có bản mới hơn bản đang chạy trên thiết bị, một nút ở góc dưới bên phải sẽ báo.
+Nạp qua USB bằng app trên máy tính, hoặc [qua WiFi](#firmware-qua-wifi), dùng điện thoại cũng được.
+
+**Qua USB:** nút **Install firmware** ở màn hình đầu tiên, hoặc nút **Install...** cạnh dòng **Firmware** trong tab System. Khi GitHub có bản mới hơn bản đang chạy trên thiết bị, một nút ở góc dưới bên phải sẽ báo.
 
 ![Nạp firmware](./images/firmware.png)
 
@@ -687,6 +714,16 @@ Có những bản không cài đè lên bản cũ được, vì flash được c
 
 Nếu app báo chip không trả lời: giữ **BOOT**, nhấn **RESET**, thả **BOOT** rồi thử lại.
 
+<a name="firmware-qua-wifi"></a>
+
+**Qua WiFi:** dùng trình duyệt trên điện thoại hay máy tính, hoặc app trên máy tính. Cần firmware có WiFi, mới hơn build 70, và đã nạp qua USB một lần, vì từ bản đó flash được chia khác đi.
+
+1. Mở trang của thiết bị, vào tab System, bấm **Install...** cạnh dòng **Firmware**.
+2. Chọn phiên bản và loại board, hoặc bấm **Choose a file** để dùng file `_update.bin` có sẵn. Khi đang ở mạng do thiết bị phát, điện thoại thường không có internet: hãy tải file về trước.
+3. Bấm **Install**. Trong lúc nạp không có tiếng. Cứ để trang mở, thiết bị khởi động lại rồi trang tự kết nối lại.
+
+Preset và cài đặt còn nguyên. Nếu file bị hỏng, mất kết nối giữa chừng, hoặc firmware mới không chạy được bình thường, thiết bị dùng tiếp firmware cũ.
+
 ### 6. Tab CLI
 
 Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `help eq1` cho biết tham số của khối và phạm vi. Các lệnh thường dùng nằm trong [bảng ở phần tiếng Anh](#6-cli-tab).
@@ -700,6 +737,7 @@ Mọi thứ cũng làm được bằng lệnh. `help` liệt kê các lệnh, `h
 - `set comp.k2 level=-50 gain=6 width=6` đặt điểm thứ hai trên đường cong của Compander, `set comp.k2 off` bỏ điểm đó.
 - `get bassenh1.adv` xem, `set bassenh1.adv.gate -100` chỉnh [thông số ẩn](./parameter-tuning.md#thông-số-ẩn) của hiệu ứng, chỉ có trong CLI. `set bassenh1.adv factory` trả về giá trị xuất xưởng. Với hằng số của thuật toán, CLI cảnh báo trước rồi chờ bạn gõ `yes`.
 - `test sine freq=1000` phát [tín hiệu test](#tin-hieu-test) thay cho nhạc, `test stop` để dừng.
+- `password set <mật khẩu>` đặt [mật khẩu](#mat-khau) cho app kết nối qua WiFi, `password off` để bỏ.
 - `sound` xem, `sound startup load` nạp [âm bật và âm tắt](#am-bat-tat), `sound connect load` nạp [âm Bluetooth](#am-bluetooth), `sound source_aux load` nạp [âm đổi nguồn](#am-doi-nguon).
 - `crash` cho biết thiết bị đã ghi lại gì khi firmware bị crash: task, lý do, RAM nội còn trống và các địa chỉ. Hãy xem trước khi tắt nguồn: core dump còn lại sau đó không phải lúc nào cũng ghi được. `crash forget` xoá bản ghi đó.
 - `atcmd <lệnh AT>` gửi lệnh đến module Bluetooth, phần trả về hiện là `AT: ...`.
@@ -762,7 +800,19 @@ WiFi khởi động sau cùng và chỉ dùng phần bộ nhớ mà âm thanh đ
 
 Khi thiết bị đang cắm USB và đã vào mạng nhà, nút **Connect over WiFi** ở cùng trang chuyển sang dùng không cần cáp.
 
-Tên và mật khẩu của mạng do thiết bị phát đổi được ở cùng trang này. Ai ở trong mạng cũng điều khiển được thiết bị, không có đăng nhập.
+Tên và mật khẩu của mạng do thiết bị phát đổi được ở cùng trang này.
+
+<a name="mat-khau"></a>
+
+#### Mật khẩu
+
+Nếu không đặt, ai ở trong mạng cũng mở được trang và chỉnh được mọi thứ. Đặt trong tab System, nhóm **Device**, dòng **Password over WiFi**, hoặc gõ `password set <mật khẩu>`, dài từ 4 đến 64 ký tự. Từ đó mỗi trình duyệt hay app mới sẽ bị hỏi một lần rồi được nhớ. Những máy khác đang kết nối lúc đó cũng bị hỏi.
+
+- Trình duyệt nhớ theo địa chỉ dùng để mở trang: `esp32-dsp.local` và `192.168.1.50` mỗi nơi hỏi một lần. Cửa sổ ẩn danh thì lần nào cũng hỏi.
+- Nhập sai phải chờ 2 giây, sai từ lần thứ năm liên tiếp phải chờ 30 giây.
+- Muốn một máy đã được nhớ không vào được nữa thì đặt mật khẩu mới.
+- Quên mật khẩu: cắm USB, kết nối kiểu này không bao giờ bị hỏi, rồi bấm **Remove** hoặc gõ `password off`.
+- Mật khẩu ngăn người khác trong mạng chỉnh thiết bị của bạn, nhưng kết nối không được mã hoá: ai thu được sóng WiFi đúng lúc bạn đặt mật khẩu thì vẫn vào được. Nếu lo điều này, hãy đặt qua USB.
 
 ### 8. Nút, đèn và màn hình
 

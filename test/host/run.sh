@@ -99,6 +99,7 @@ wanted spectrum && job link new_sub spectrum -DUSING_DISPLAY $fake test_spectrum
 wanted latch    && job link new_sub latch $fake test_latch.cpp "$fw/control/soft_latch.cpp"
 wanted wifi     && job link new_sub wifi $fake -DREAL_WIFI test_wifi.cpp "$fw/control/wifi/wifi_manager.cpp"
 wanted ws_out   && job link new_sub ws_out $fake -DRELEASE_BUILD -DUSE_BUILTIN_SERIAL test_ws_out.cpp "$fw/control/uart_protocol.cpp"
+wanted web      && job link new_sub web $fake -DRELEASE_BUILD -DUSE_BUILTIN_SERIAL test_web.cpp "$fw/control/wifi/web_server.cpp" "$fw/control/wifi/access.cpp" "$fw/control/wifi/fw_update.cpp" "$fw/control/uart_protocol.cpp" "$fw/utils/firmware_info.cpp"
 wanted crash    && job link new_sub crash $fake test_crash.cpp "$fw/control/uart_protocol.cpp"
 wanted usb      && job link new_sub usb $fake -DARDUINO_USB_MODE=1 test_usb.cpp "$fw/control/uart_protocol.cpp"
 # shellcheck disable=SC2046
@@ -122,7 +123,7 @@ screens() {
     done
     # shellcheck disable=SC2046
     link new_sub screens -I"$LVGL" -I"$conf" -DLV_CONF_INCLUDE_SIMPLE -DRELEASE_BUILD -DUSING_DISPLAY -DUSING_BATTERY_MON $fake test_screens.cpp "$fw"/control/display/menu*.cpp "$fw/control/display/touch_setup.cpp" "$fw/control/display/tft_frame.cpp" "$fw/control/display/spectrum.cpp" "$fw"/control/display/ui*.cpp \
-        "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" "$fw/audio/test_signal.cpp" "$fw/audio/compare.cpp" $(effects new_sub) "$B"/lvgl/*.c.o "$B/lvgl/liblvgl.a"
+        "$fw/control/wifi/access.cpp" "$fw/control/wifi/fw_update.cpp" "$fw"/control/param/p*.cpp "$fw/control/graph_control.cpp" "$fw/control/bt_link.cpp" "$fw/utils/crash_record.cpp" "$fw/utils/firmware_info.cpp" "$fw/audio/test_signal.cpp" "$fw/audio/compare.cpp" $(effects new_sub) "$B"/lvgl/*.c.o "$B/lvgl/liblvgl.a"
 }
 if wanted screens && [ -n "$LVGL" ]; then job screens; fi
 for v in sub nosub; do
@@ -181,7 +182,7 @@ slots() {     # <sub|nosub>
     echo "FAIL  presets of $REF: $1"
     diff "$o.ref.txt" "$o.new.txt" | head -6
 }
-for t in graph filter compander detector bassenh dcblock limiter delay xover eq exciter isf leveler width system audio_io menu_params tft spectrum panel battery latch usb wifi ws_out crash sound signal compare bt; do wanted $t && start $t "$B/$t.exe"; done
+for t in graph filter compander detector bassenh dcblock limiter delay xover eq exciter isf leveler width system audio_io menu_params tft spectrum panel battery latch usb wifi ws_out web crash sound signal compare bt; do wanted $t && start $t "$B/$t.exe"; done
 if wanted screens; then
     if [ -n "$LVGL" ]; then rm -rf "$B/pages" && mkdir -p "$B/pages" && start screens "$B/screens.exe" "$B/pages"; else echo "SKIP  screens: no LVGL"; fi
 fi
@@ -204,6 +205,9 @@ fi
 if wanted backup; then
     if command -v node > /dev/null; then start backup node --no-warnings test_backup.mjs "$B/device_full.exe"; else echo "SKIP  backup: node not found"; fi
 fi
+if wanted web; then
+    if command -v node > /dev/null; then start web_app node --no-warnings test_web.mjs "$B/web.exe"; else echo "SKIP  web_app: node not found"; fi
+fi
 if wanted serial; then
     if command -v node > /dev/null; then start serial node --no-warnings test_serial.mjs; else echo "SKIP  serial: node not found"; fi
 fi
@@ -215,6 +219,9 @@ done
 if wanted ws; then
     if command -v node > /dev/null && [ -d "$ROOT/dsp-control-app/node_modules/ws" ]; then start ws node --no-warnings test_ws.mjs
     else echo "SKIP  ws: node or the packages of the app not found"; fi
+fi
+if wanted pages; then
+    if python -c '' 2> /dev/null; then start pages python -B test_pages.py; else echo "SKIP  pages: python not found"; fi
 fi
 if wanted quiet_upload; then
     if python -c 'import serial' 2> /dev/null; then start quiet_upload python -B test_quiet_upload.py; else echo "SKIP  quiet_upload: python with pyserial not found"; fi

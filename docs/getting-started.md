@@ -119,6 +119,10 @@ Look through the switches in [config.h](../include/config.h) first. As delivered
 
 ### 4. Control app
 
+On Windows take `dsp_control_app_setup.exe` from the newest [release](https://github.com/Ohminecraft/esp32-dsp-core/releases) (from 2.1 on). It installs the app for you alone, without administrator rights, and starts it. Windows warns at the first start, because the app is not signed: **More info**, then **Run anyway**.
+
+Or start it from the source, on any system, with [Node.js](https://nodejs.org):
+
 ```bash
 cd dsp-control-app
 npm install
@@ -147,7 +151,7 @@ Without `USE_BUILTIN_SERIAL` the control port is a UART for a USB-to-serial adap
 
 ## Flash a release
 
-The easiest way is the [control app](#4-control-app): **Install firmware** on its first screen loads the right file, writes it over USB and keeps presets and settings if that is possible. See [Firmware](./usage-guide.md#firmware). The rest of this chapter is for those who flash with other tools.
+The easiest way is the [control app](#4-control-app): **Install firmware** on its first screen loads the right file, writes it over USB and keeps presets and settings if that is possible. See [Firmware](./usage-guide.md#firmware). Later updates also work [over WiFi](./usage-guide.md#firmware-over-wifi), from a phone without a computer. The rest of this chapter is for those who flash with other tools.
 
 The [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases) contain ready files for both chips. One file is enough. Its name says which:
 
@@ -171,7 +175,9 @@ The [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases) contain r
 | `_install.bin` | `0x0` | the first time, and on an ESP32 that has v1.5 or older. WiFi and system settings go back to factory values. Presets stay, except on an ESP32 that had v1.5 or older |
 | `_update.bin` | `0x10000` | newer firmware on a device that has this one already. Everything stays |
 
-The partitions of the ESP32-S3 have changed. On a device with a 2.0 from up to 2026-12-29 use `_install.bin` once, or your [sounds](./usage-guide.md#sounds) are gone and cannot be stored. After that, load them again. The presets stay.
+Newer than build 70, the flash of both chips has a second place for firmware, for updates over WiFi. Use `_install.bin` once to get it. WiFi and system settings go back to factory values, presets and sounds stay. The desktop app does it without losing anything. Later, `_update.bin` is for the app and for updates over WiFi: if the device was updated over WiFi, its firmware may run in the second place, and a file that is written to `0x10000` by hand does not run then. With other tools take `_install.bin`.
+
+The partitions of the ESP32-S3 have changed before that, too. On a device with a 2.0 from up to 2026-12-29 use `_install.bin` once, or your [sounds](./usage-guide.md#sounds) are gone and cannot be stored. After that, load them again. The presets stay.
 
 - The app connects over USB with all of them. WiFi is off at first: turn it on with `wifi on` in the CLI tab, in the TFT menu, or by holding the button of the encoder for 5 seconds.
 - The files with `pots` need all three potentiometers, see [Wiring](#encoder-and-potentiometers): a pin with nothing on it reads anything. The files with `encoder` or `pots` are for a KY-040.
@@ -347,6 +353,10 @@ Xem qua các tuỳ chọn trong [config.h](../include/config.h) trước. Mặc 
 
 ### 4. App điều khiển
 
+Trên Windows, tải `dsp_control_app_setup.exe` ở [release](https://github.com/Ohminecraft/esp32-dsp-core/releases) mới nhất (từ bản 2.1). File này cài app cho riêng tài khoản của bạn, không cần quyền admin, rồi mở app lên. Lần đầu mở, Windows sẽ cảnh báo vì app không có chữ ký số: bấm **More info**, rồi **Run anyway**.
+
+Hoặc chạy từ source, trên hệ điều hành nào cũng được, cần có [Node.js](https://nodejs.org):
+
 ```bash
 cd dsp-control-app
 npm install
@@ -375,7 +385,7 @@ Nếu bỏ `USE_BUILTIN_SERIAL` thì cổng điều khiển là UART dành cho m
 
 ### 6. Nạp bản release
 
-Cách dễ nhất là dùng [app điều khiển](#4-app-điều-khiển): nút **Install firmware** ở màn hình đầu tiên tự tải đúng file, nạp qua USB, và giữ lại preset cùng cài đặt nếu được. Xem [Firmware](./usage-guide.md#nap-firmware). Phần còn lại của mục này dành cho ai muốn nạp bằng công cụ khác.
+Cách dễ nhất là dùng [app điều khiển](#4-app-điều-khiển): nút **Install firmware** ở màn hình đầu tiên tự tải đúng file, nạp qua USB, và giữ lại preset cùng cài đặt nếu được. Xem [Firmware](./usage-guide.md#nap-firmware). Những lần cập nhật sau còn có thể làm [qua WiFi](./usage-guide.md#firmware-qua-wifi) bằng điện thoại, không cần máy tính. Phần còn lại của mục này dành cho ai muốn nạp bằng công cụ khác.
 
 [Trang release](https://github.com/Ohminecraft/esp32-dsp-core/releases) có sẵn file cho cả hai chip. Chỉ cần nạp một file, chọn theo tên:
 
@@ -399,7 +409,9 @@ Cách dễ nhất là dùng [app điều khiển](#4-app-điều-khiển): nút 
 | `_install.bin` | `0x0` | lần đầu, và cho ESP32 đang chạy v1.5 trở về trước. WiFi và cài đặt hệ thống về mặc định. Preset còn nguyên, trừ ESP32 đang chạy v1.5 trở về trước |
 | `_update.bin` | `0x10000` | cập nhật cho thiết bị đã có firmware này. Mọi thứ còn nguyên |
 
-Partition của ESP32-S3 đã thay đổi. Máy đang chạy bản 2.0 làm đến hết ngày 2026-12-29 thì nạp `_install.bin` một lần, nếu không sẽ mất [các âm báo](./usage-guide.md#am-bat-tat) và không lưu lại được. Sau đó nạp lại các âm này. Preset còn nguyên.
+Từ các bản mới hơn build 70, flash của cả hai chip có thêm chỗ thứ hai cho firmware để cập nhật qua WiFi. Muốn có chỗ này thì nạp `_install.bin` một lần: WiFi và cài đặt hệ thống về mặc định, preset và các âm báo còn nguyên. Nạp bằng app trên máy tính thì không mất gì. Về sau `_update.bin` dành cho app và cho cập nhật qua WiFi: thiết bị đã cập nhật qua WiFi có thể đang chạy firmware ở chỗ thứ hai, khi đó file tự nạp vào `0x10000` sẽ không được chạy. Dùng công cụ khác thì nạp `_install.bin`.
+
+Trước đó partition của ESP32-S3 cũng đã thay đổi một lần. Máy đang chạy bản 2.0 làm đến hết ngày 2026-12-29 thì nạp `_install.bin` một lần, nếu không sẽ mất [các âm báo](./usage-guide.md#am-bat-tat) và không lưu lại được. Sau đó nạp lại các âm này. Preset còn nguyên.
 
 Các bản có `pots` cần nối đủ cả ba chiết áp, xem [Nối dây](#num-xoay-va-chiet-ap): chân bỏ trống sẽ đọc giá trị lung tung. Các bản có `encoder` hoặc `pots` dùng cho núm xoay KY-040.
 

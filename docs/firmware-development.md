@@ -27,9 +27,11 @@ pio run -e esp32s3 -t merged      # build one file for address 0x0: firmware_mer
 - `pio run` without `-e` builds all of them.
 - The release variants take `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY`, `USING_ENCODER`, `USING_TONE_POTS` and `USING_BATTERY_MON` from `platformio.ini` instead of `config.h`. The other switches and the pins are those of `config.h` and `pin_config.h`.
 - `firmware_merged.bin` holds bootloader, partition table, `boot_app0` and firmware (`scripts/merge_firmware.py`). Flashing it empties the partition `nvs`: WiFi and system settings. The presets in `nvs2` stay.
+- Both partition tables have two places for firmware, for the update over WiFi ([fw_update.h](../src/control/wifi/fw_update.h)): on 16 MB `app0` with 5.25 MB and `app1` with 3.3 MB, on 4 MB twice 1.9 MB. A firmware that is larger than `app1` cannot be installed over WiFi. `-t upload` always writes `app0` and makes it run.
 - The Arduino core appends `-Os` to the compiler flags, so the `-O2` in `build_flags` has no effect. For `src/` of `esp32s3`, `build_src_flags` sets it again.
 - Before every build `scripts/build_webui.py` packs the control app into `include/embedded_ui.h`. This header is generated: change the files in `dsp-control-app/`.
-- A push to `dev` or `release` builds the twelve release variants and publishes them, see [build.yml](../.github/workflows/build.yml). The app offers them as updates: it compares version and build number.
+- A push to `dev` or `release` builds the twelve release variants and the control app for Windows and publishes them, see [build.yml](../.github/workflows/build.yml). The app offers them as updates: it compares version and build number.
+- After that the workflow puts the newest release, and the newest pre-release if it is newer, on GitHub Pages (`scripts/pages.py`, branch `gh-pages`, always one commit): the page of a device loads its updates from there, since a browser may not read the files of a release. Once per repository: **Settings > Pages > Deploy from a branch > `gh-pages`**. In a fork also change `FILES` in `dsp-control-app/js/wifi-update.js`.
 - Every firmware carries a record with version, build number and variant at `0x120` of `firmware.bin` ([firmware_info.h](../src/utils/firmware_info.h)). The build number comes from the environment variable `FIRMWARE_BUILD`, which only GitHub sets. A build of your own has 0, and the app offers it only a higher version.
 - Raise `DATA_FORMAT` in `firmware_info.h` only if older presets or settings cannot be used any more. The app then insists on erasing the flash and offers a backup before. The same happens when `nvs` or `nvs2` move in the partition table.
 - Before the app restarts the chip for an installation, the firmware mutes and holds the pins in [quiet_pins.h](../src/control/quiet_pins.h). `setup()` takes the hold off, once it drives them low itself. The record says so (`FREES_PINS`): for firmware without it the app takes the hold off.
@@ -144,6 +146,8 @@ REF=<commit> bash test/host/run.sh           # compare with another version
 | `latch`, `sound`, `bt` | power latch, storing and playing the sounds, and asking a simulated Bluetooth module for its device |
 | `battery` | the battery monitor: how long the voltage has to be low, and what the Limiters get from it |
 | `wifi`, `ws_out` | the radio is started once, and its driver stores nothing by itself; an app that confirms slowly or not at all does not use up the RAM |
+| `web` | password and firmware over WiFi: the code of the device alone, and with the app |
+| `pages` | which firmware gets to the GitHub Pages |
 | `usb`, `crash` | the USB port over a restart; the record of a crash without a core dump |
 
 They do not cover I2S, timing, WiFi, the display itself and the sound. Those need a board.
@@ -179,7 +183,7 @@ npm start
 - Raise the number after `?v=` in `index.html` when a script or the style sheet changes.
 - The browser asks the device at each visit whether the page has changed, so a new UI is there after flashing.
 - What only the desktop app can do is in the main process: `serial.js`, `ws-transport.js`, `discover.js` (search in the network) and `firmware/` (installing). The page reaches it through `preload.js`. `firmware-ui.js` is loaded only there and is not part of the page in the firmware.
-- `npm run package` makes a Windows program.
+- `npm run dist` makes the installer for Windows that the releases hold: `dist/dsp_control_app_setup.exe`. `npm run package` makes a folder with the same program.
 
 ---
 
@@ -201,9 +205,11 @@ pio run -e esp32s3 -t merged      # build một file duy nhất cho địa chỉ
 - Mười hai môi trường cho bản release: `esp32s3_` và `esp32_` ghép với `full`, `encoder`, `pots`, `serial`, `serial_encoder`, `serial_pots`. `full` có WiFi, trên ESP32-S3 có thêm TFT; `encoder` có WiFi và núm xoay không cần TFT; `pots` thêm ba chiết áp bass, mid, treble; `serial` không có những thứ đó; `serial_encoder` và `serial_pots` như `encoder` và `pots` nhưng không có WiFi. Bản nào cũng có đo pin. Chúng lấy `ONLY_SERIAL`, `USE_BUILTIN_SERIAL`, `USING_DISPLAY`, `USING_ENCODER`, `USING_TONE_POTS`, `USING_BATTERY_MON` từ `platformio.ini` chứ không từ `config.h`. Chân và các tuỳ chọn khác vẫn theo `pin_config.h` và `config.h`.
 - `pio run` không có `-e` sẽ build tất cả.
 - `firmware_merged.bin` gồm bootloader, bảng phân vùng, `boot_app0` và firmware (`scripts/merge_firmware.py`). Nạp file này sẽ xoá phân vùng `nvs`: WiFi và cài đặt hệ thống. Preset trong `nvs2` còn nguyên.
+- Cả hai bảng phân vùng có hai chỗ cho firmware để cập nhật qua WiFi ([fw_update.h](../src/control/wifi/fw_update.h)): bản 16 MB có `app0` 5.25 MB và `app1` 3.3 MB, bản 4 MB có hai chỗ 1.9 MB. Firmware lớn hơn `app1` thì không cập nhật qua WiFi được. `-t upload` luôn ghi vào `app0` và cho chạy từ đó.
 - Arduino core thêm `-Os` vào cuối các cờ biên dịch, nên `-O2` trong `build_flags` không có tác dụng. Riêng `src/` của `esp32s3` được đặt lại bằng `build_src_flags`.
 - Trước mỗi lần build, `scripts/build_webui.py` đóng gói app vào `include/embedded_ui.h`. File này được sinh tự động, muốn sửa giao diện thì sửa trong `dsp-control-app/`.
-- Push lên `dev` hoặc `release` sẽ build mười hai bản release và phát hành chúng, xem [build.yml](../.github/workflows/build.yml). App dựa vào phiên bản và số build để báo có bản mới.
+- Push lên `dev` hoặc `release` sẽ build mười hai bản release cùng app điều khiển cho Windows rồi phát hành, xem [build.yml](../.github/workflows/build.yml). App dựa vào phiên bản và số build để báo có bản mới.
+- Sau đó workflow đưa bản release mới nhất, và bản pre-release mới nhất nếu nó mới hơn, lên GitHub Pages (`scripts/pages.py`, nhánh `gh-pages`, luôn chỉ một commit). Trang của thiết bị tải bản cập nhật từ đó, vì trình duyệt không đọc được file của release. Mỗi repository phải bật một lần: **Settings > Pages > Deploy from a branch > `gh-pages`**. Nếu fork thì sửa thêm `FILES` trong `dsp-control-app/js/wifi-update.js`.
 - Firmware nào cũng mang một bản ghi gồm phiên bản, số build và tên biến thể, nằm ở `0x120` của `firmware.bin` ([firmware_info.h](../src/utils/firmware_info.h)). Số build lấy từ biến môi trường `FIRMWARE_BUILD`, chỉ GitHub đặt biến này. Bản tự build có số 0, app chỉ báo khi có phiên bản cao hơn.
 - Chỉ tăng `DATA_FORMAT` trong `firmware_info.h` khi preset hoặc cài đặt cũ không dùng được nữa. Khi đó app bắt buộc xoá flash và cho sao lưu trước. Đổi chỗ `nvs` hoặc `nvs2` trong bảng phân vùng cũng vậy.
 - Trước khi app khởi động lại chip để nạp, firmware tắt tiếng và khoá các chân trong [quiet_pins.h](../src/control/quiet_pins.h). `setup()` mở khoá sau khi đã tự kéo các chân đó xuống thấp. Bản ghi có cờ `FREES_PINS` cho biết điều này: firmware nào không có cờ thì app mở khoá thay.
@@ -259,4 +265,4 @@ Menu của TFT nằm trong `src/control/display/`, vẽ bằng [LVGL](https://lv
 - Khi sửa script hoặc style sheet thì tăng số sau `?v=` trong `index.html`.
 - Mỗi lần mở trang, trình duyệt hỏi thiết bị xem trang có thay đổi không, nên nạp giao diện mới xong là thấy ngay.
 - Những gì chỉ app trên máy tính làm được nằm ở main process: `serial.js`, `ws-transport.js`, `discover.js` (tìm trong mạng) và `firmware/` (nạp firmware). Trang gọi chúng qua `preload.js`. `firmware-ui.js` chỉ được nạp ở đó, không nằm trong trang của firmware.
-- `npm run package` tạo chương trình cho Windows.
+- `npm run dist` tạo bộ cài cho Windows như trong release: `dist/dsp_control_app_setup.exe`. `npm run package` tạo cùng chương trình đó dưới dạng thư mục.

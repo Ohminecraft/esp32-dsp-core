@@ -92,7 +92,7 @@ npm install
 npm start
 ```
 
-Without building the firmware: start only the control app, plug in the board and choose **Install firmware**, see [Firmware](docs/usage-guide.md#firmware).
+Without building anything: take the control app for Windows from the [releases](https://github.com/Ohminecraft/esp32-dsp-core/releases), plug in the board and choose **Install firmware**, see [Firmware](docs/usage-guide.md#firmware).
 
 ### Documentation
 
@@ -154,7 +154,7 @@ Xem [sơ đồ ở phần tiếng Anh](#signal-path-from-the-factory). MM Gain v
 
 Kiểm tra chân trong [pin_config.h](include/pin_config.h) và các tuỳ chọn trong [config.h](include/config.h), rồi chạy các lệnh ở phần [Quick start](#quick-start).
 
-Không muốn tự build firmware thì chỉ cần chạy app điều khiển, cắm board vào và chọn **Install firmware**, xem [Firmware](docs/usage-guide.md#nap-firmware).
+Không muốn tự build gì thì tải app điều khiển cho Windows ở trang [release](https://github.com/Ohminecraft/esp32-dsp-core/releases), cắm board vào và chọn **Install firmware**, xem [Firmware](docs/usage-guide.md#nap-firmware).
 
 ### Tài liệu
 

@@ -95,7 +95,8 @@ Two missing blocks in a row (30 ms without a clock) mute at once, because the so
 | 5 presets: graph and all parameters | partition `nvs2`, one namespace per slot, with version and CRC-16 |
 | sounds for switching on and off, for Bluetooth and for the source | partition `sounds`, 7 places of 1 MB, 16-bit PCM at 48 kHz |
 | System settings of the CLI | `nvs`, only the values that were changed |
-| Selected preset, WiFi, display settings | `nvs` |
+| Selected preset, WiFi, display settings, key of the password | `nvs` |
+| Firmware | partitions `app0` and `app1`. An update over WiFi goes to the one that does not run |
 
 Presets of older firmware are read and converted. In those from before the sub output had two channels, a sub path without a Mono block gets one, so that it sounds as before. Older firmware cannot read presets saved by this one. An empty or damaged slot gives the factory settings.
 
@@ -175,7 +176,8 @@ Thiếu hai block liên tiếp (30 ms không có clock) thì mute ngay, vì ngu�
 | 5 preset: sơ đồ và mọi tham số | partition `nvs2`, mỗi slot một namespace, có phiên bản và CRC-16 |
 | âm bật, âm tắt, âm Bluetooth và âm đổi nguồn | partition `sounds`, 7 chỗ, mỗi chỗ 1 MB, PCM 16 bit 48 kHz |
 | Cài đặt hệ thống của CLI | `nvs`, chỉ những giá trị đã đổi |
-| Preset đang chọn, WiFi, cài đặt màn hình | `nvs` |
+| Preset đang chọn, WiFi, cài đặt màn hình, khoá tạo từ mật khẩu | `nvs` |
+| Firmware | partition `app0` và `app1`. Cập nhật qua WiFi ghi vào chỗ không chạy |
 
 Preset của firmware cũ vẫn đọc được và được chuyển đổi. Với preset từ thời ngõ ra sub chỉ có một kênh, đường sub chưa có khối Mono sẽ được thêm một khối để nghe như trước. Firmware cũ không đọc được preset do bản này lưu. Slot trống hoặc hỏng thì dùng giá trị xuất xưởng.
 

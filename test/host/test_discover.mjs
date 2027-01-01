@@ -14,11 +14,12 @@ const frame = (cmd, data) => { const b = [cmd, 0xF0, data.length & 255, data.len
 const PORT = 20000 + process.pid % 20000;
 
 /** A device: old = firmware that does not know what it is. */
-async function device(ip, { old = false, build = 68, network = 'Home' } = {}) {
+async function device(ip, { old = false, build = 68, network = 'Home', password = false } = {}) {
     const server = new WebSocketServer({ port: PORT, host: ip, path: '/ws' }), d = { asked: 0, stop: () => { server.clients.forEach(c => c.terminate()); server.close(); } };
     await new Promise(r => server.on('listening', r));
     server.on('connection', (c) => c.on('message', (m) => {
         d.asked++;
+        if (password) { c.send(frame(0x76, [1, 0, ...Array(24).fill(7)])); return; }
         if (m[2] === 0x13) c.send(frame(0x13, [network ? 1 : 2, ...ip.split('.').map(Number), 200, network.length || 7, ...text(network || 'ESP-DSP')]));
         else if (m[2] === 0x6C) c.send(old ? frame(0xFF, [1]) : frame(0x6D, [1, 0, build, 0, 0, 0, ...text('2.0\0esp32s3_full')]));
     }));
@@ -61,6 +62,11 @@ check(r.ips === '127.0.0.5,127.0.0.9' && r.nets.join() === '127.0.0.x' && r.got.
 check(r.all.find(d => d.ip.endsWith('.9')).version === undefined && r.all.find(d => d.ip.endsWith('.9')).network === '', 'one with older firmware, at its own access point', r.all);
 r = await search({ all: true }, name);
 check(r.ips === '127.0.0.5,127.0.0.9' && one.asked > 0, 'all: a second device beside the one that was found quickly', r);
+
+const closed = await device('127.0.0.7', { password: true });
+r = await search({ known: ['127.0.0.7'] });
+check(r.ips === '127.0.0.7' && r.all[0].locked === true && r.all[0].version === undefined, 'one with a password: it is there, and says no more', r);
+closed.stop();
 
 const web = http.createServer((_, a) => a.end('printer'));
 await new Promise(r2 => web.listen(PORT, '127.0.0.3', r2));

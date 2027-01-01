@@ -22,6 +22,7 @@ import {
 } from './protocol.js';
 import { graphCore } from './graph-core.js';
 import { blockModel } from './block-model.js';
+import { accessCore } from './access.js';
 import { eqTypes } from './eq-types.js';
 import { firmwareCore } from './firmware-core.js';
 
@@ -436,6 +437,7 @@ const DUMP_FRAMES = new Set([CMD.SET_PARAM, CMD.SET_EQ_BAND, CMD.SET_DYNEQ_LOW_B
  * @param io.loadPreset(i) / savePreset(i)      0-based, keep the app's preset buttons in step
  * @param io.isfOverrides          { module ID: dB } of the ISFs that have one; the device does not report it
  * @param io.chooseSound() / readSound(file, s)      the user chooses an audio file; what is in it, see sound-file.js
+ * @param io.password(text)        the frame that sets it, null = none, see AccessClient.change()
  * @param io.log(on) / profile(on) / clear()
  */
 function createCli(io, opts = {}) {
@@ -1435,6 +1437,7 @@ function createCli(io, opts = {}) {
         'set sys.source bt|aux|mix     what is heard when the graph has an AUX IN; mix = both, only here',
         'set sys.enc_<turn|push_turn|click1|click2|click3|hold|long> <action>     encoder of a device without a display (help sys); set sys.at1 <AT command>: for the actions at1 to at3; sys.bt_vol_up, sys.bt_vol_down: for bt_volume and volume_both; sys.tone_db: level of its tones, -60 = none',
         'set sys.step_<volume|tone|sub> <dB>     one step of the encoder    set sys.<bass|mid|treble>_<min|max> <dB>: range of the tone on the device',
+        'password [set <password> | off]   for apps that come over WiFi; over USB nobody is asked',
         'atcmd <AT command>                send it to the Bluetooth module; what comes back is shown as  AT: ...',
         'log on|off       prof on|off       clear',
         'help <group>                      parameters and ranges of a group'
@@ -1583,6 +1586,8 @@ function createCli(io, opts = {}) {
                 return graphCommand(args);
             case 'sound':
                 return soundCommand(args);
+            case 'password':
+                return passwordCommand(line.trim().slice(word.length).trim());
             case 'test':
                 return testCommand(args);
             case 'atcmd':                                       // as it was typed: capitals and spaces count
@@ -1590,6 +1595,19 @@ function createCli(io, opts = {}) {
             default:
                 fail(`unknown command "${word}" (help)`);
         }
+    }
+
+    async function passwordCommand(rest) {
+        const [, what, text = ''] = /^(\S*)\s*(.*)$/.exec(rest), op = what.toLowerCase();
+        await refreshed();
+        if (model.access === undefined) fail('this firmware asks for no password (it has no WiFi, or is an older one)');
+        if (!op) return print(`password = ${model.access ? 'set' : 'none'}`);
+        if (!(op === 'set' && text) && !(op === 'off' && !text)) fail('usage: password [set <password> | off]');
+        const wrong = op === 'set' ? accessCore.wrong(text) : '';
+        if (wrong) fail(wrong);
+        const r = await sendAndWait([io.password(op === 'set' ? text : null)]);
+        if (!r.length || r[0].code !== 0) fail('the device did not store it');
+        return print(op === 'set' ? 'ok  password set, this app is remembered' : 'ok  no password any more', 'cli-ok');
     }
 
     /** `sound ... load`, and the device can have that sound as far as it is known */
@@ -1617,8 +1635,9 @@ function createCli(io, opts = {}) {
         const words = text.split(/\s+/);
         const last = words[words.length - 1].toLowerCase();
         let list;
-        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'graph', 'atcmd', 'sys', 'sound', 'test', 'wifi', 'reboot', 'crash', 'log', 'prof', 'help', 'clear'];
+        if (words.length === 1) list = ['get', 'set', 'enable', 'disable', 'save', 'load', 'graph', 'atcmd', 'sys', 'sound', 'test', 'wifi', 'password', 'reboot', 'crash', 'log', 'prof', 'help', 'clear'];
         else if (words[0].toLowerCase() === 'atcmd') list = [];
+        else if (words[0].toLowerCase() === 'password') list = words.length === 2 ? ['set', 'off'] : [];
         else if (words[0].toLowerCase() === 'sound') list = words.length === 2 ? SOUNDS : words.length === 3 ? ['load', 'play', 'remove'] : [];
         else if (words[0].toLowerCase() === 'test') {
             const kind = TEST_KINDS.indexOf((words[1] || '').toLowerCase()), key = last.split('=')[0];

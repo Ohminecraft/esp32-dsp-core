@@ -23,6 +23,8 @@
 #include "wifi_manager.h"
 #include "../uart_protocol.h"
 #include "../param/param_controller.h"
+#include "access.h"
+#include "fw_update.h"
 
 #include "utils/psram.h"  // psram_alloc(), PSRAM_FREE()
 
@@ -44,12 +46,6 @@ public:
     void deinit();
 
     /**
-     * Broadcast a binary frame to all connected WebSocket clients.
-     * Called by UartProtocol::sendFrame() for dual output.
-     */
-    void broadcastFrame(const uint8_t* data, size_t len);
-
-    /**
      * Call from the control task loop (optional cleanup tick).
      * ESPAsyncWebServer is fully async, so this is mainly for WS housekeeping.
      */
@@ -69,9 +65,12 @@ private:
     UartProtocol*   _uart      = nullptr;
     ParamController* _paramCtrl = nullptr;
 
-    uint8_t* _wsRxBuf = nullptr;
+    // A message that comes in several pieces, as the blocks of a firmware do: one at a time, from the client _rxFrom
+    static constexpr size_t RX_MAX = 7 + 4 + FwUpdate::BLOCK;
+    uint8_t* _rx = nullptr;
+    size_t   _rxLen = 0;
+    uint32_t _rxFrom = 0;               // 0 = none
     bool     _routed = false;           // handlers are registered
-    size_t   _wsRxBufSize = 0;
 
     std::atomic<int> _wsClients{0};     // up in the network task, down in the control task (loop())
 
@@ -83,9 +82,12 @@ private:
     void _setupRoutes();
     void _setupWebSocket();
 
-    // Per-client binary protocol parse state
-    // We multiplex a single parser per message (ESP32 side: each WS message
-    // is always a complete frame, so no split-frame state needed).
+    void _collect(const AwsFrameInfo& info, const uint8_t* data, size_t len, AsyncWebSocketClient* client);
+
+    /** Tells a client that has not logged in what it needs for that. */
+    void _knock(AsyncWebSocketClient* client, uint8_t cmd = 0, const uint8_t* data = nullptr, size_t len = 0);
+
+    // Each WS message is one whole frame
     void _processWsFrame(const uint8_t* data, size_t len,
                          AsyncWebSocketClient* client);
 };

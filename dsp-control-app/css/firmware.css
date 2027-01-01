@@ -1,4 +1,4 @@
-/* The screen that installs the firmware and the note about a newer one (js/firmware-ui.js). Only Electron loads this file. */
+/* The screens that install a firmware, over USB (js/firmware-ui.js, with the note about a newer one) and over WiFi (js/update-ui.js) */
 .fw-body { text-align: left; }
 .fw-row { display: flex; align-items: center; gap: 10px; min-height: 34px; margin-bottom: 6px; font-size: 13px; }
 .fw-label { flex: 0 0 82px; font-weight: 600; color: #94a3b8; }
@@ -26,6 +26,10 @@
 .fw-body .lobby-error { margin: 0 0 12px; }
 .fw-news { display: flex; align-items: center; gap: 6px; margin-left: auto; white-space: nowrap; }
 .fw-news[hidden] { display: none; }
+@media (max-width: 480px) {
+    .fw-row:has(select) { flex-direction: column; align-items: stretch; gap: 4px; }
+    .fw-row:has(select) .fw-label { flex: none; }
+}
 @media (prefers-reduced-motion: reduce) {
     .fw-track.fw-open .fw-fill { width: 100%; animation: none; opacity: 0.6; }
 }

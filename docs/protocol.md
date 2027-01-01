@@ -136,6 +136,8 @@ After a graph was accepted, the device reports it, the parameters of the blocks 
 | `6E` / `6F` | INSTALL / INSTALL_READY | without data: the app is about to restart the chip into its bootloader. The output fades out, the mute output and the data lines go low and are held there. Then the answer `[GPIO u8]...`: the pins that are held. If the chip is not restarted within 10 s, the sound comes back. No ACK. Firmware up to build 69 does not know it |
 | `70` / `71` | TEST / TEST_REPORT | a signal in place of the music: `[kind][output][place][0][level dB f32][from Hz f32][to Hz f32][time ms u32]`. Kind 1 = sine (only the first frequency counts), 2 = pink noise, 3 = sweep. Output 0 = left and right, 1 = left, 2 = right, 3 = sub. Place 0 = in front of the effects, 1 = behind them, straight to the output; the sub only takes 1. Level -80 to 0, pink noise to -12; 10 to 22000 Hz; 100 to 600000 ms. `[0]` stops it, no data = only the report. ACK 1 = refused, also without a clock. Report: the same 20 bytes, kind 0 = none, the time is what is left. After each command, when a signal has ended, and in a state dump |
 | `73` / `74` | COMPARE / COMPARE_REPORT | two settings at the same loudness, see [Comparing two settings](#8-comparing-two-settings). `[slot][flags]`, answered with an ACK and the report; no data = only the report. Report: `[slot][known: bit 0 = A, bit 1 = B][0][0][A adds dB f32][B adds dB f32][lowered by dB f32, 0 or less]`, also part of a state dump |
+| `75` / `76` | ACCESS / ACCESS_REPORT | the password for apps that come over WiFi, see [Password](#9-password). `[0]` ask, `[1][proof, 32 bytes]` log in, `[2][salt, 8 bytes][key, 32 bytes]` set one, `[3]` none any more. Report: `[0]` there is none, `[1][wait s u8][salt, 8 bytes][random, 16 bytes]` log in first, `[2]` there is one and this app is in. Also part of a state dump. Not in a build with `ONLY_SERIAL` |
+| `77` / `78` / `79` | UPDATE / REPORT / DATA | firmware over WiFi, see [Firmware over WiFi](#10-firmware-over-wifi). `77`: `[0]` ask, `[1][size u32]` begin, `[2]` stop. Report: `[state][error][blocks ahead][0][written u32][room u32]`, room 0 = needs one installation over USB first. `79`: `[offset u32][up to 4096 bytes]`, only over WebSocket. Not in a build with `ONLY_SERIAL` |
 | `50` | BT_AT_SEND | bytes for the Bluetooth module, unchanged, without ACK. No data = ask for `52` |
 | `51` | BT_AT_RX | `[0][bytes from the Bluetooth module]` |
 | `52` | REPORT_BT_AT | `[1][baud rate u32]`, or `[0]` if the firmware was built without it |
@@ -288,7 +290,39 @@ The app keeps both settings, A and B, and sends the one that is wanted. The devi
 - A setting is known after 0.6 s of music, and its value stays while the other one runs. An edit has the running one measured anew. Until both are known nothing is lowered.
 - The device ends the comparison if it gets no command `73` for 10 s: ask for the report every second.
 
-### 9. HTTP
+### 9. Password
+
+Only for WebSocket and HTTP. USB never needs it. While there is a password, a new WebSocket connection gets report `76` = `[1]...` and nothing else, and every command but `75` is dropped, until it has logged in.
+
+- Key: PBKDF2-HMAC-SHA256 of the password (UTF-8, NFC) with the salt, 20 000 rounds, 32 bytes. The device stores salt and key, never the password. The app stores the key for its next visit.
+- Proof: HMAC-SHA256 of the 16 random bytes, with the key. Each connection and each attempt has other random bytes.
+- After a wrong proof the device waits 2 s, from the fifth in a row on 30 s. Until then it does not look at another one; the report says how long.
+- A new password, or the first one, logs out every app but the one that set it.
+- The connection is not encrypted. The key travels when it is set: set it over USB if somebody may be recording the WiFi.
+
+### 10. Firmware over WiFi
+
+The file is a `_update.bin` of a release. The firmware runs in one of two places of the flash and the new one goes to the other.
+
+1. `77` `[1][size]`. The device mutes the output, then reports state 1 and how many blocks it takes ahead.
+2. `79` with blocks of 4096 bytes in order, the last one shorter. At most `blocks ahead` more than `written`. Each written block is reported.
+3. After the last one the device checks the SHA-256 at the end of the file, the chip and the record of the firmware. State 2: it restarts with the new firmware. State 0 with an error: the old one goes on.
+
+| Error | Means |
+|---|---|
+| 1 | needs one installation over USB, its flash has no second place yet |
+| 2 | too large |
+| 3 | not a firmware of this project |
+| 4 | for another chip |
+| 5 | other data format, see `6C` |
+| 6 | no memory |
+| 7 | the flash could not be written |
+| 8 | arrived damaged |
+| 9 | stopped, also after 15 s without a block |
+
+The new firmware is on trial: once it has run for 15 s with WiFi, it stays. If it crashes before, or has no WiFi after two minutes, the device goes back to the old one.
+
+### 11. HTTP
 
 The device serves the app at `http://esp32-dsp.local/` (port 80) and accepts:
 
@@ -296,6 +330,8 @@ The device serves the app at `http://esp32-dsp.local/` (port 80) and accepts:
 |---|---|
 | `POST /api/wifi/sta` | `{"ssid": "...", "pass": "...", "ip": "optional"}` |
 | `POST /api/wifi/ap` | none |
+
+While there is a password, everything under `/api/` answers 403. The page itself is always served.
 
 ---
 
@@ -313,7 +349,7 @@ USB và WebSocket dùng chung một loại frame. Các bảng mã lệnh, tham s
 
 - `CMD`: mã lệnh, xem [bảng lệnh](#3-commands).
 - `MODULE`: ID của khối nhận lệnh ([bảng ID](#5-block-ids)), `F0` là hệ thống.
-- `LEN`: số byte dữ liệu, byte thấp trước. Thiết bị bỏ qua frame có hơn 64 byte dữ liệu.
+- `LEN`: số byte dữ liệu, byte thấp trước. Thiết bị bỏ qua frame có hơn 64 byte dữ liệu, trừ lệnh `79`.
 - `CRC`: XOR từ `CMD` đến byte dữ liệu cuối, không tính `AA 55`.
 - Mọi số đều little-endian, `f32` là số thực IEEE 754.
 - USB chạy 115200 baud. WebSocket ở `ws://<địa chỉ>/ws`, gói nhị phân: gói gửi đến thiết bị chứa đúng một frame, gói từ thiết bị có thể chứa nhiều frame nối tiếp. Thiết bị chỉ gửi gói tiếp theo khi mọi app đã xác nhận gói trước, và đóng kết nối nào không xác nhận gì trong 8 giây.
@@ -345,6 +381,8 @@ AA 55 01 02 05 00 00 00 00 A0 C1 67       Compander: threshold (tham số 0) = -
 - **Slot preset** trong lệnh là 0-4, app hiện 1-5.
 - **Tín hiệu test** (`70`): level của sine và sweep tính theo đỉnh. Pink noise có cùng công suất với sine cùng level nên đỉnh cao hơn tới 12 dB, vì vậy chỉ được tới -12 dB. Tín hiệu đi thẳng ra ngõ ra (vị trí 1) không qua âm lượng của thiết bị.
 - **So sánh A và B** (`73`): app giữ cả hai bộ thiết lập và gửi phần khác nhau, thiết bị chỉ đo độ to rồi hạ bộ nào to hơn. Thứ tự lệnh nằm ở [phần tiếng Anh](#8-comparing-two-settings). Phải hỏi lại mỗi giây, quá 10 giây không có lệnh `73` thì thiết bị tự kết thúc.
+- **Mật khẩu giao diện** (`75`): chỉ áp dụng cho WebSocket và HTTP, USB không bao giờ bị hỏi. Chưa đăng nhập thì thiết bị chỉ trả lời lệnh `75`, mọi lệnh khác bị bỏ qua. Cách tính khoá và cách đăng nhập: [phần tiếng Anh](#9-password).
+- **Firmware qua WiFi** (`77`, `79`): gói `79` dài tới 4096 byte dữ liệu, chỉ nhận qua WebSocket. Không gửi trước quá số khối mà thiết bị báo. Thứ tự và mã lỗi: [phần tiếng Anh](#10-firmware-over-wifi).
 - **Log** (`56`) tự tắt sau 10 giây, muốn tiếp thì gửi lại.
 - **Mật khẩu WiFi** truyền không mã hoá.
 

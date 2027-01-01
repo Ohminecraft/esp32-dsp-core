@@ -45,19 +45,22 @@ public:
         _bytes += len;
     }
 
-    /** Sends the next piece if all clients have confirmed the last one. */
-    template <class Ws> void pump(Ws& ws, uint32_t now) {
+    /** Sends the next piece if all clients have confirmed the last one. may(number of a client): it may hear this, see access.h */
+    template <class Ws, class May> void pump(Ws& ws, uint32_t now, May may) {
+        const auto hears = [&](auto& c) { return c.status() == CONNECTED && may(c.id()); };
         bool anyone = false, busy = false;
-        for (auto& c : ws.getClients()) if (c.status() == CONNECTED) { anyone = true; busy = busy || c.queueLen(); }
+        for (auto& c : ws.getClients()) if (hears(c)) { anyone = true; busy = busy || c.queueLen(); }
         if (!anyone) { clear(); return; }
         if (!busy) {
             _held = false;
-            if (_count) { ws.binaryAll(_piece[_first]); pop(); }
+            if (!_count) return;
+            for (auto& c : ws.getClients()) if (hears(c)) c.binary(_piece[_first]);
+            pop();
             return;
         }
         if (!_held) { _held = true; _since = now; }
         if (!_full && now - _since < GONE_MS) return;
-        for (auto& c : ws.getClients()) if (c.status() == CONNECTED && c.queueLen()) c.close();
+        for (auto& c : ws.getClients()) if (hears(c) && c.queueLen()) c.close();
         _full = _held = false;
     }
 

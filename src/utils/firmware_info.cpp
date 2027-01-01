@@ -15,13 +15,19 @@
 #endif
 static_assert(sizeof(FIRMWARE_VERSION) <= sizeof(FirmwareInfo::version) && sizeof(FIRMWARE_VARIANT) <= sizeof(FirmwareInfo::variant), "too long");
 
+#ifdef ONLY_SERIAL
+#define CAN FREES_PINS
+#else
+#define CAN FREES_PINS | OVER_WIFI
+#endif
+
 #ifdef ESP_PLATFORM
 #define AT_THE_START __attribute__((section(".rodata_custom_desc"), used))
 #else
 #define AT_THE_START
 #endif
 
-const FirmwareInfo FirmwareInfo::own AT_THE_START = { "DSPCORE", sizeof(FirmwareInfo), DATA_FORMAT, FIRMWARE_BUILD, FIRMWARE_VERSION, FIRMWARE_VARIANT, FREES_PINS };
+const FirmwareInfo FirmwareInfo::own AT_THE_START = { "DSPCORE", sizeof(FirmwareInfo), DATA_FORMAT, FIRMWARE_BUILD, FIRMWARE_VERSION, FIRMWARE_VARIANT, CAN };
 
 void FirmwareInfo::report(UartProtocol& uart) {
     uint8_t p[6 + sizeof(own.version) + sizeof(own.variant)] = {

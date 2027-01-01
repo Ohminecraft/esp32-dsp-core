@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DSP Control — ESP32 DSP Core</title>
     <link rel="stylesheet" href="css/style.css?v=29">
+    <link rel="stylesheet" href="css/firmware.css?v=1">
 </head>
 <body>
 
@@ -37,6 +38,20 @@
                 <button type="button" class="btn btn-outline btn-sm" id="btn-wifi-search-back">← Back</button>
                 <button type="button" class="btn btn-outline btn-sm" id="btn-wifi-search-again">Search all addresses</button>
             </div>
+        </div>
+
+        <!-- The device has a password -->
+        <div id="lobby-password" style="display:none">
+            <div class="scan-title">Password</div>
+            <div class="scan-subtitle" id="password-where"></div>
+            <form id="password-form">
+                <input type="password" class="wifi-scan-input" id="password-text" aria-label="Password" autocomplete="current-password">
+                <div class="lobby-error" id="password-error" role="alert"></div>
+                <div class="lobby-buttons">
+                    <button type="button" class="btn btn-outline btn-sm" id="btn-password-back">← Back</button>
+                    <button type="submit" class="btn btn-primary btn-sm" id="btn-password-login">Log in</button>
+                </div>
+            </form>
         </div>
 
         <!-- The connection was lost -->
@@ -177,7 +192,7 @@
 
 </div>
 
-<script type="module" src="js/app.js?v=57"></script>
+<script type="module" src="js/app.js?v=58"></script>
 
 </body>
 </html>

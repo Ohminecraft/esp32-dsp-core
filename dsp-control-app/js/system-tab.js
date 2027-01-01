@@ -13,6 +13,7 @@ import { registerOutTab, setOutTabPresent, getActiveOutTab } from './out-tabs.js
 import { blockModel } from './block-model.js';
 import { cliTables } from './cli-core.js';
 import { sysCore } from './sys-core.js';
+import { accessCore } from './access.js';
 import { backup } from './backup.js';
 import { chooseFile, downloadText } from './download.js';
 
@@ -229,12 +230,24 @@ const ROWS = {
     },
     info(parent, row) {
         const r = line(parent, row, 'div'), v = el(r, 'span', 'sy-value');
-        if (row.name === 'firmware' && api.firmware) {
-            const b = el(r, 'button', 'btn btn-outline btn-sm', 'Install...');
+        if (row.name === 'firmware') {
+            const b = el(r, 'button', 'btn btn-outline btn-sm', 'Install...'), way = () => api.firmware(device.model);
             b.type = 'button';
-            b.addEventListener('click', () => { if (ready()) api.firmware(); });
+            b.addEventListener('click', () => { if (ready()) way()?.(); });
+            return () => { v.textContent = sysCore.text(device.model, row); b.hidden = !way(); };
         }
         return () => { v.textContent = sysCore.text(device.model, row); };
+    },
+    password(parent, row) {
+        const r = line(parent, row, 'div'), i = el(r, 'input', 'sy-text'), buttons = el(r, 'span', 'sy-buttons');
+        Object.assign(i, { type: 'password', autocomplete: 'new-password', maxLength: accessCore.PASSWORD_MAX });
+        i.setAttribute('aria-label', row.label);
+        const act = (label, then) => { const b = el(buttons, 'button', 'btn btn-outline btn-sm', label); b.type = 'button'; b.addEventListener('click', then); return b; };
+        const set = () => { const wrong = accessCore.wrong(i.value); if (wrong) api.status(wrong, 'error'); else { run(row.name, `password set ${i.value}`); i.value = ''; } };
+        act('Set', set);
+        i.addEventListener('keydown', (e) => { if (e.key === 'Enter') set(); });
+        const remove = act('Remove', () => run(row.name, 'password off'));
+        return () => { const on = device.model.access === 2; i.placeholder = on ? 'set' : 'none'; remove.disabled = !on; };
     },
     sound(parent, row) {
         const r = line(parent, row, 'div'), length = el(r, 'span', 'sy-length'), volume = row.volume ? numberBox(r, row.volume) : () => {};
@@ -381,7 +394,7 @@ function connection() {
  * @param io.run(line, print, file)   runs a line of the CLI
  * @param io.chooseSound()      the user chooses an audio file
  * @param io.task(job)          the device for one job alone, see schematic.task().   io.where(): its port or address
- * @param io.firmware()         opens the screen that installs one; missing where there is none
+ * @param io.firmware(model)    what opens the screen that installs one; undefined where there is none
  */
 function init(io) {
     api = io;
